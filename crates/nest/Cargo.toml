@@ -11,3 +11,7 @@ zeus-ir = { path = "../ir" }
 
 [dev-dependencies]
 zeus-ll = { path = "../ll" }
+zeus-bc = { path = "../bc" }
+zeus-opt = { path = "../opt" }
+zeus-loops = { path = "../loops" }
+zeus-ipo = { path = "../ipo" }

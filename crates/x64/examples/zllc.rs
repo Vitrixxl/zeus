@@ -6,7 +6,8 @@ use zeus_ir::*;
 fn main() {
     let mut input = String::new();
     let mut out = String::new();
-    let (mut dump, mut time, mut keep) = (None, false, false);
+    let (mut dump, mut time, mut keep, mut check) = (None, false, false, false);
+    let mut off = 0;
     let mut target = Target { feat: Feat::NONE, pic: true, exe: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -27,6 +28,8 @@ fn main() {
             "-exe" => target.exe = true,
             "-time" => time = true,
             "-keep" => keep = true,
+            "-check" => check = true,
+            "-off" => off = v.parse().expect("-off"),
             _ => input = a,
         }
     }
@@ -35,6 +38,8 @@ fn main() {
     zeus_legal::libcalls(&mut m.ctx);
     let ctx = &m.ctx;
     let mut s = zeus_x64::Scratch::default();
+    s.check = check;
+    s.turn_off(off);
     let mut codes = Vec::new();
     let (mut legal, mut gen_, mut bad) = (Duration::ZERO, Duration::ZERO, 0);
     for f in &mut m.funcs {

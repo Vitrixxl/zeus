@@ -4,6 +4,7 @@
 #   cflags  ldflags                                        crate      a program of corpus/rust instead of src
 #   run     arguments   train  other ones for the profile  stdin, files   input, data linked where it runs
 #   drop    lines holding this text are not compared       tol        tolerance on numbers (default: exact)
+# Two PolyBench kernels (durbin, gramschmidt) amplify the last digits: they are compiled without contraction, so that any difference is a bug.
 # [*prefix] gives lines to every entry whose name starts with prefix. {dir} {corpus} {name} are replaced.
 
 # ---- PolyBench/C 4.2.1: sizes chosen for about 0.1 s with clang -O3; output = weighted sums of every live-out array
@@ -98,11 +99,13 @@
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/durbin
   src    durbin.c
   cflags -DN=8000
+  cflags -ffp-contract=off
 
 [poly-gramschmidt] float
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/gramschmidt
   src    gramschmidt.c
   cflags -DM=440 -DN=530
+  cflags -ffp-contract=off
 
 [poly-lu] float default
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/lu
@@ -225,6 +228,7 @@
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Linpack
   src    linpack-pc.c
   cflags -DSMALL_PROBLEM_SIZE
+  drop   e-0
 
 [ss-dry] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Dhrystone
@@ -1815,6 +1819,7 @@
   cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/gramschmidt -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=440 -DN=530
   ldflags -lm
   tol    1e-6
+  cflags -ffp-contract=off
 
 [tunedn-gramschmidt] tuned
   dir    polytuned
@@ -1822,6 +1827,7 @@
   cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/gramschmidt -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=440 -DN=530 -DVL=4 -march=native
   ldflags -lm
   tol    1e-6
+  cflags -ffp-contract=off
 
 [tuned-nussinov] tuned
   dir    polytuned

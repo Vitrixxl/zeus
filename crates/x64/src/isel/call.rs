@@ -566,7 +566,7 @@ impl Isel<'_> {
         let must = c.flags.has(Fl::MUSTTAIL);
         let sig = self.ctx.get_sig(SigId(c.c));
         let no = |why: &str| if must { Err(format!("x64: musttail call {why}")) } else { Ok(false) };
-        if !must && (!c.flags.has(Fl::TAIL) || c.flags.has(Fl::NOTAIL)) {
+        if !must && (self.s.off & 128 != 0 || !c.flags.has(Fl::TAIL) || c.flags.has(Fl::NOTAIL)) {
             return Ok(false);
         }
         // The caller's frame must be gone: nothing that lives in it can be needed.

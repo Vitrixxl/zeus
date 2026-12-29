@@ -233,7 +233,7 @@ pub(crate) fn may_name(op: Op) -> bool {
     !(op.is_int_bin()
         || op.is_float_bin()
         || op.is_cast() && !matches!(op, Op::PtrToInt | Op::BitCast)
-        || matches!(op, Op::CondBr | Op::Br | Op::Switch | Op::Alloca | Op::FCmp | Op::FNeg | Op::Fence | Op::ExtractValue | Op::Unreachable))
+        || matches!(op, Op::CondBr | Op::Br | Op::Switch | Op::Alloca | Op::FCmp | Op::FNeg | Op::Fence | Op::Unreachable))
 }
 
 fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {

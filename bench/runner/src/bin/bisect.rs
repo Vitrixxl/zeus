@@ -124,7 +124,7 @@ fn main() {
     for (n, name) in [(lo, "before.ll"), (hi, "after.ll")] {
         let f = c.dir.join(name);
         let mut a = c.line(&u, &f, Some(n));
-        a.insert(1, "--emit-ll".into());
+        a.push("--emit-ll".into()); // after -c, which would undo it
         if Run::new(a).go().code == 0 {
             files.push(f);
         }

@@ -76,6 +76,16 @@ impl Freq {
                 *n = (*n).max(t.b);
             }
         }
+        // One dispatch loop: computed gotos look like many of them, one inside another.
+        for l in 0..cases.len() {
+            let mut up = loops.loops[l].parent;
+            while up != NONE && cases[up as usize] == 0 {
+                up = loops.loops[up as usize].parent;
+            }
+            if up != NONE {
+                cases[l] = 0;
+            }
+        }
         let mut order = Vec::new();
         for (l, lp) in loops.loops.iter().enumerate().rev() {
             order.clear();

@@ -1872,6 +1872,7 @@ impl<'a> Parser<'a> {
             }
             b"atomicrmw" => {
                 let vol = self.kw("volatile");
+                let elementwise = self.kw("elementwise");
                 let o = crate::print::rmw_number(self.word()).ok_or("expected binary operation in atomicrmw")?;
                 let p = self.typed()?;
                 self.comma()?;
@@ -1879,6 +1880,7 @@ impl<'a> Parser<'a> {
                 let mut i = inst(op::ATOMICRMW, v.ty, &[p, v]);
                 i.pred = o;
                 i.set(fl::VOLATILE, vol);
+                i.set(fl::ELEMENTWISE, elementwise);
                 self.sync(&mut i)?;
                 i
             }

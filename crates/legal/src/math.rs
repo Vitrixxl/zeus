@@ -614,7 +614,9 @@ impl Lg<'_> {
             _ => {}
         }
         let x = self.to_bits(x)?;
-        // The top bit of the mantissa of x86_fp80 is always 1 but for denormal numbers.
+        // The top bit of the mantissa of x86_fp80 is always 1 but for denormal numbers. As glibc and LLVM do, encodings that no
+        // processor makes any more (that bit set without an exponent, or the contrary) are NaNs when any NaN is asked for.
+        let x87 = ty == Ty::F80;
         let (inf, least, quiet, sign) =
             if ty == Ty::F80 { (0x7fff << 64 | 1 << 63, 1 << 64 | 1 << 63, 1 << 62, 1u128 << 79) } else { (0x7fff << 112, 1 << 112, 1 << 111, 1 << 127) };
         let limbs = |l: &mut Self, v: u128| [l.int(Ty::I64, v as u64), l.int(Ty::I64, (v >> 64) as u64)];
@@ -633,6 +635,7 @@ impl Lg<'_> {
         // (negative, positive, first, last); NaNs have no sign here.
         let classes = [(0, 0, inf + 1, inf + quiet - 1), (1, 1, inf + quiet, sign - 1), (2, 9, inf, inf), (3, 8, least, inf - 1), (4, 7, 1, least - 1), (5, 6, 0, 0)];
         for (neg, pos, first, last) in classes {
+            let last = if x87 && neg == 4 { (1 << 63) - 1 } else { last };
             let (n, p) = (mask >> neg & 1 != 0, mask >> pos & 1 != 0);
             let c = match (n, p) {
                 (false, false) => continue,
@@ -640,7 +643,19 @@ impl Lg<'_> {
                 (true, false) => within(self, &x, sign | first, sign | last),
                 (false, true) => within(self, &x, first, last),
             };
+            let c = if x87 && neg == 3 {
+                let one = self.icmp0(IPred::Slt, x[0]);
+                self.bin(Op::And, c, one)
+            } else {
+                c
+            };
             out = self.bin(Op::Or, out, c);
+        }
+        if x87 && mask & 3 == 3 {
+            let one = self.icmp0(IPred::Slt, x[0]);
+            let none = self.icmp0(IPred::Eq, abs[1]);
+            let odd = self.icmp(IPred::Eq, one, none);
+            out = self.bin(Op::Or, out, odd);
         }
         Ok(out)
     }

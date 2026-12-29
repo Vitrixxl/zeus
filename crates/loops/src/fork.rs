@@ -282,7 +282,7 @@ pub(crate) fn copy_simplified(ctx: &Ctx, f: &mut Func, c: &mut Copier, blocks: &
 
 /// Range checks: loops that test a counter in several places. The copy tests it once.
 pub fn split_checks(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd) -> bool {
-    se.reset(f);
+    se.start(f);
     let mut plans = Vec::new();
     let mut total = 0;
     for l in 0..an.loops.loops.len() as u32 {

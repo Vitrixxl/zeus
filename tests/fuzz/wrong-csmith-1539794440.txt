@@ -1,0 +1,3 @@
+Wrong("line 1: `checksum = 3BD2CC6B` instead of `checksum = EC83DF0E`")
+found with: zeus-O0
+replay: bench/zeus-fuzz one csmith 1539794440 --config 'zeus-O0'

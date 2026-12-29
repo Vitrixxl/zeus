@@ -393,7 +393,11 @@ fn link(p: &Program, bc: &Bitcode, objs: &[PathBuf], exe: &Path, extra: &[OsStri
 pub fn may_fuse(c: &Config) -> bool {
     match &c.kind {
         Kind::Clang { native, .. } => *native,
-        Kind::Command(v) => v.iter().any(|x| ["-march=", "-mcpu=", "-mattr="].iter().any(|k| x.starts_with(k)) && !x.ends_with("=x86-64")),
+        // Above -O1, Zeus also writes versions of loops for processors with FMA, chosen when the program runs.
+        Kind::Command(v) => {
+            let has = |k: &str| v.iter().any(|x| x.starts_with(k));
+            has("-march=") || has("-mcpu=") || has("-mattr=") || v[0].ends_with("zeus") && !has("-O0") && !has("-O1")
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 //! `isel` turns SSA into machine IR (`mir`) on virtual registers, `layout` orders the blocks, `live` computes live ranges, `spill`
 //! brings the register pressure under what the processor has, `color` chooses registers, `finish` adds the copies that are left and
 //! `emit` lays out the frame and encodes.
+mod check;
 mod color;
 mod dump;
 mod emit;
@@ -33,6 +34,8 @@ pub struct Scratch {
     asm: Asm,
     /// Where to write the machine IR of each step, when asked.
     text: Option<String>,
+    /// Verify the work of the register allocator (slow, for tests).
+    pub check: bool,
 }
 
 /// Compiles a function that went through `zeus_legal::run`.
@@ -42,6 +45,13 @@ pub fn compile(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<
         s.asm.reset();
     }
     r.map_err(|e| format!("{}: {e}", String::from_utf8_lossy(ctx.name(f.sym))))
+}
+
+impl Scratch {
+    /// Turns parts of the instruction selection off (bits, see `isel::Scratch::off`), to find which one breaks a program.
+    pub fn turn_off(&mut self, what: u32) {
+        self.isel.off = what;
+    }
 }
 
 /// The machine IR of a function after each step.
@@ -98,7 +108,11 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     if let Some(t) = &mut s.text {
         dump::machine(t, "colored", m, Some(&s.color));
     }
+    s.fin.traced = s.check;
     s.fin.run(m, l, sp, &s.color);
+    if s.check {
+        check::run(m, &s.fin)?;
+    }
     peep::run(m, &mut s.fin);
     if let Some(t) = &mut s.text {
         dump::last(t, m, &s.fin);

@@ -171,8 +171,8 @@ pub mod fl {
     pub const IN_METADATA: u32 = 1 << 22;
     /// An instruction, or a block, that sits in its parent's list.
     pub const PLACED: u32 = 1 << 23;
-    /// Elements of a constant array printed as a string by the front end's choice: none, kept for LLVMIsConstantString.
-    pub const ATOMIC_ELEMENTWISE: u32 = 1 << 24;
+    /// An atomicrmw on a vector, atomic for each element only.
+    pub const ELEMENTWISE: u32 = 1 << 24;
 }
 
 /// A name with a NUL after it, for C. Empty: no name, no allocation.

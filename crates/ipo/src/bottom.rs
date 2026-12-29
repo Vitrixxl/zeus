@@ -335,7 +335,7 @@ impl<S: Default> Worker<S> {
         let cfg = Cfg::new(f);
         let loops = Loops::new(&cfg, &Dom::new(&cfg));
         let freq = Freq::new(ctx, f, &cfg, &loops);
-        let (mut size, ..) = cost::body(ctx, f, &cfg.rpo, &freq.block);
+        let (mut size, ..) = cost::body(ctx, f, &cfg.rpo, |_| 1.0);
         self.inl.begin(f, &freq.block);
         // Small bodies first: a large caller must not run out of room for them.
         let mut later: Vec<Pending> = Vec::new();
@@ -449,7 +449,7 @@ impl<S: Default> Worker<S> {
             limit /= 4;
         } else if freq >= 4.0 {
             // Each loop around the call makes it worth more.
-            limit = (limit as f32 * (1.0 + freq.log2() / 12.0).min(1.6)) as u32;
+            limit = (limit as f32 * (1.0 + freq.log2() / 5.0).min(2.1)) as u32;
         }
         if size > MAX_CALLER && s.size > SMALL {
             limit = limit.min(25);

@@ -43,32 +43,7 @@ impl Isel<'_> {
                 self.cond_br(i.va(), (self.s.mb[yes.ix()], p, ya), (self.s.mb[no.ix()], 1.0 - p, na), 0)?;
             }
             Op::Switch => self.switch(t)?,
-            Op::IndirectBr => {
-                let targets: Vec<Block> = {
-                    let mut v: Vec<Block> = Vec::new();
-                    for &x in &self.f.extra[i.c as usize..(i.c + i.b) as usize] {
-                        if !v.contains(&Block(x)) {
-                            v.push(Block(x));
-                        }
-                    }
-                    v
-                };
-                let mut to = Vec::new();
-                for (k, &x) in self.s.cfg.succs(b).to_vec().iter().enumerate() {
-                    let p = self.freq.prob(&self.s.cfg, b, k);
-                    let n = self.s.mb[x.ix()];
-                    match to.iter_mut().find(|e: &&mut (u32, f32, u32)| e.0 == n) {
-                        Some(e) => e.1 += p,
-                        None => to.push((n, p, 0)),
-                    }
-                }
-                for (e, &x) in to.iter_mut().zip(&targets) {
-                    e.2 = self.phi_args(b, x)?;
-                }
-                let r = self.reg(i.va())?;
-                self.emit(MInst::new(O::JMPR, Size::Q).a(r));
-                self.end(self.cur, Term::End, &to);
-            }
+            Op::IndirectBr => self.indirect_br(&i)?,
             Op::Ret => {
                 if !self.tail_call(t)? {
                     self.ret(&i)?;
@@ -145,6 +120,89 @@ impl Isel<'_> {
         }
         Ok(m)
     }
+    /// Jumps to an address go through one single place, and reach each block through an entrance of its own whose address is taken
+    /// in its stead: there is somewhere to put the copies for the phis.
+    fn indirect_br(&mut self, i: &Inst) -> Res {
+        let b = self.blk;
+        if self.hub.is_none() {
+            let from: Vec<Block> = (0..self.f.blocks.len() as u32)
+                .map(Block)
+                .filter(|&x| self.s.mb[x.ix()] != NONE && self.f.op(self.f.term(x)) == Op::IndirectBr)
+                .collect();
+            let freq: f32 = from.iter().map(|&x| self.freq.of(x)).sum();
+            let hub = self.new_block(freq.max(1e-6));
+            // Inputs of the phis of all targets, by source; the first ones are the addresses.
+            let mut inputs: Vec<Vec<Val>> = vec![from.iter().map(|&x| self.f.inst(self.f.term(x)).va()).collect()];
+            let mut targets: Vec<(Block, f32, Vec<usize>)> = Vec::new();
+            for &x in &from {
+                for k in 0..self.s.cfg.succs(x).len() {
+                    let t = self.s.cfg.succs(x)[k];
+                    let p = self.freq.prob(&self.s.cfg, x, k) * self.freq.of(x) / freq.max(1e-6);
+                    if let Some(e) = targets.iter_mut().find(|e| e.0 == t) {
+                        e.1 += p;
+                        continue;
+                    }
+                    let mut which = Vec::new();
+                    let (p0, p1) = self.s.phi_at[t.ix()];
+                    for q in p0..p1 {
+                        let phi = self.s.phi_vals[q as usize];
+                        let row: Vec<Val> = from.iter().map(|&x| self.f.phi_from(phi, x).unwrap_or(Val::NONE)).collect();
+                        let n = inputs.iter().skip(1).position(|r| *r == row).map(|n| n + 1).unwrap_or_else(|| {
+                            inputs.push(row);
+                            inputs.len() - 1
+                        });
+                        which.push(n);
+                    }
+                    if self.f.first(t).is_some() && self.has_x87_phi(t) {
+                        return Err("x64: x86_fp80 phi reached by an indirect branch".into());
+                    }
+                    targets.push((t, p, which));
+                }
+            }
+            // One phi of the hub for each different input.
+            let mut regs = Vec::new();
+            for row in &inputs {
+                let v = row.iter().copied().find(|v| v.is_some()).unwrap_or(Val::NONE);
+                let r = if v.is_none() { self.gpr(Size::Q) } else { self.new_reg(self.f.ty(v)) };
+                regs.push(r);
+            }
+            let start = self.m.phis.len() as u32;
+            self.m.phis.extend_from_slice(&regs);
+            self.s.blocks[hub as usize].phis = (start, self.m.phis.len() as u32);
+            let mut out = Vec::new();
+            for (t, p, which) in targets {
+                let door = self.new_block((freq * p).max(1e-6));
+                let args = self.m.args.len() as u32;
+                self.m.args.extend(which.iter().map(|&n| regs[n]));
+                self.s.code.push(MInst::new(O::NOP, Size::D));
+                let n = self.s.code.len() as u32;
+                self.s.blocks[door as usize].code = (n - 1, n);
+                self.end(door, Term::Jmp, &[(self.s.mb[t.ix()], 1.0, args)]);
+                self.s.blocks[self.s.mb[t.ix()] as usize].ir = NONE;
+                self.s.blocks[door as usize].ir = t.0;
+                out.push((door, p, 0));
+            }
+            let keep = std::mem::take(&mut self.s.seq);
+            self.emit(MInst::new(O::JMPR, Size::Q).a(regs[0]));
+            self.fill(hub);
+            self.s.seq = keep;
+            self.end(hub, Term::End, &out);
+            self.hub = Some(Hub { block: hub, from, inputs });
+        }
+        let h = self.hub.as_ref().unwrap();
+        let (hub, k) = (h.block, h.from.iter().position(|&x| x == b).unwrap());
+        let row: Vec<Val> = h.inputs.iter().map(|r| r[k]).collect();
+        let mut args = Vec::new();
+        for v in row {
+            args.push(if v.is_none() { R::NONE } else { self.phi_input(v)? });
+        }
+        let _ = i;
+        let at = self.m.args.len() as u32;
+        self.m.args.extend_from_slice(&args);
+        self.end(self.cur, Term::Jmp, &[(hub, 1.0, at)]);
+        Ok(())
+    }
+
     /// The register that holds field `n` of `v` (landing pad), asked for from here.
     fn want_field(&mut self, v: Val, n: u32) -> R {
         if let Some(r) = self.field(v, n) {
@@ -182,7 +240,7 @@ impl Isel<'_> {
     fn cond_br(&mut self, c: Val, yes: (u32, f32, u32), no: (u32, f32, u32), depth: u32) -> Res {
         let o = self.origin(c);
         let i = *self.f.inst(o);
-        if depth < 4 && self.single(o) && self.f.block_of(o) == self.blk && self.s.vmap[o.ix()].is_none() {
+        if depth < 4 && self.s.off & 256 == 0 && self.single(o) && self.f.block_of(o) == self.blk && self.s.vmap[o.ix()].is_none() {
             if i.op == Op::Xor && self.f.as_iconst(i.vb()) == Some(1) {
                 return self.cond_br(i.va(), no, yes, depth);
             }
@@ -619,6 +677,13 @@ impl Isel<'_> {
         }
         Ok(())
     }
+}
+
+/// Where all the indirect branches of a function meet.
+pub(super) struct Hub {
+    block: u32,
+    from: Vec<Block>,
+    inputs: Vec<Vec<Val>>,
 }
 
 struct Sw {

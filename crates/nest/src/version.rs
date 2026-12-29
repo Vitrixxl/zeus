@@ -22,6 +22,9 @@ pub struct Changed {
     pub touched: Vec<usize>,
 }
 
+/// What the second versions may use on top of the target. Not FMA: a program must give the same results on every computer.
+pub const EXTRA: Feat = Feat(Feat::V3.0 & !Feat::FMA.0);
+
 /// Work, in half micro-operations, under which a loop is not worth a test and a call.
 const MIN_WORK: i64 = 800;
 
@@ -63,7 +66,7 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
         let Some(mut again) = lift::lift(ctx, f, &cfg, &dom, &loops, &mut polys, l as u32) else { continue };
         let turns = nest.loops[0].trip.exact.unwrap_or(256) as i64;
         let mut plan = |feat, nest: &mut lift::Nest| Leaf { ctx, f, polys: &polys, mem: &mut mem, cost: Cost::new(feat) }.plan(nest, 0);
-        let Some(new) = plan(feat | Feat::V3, &mut nest) else { continue };
+        let Some(new) = plan(feat | EXTRA, &mut nest) else { continue };
         let old = plan(feat, &mut again).map_or(new.scalar as f64, |p| p.each);
         let around = loops.loops[l].depth > 1;
         gains[l] = new.each < 0.78 * old && (around || turns * new.scalar as i64 >= MIN_WORK);
@@ -215,12 +218,25 @@ fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> 
 }
 
 fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -> Option<()> {
+    let f = &mut m.funcs[at];
+    let mut cfg = Cfg::new(f);
+    let mut dom = Dom::new(&cfg);
+    let mut loops = Loops::new(&cfg, &dom);
+    let mut l = loops.loops.iter().position(|x| x.header == header)? as u32;
+    let mut exits = movable(f, &cfg, &loops, l)?;
+    // What follows may be reached from elsewhere too, or be a loop itself: the results of this one need a place of their own.
+    let shared = cfg.preds(exits[0].1).iter().any(|p| !loops.loops[l as usize].blocks.contains(p));
+    if shared && exits.iter().all(|e| e.1 == exits[0].1) {
+        let [(b, to)] = exits[..] else { return None };
+        let own = crate::leaf::split_edge(f, b, to);
+        f.push(own, Inst::br(to));
+        cfg = Cfg::new(f);
+        dom = Dom::new(&cfg);
+        loops = Loops::new(&cfg, &dom);
+        l = loops.loops.iter().position(|x| x.header == header)? as u32;
+        exits = movable(f, &cfg, &loops, l)?;
+    }
     let f = &m.funcs[at];
-    let cfg = Cfg::new(f);
-    let dom = Dom::new(&cfg);
-    let loops = Loops::new(&cfg, &dom);
-    let l = loops.loops.iter().position(|x| x.header == header)? as u32;
-    let exits = movable(f, &cfg, &loops, l)?;
     let blocks = {
         let mut b = loops.loops[l as usize].blocks.clone();
         b.sort_unstable_by_key(|b| cfg.order[b.ix()]);
@@ -281,7 +297,7 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -
     s.linkage = Linkage::Internal;
     s.dso_local = true;
     s.unnamed_addr = true;
-    s.feat = old_sym.feat | Feat::V3;
+    s.feat = old_sym.feat | EXTRA;
     s.section = old_sym.section;
     let sym = m.ctx.add_sym(s);
 

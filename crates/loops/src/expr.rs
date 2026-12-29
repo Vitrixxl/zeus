@@ -91,6 +91,7 @@ pub struct Scev {
     /// Scratch stack for lists being built.
     pub(crate) tmp: Vec<(u64, Ex)>,
     pub(crate) s: crate::scev::State,
+    valid: bool,
 }
 
 /// Sum under construction: a constant and the flags still true.
@@ -127,8 +128,19 @@ impl Acc {
 }
 
 impl Scev {
+    /// Gets ready for this function, unless it did not change since the last [`Scev::reset`].
+    pub(crate) fn start(&mut self, f: &zeus_ir::Func) {
+        if !self.valid {
+            self.reset(f);
+        }
+    }
+    /// The function is about to change, or another one comes.
+    pub(crate) fn invalidate(&mut self) {
+        self.valid = false;
+    }
     /// Forgets everything and gets ready for this function.
     pub fn reset(&mut self, f: &zeus_ir::Func) {
+        self.valid = true;
         self.nodes.clear();
         self.lists.clear();
         self.table.clear();

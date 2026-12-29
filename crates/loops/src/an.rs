@@ -5,6 +5,7 @@ pub struct Analyses {
     pub cfg: Cfg,
     pub dom: Dom,
     pub loops: Loops,
+    place: Vec<u32>,
 }
 
 /// What an analysis looks at. Cheap to copy.
@@ -20,13 +21,26 @@ pub const NO_LOOP: u32 = u32::MAX;
 impl Default for Analyses {
     /// Of nothing: to fill with [`Analyses::update`].
     fn default() -> Analyses {
-        Analyses { cfg: Cfg::default(), dom: Dom::default(), loops: Loops::default() }
+        Analyses { cfg: Cfg::default(), dom: Dom::default(), loops: Loops::default(), place: Vec::new() }
     }
 }
 
 impl Analyses {
     /// Everything, or false when the function has no cycle: `dom` and `loops` are then not computed.
     pub fn find_loops(&mut self, f: &Func) -> bool {
+        // A cycle goes back at least once, whatever the order of the blocks.
+        self.place.clear();
+        self.place.resize(f.blocks.len(), 0);
+        for (i, b) in f.layout.iter().enumerate() {
+            self.place[b.ix()] = i as u32;
+        }
+        let mut back = false;
+        for (i, &b) in f.layout.iter().enumerate() {
+            f.each_succ(f.term(b), |s| back |= self.place[s.ix()] <= i as u32);
+        }
+        if !back {
+            return false;
+        }
         self.cfg.compute(f);
         let c = &self.cfg;
         // An edge that goes back in the order of the blocks.
@@ -41,7 +55,7 @@ impl Analyses {
         let cfg = Cfg::new(f);
         let dom = Dom::new(&cfg);
         let loops = Loops::new(&cfg, &dom);
-        Analyses { cfg, dom, loops }
+        Analyses { cfg, dom, loops, place: Vec::new() }
     }
     /// To call after a change of the control flow.
     pub fn update(&mut self, f: &Func) {

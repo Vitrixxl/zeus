@@ -66,6 +66,144 @@ pub fn tag_number(s: &str) -> Option<u16> {
     (0..0x50).find(|&t| tag_name(t) == s).or_else(|| s.parse().ok())
 }
 
+/// A field of a node in bitcode: name, place in the record, and how to read it (see `bitcode::Reader::di`).
+type Field = (&'static str, usize, u8);
+
+/// Kind and fields, in the order they are printed, of a metadata record.
+pub fn record(code: u32) -> Option<(u8, &'static [Field])> {
+    Some(match code {
+        7 => (mk::LOCATION, &[("line", 1, b'N'), ("column", 2, b'n'), ("scope", 3, b'0'), ("inlinedAt", 4, b'm'), ("isImplicitCode", 5, b'b')]),
+        13 => (mk::SUBRANGE, &[("count", 1, b'm'), ("lowerBound", 2, b'm'), ("upperBound", 3, b'm'), ("stride", 4, b'm')]),
+        14 => (mk::ENUMERATOR, &[]),
+        15 => (mk::BASIC, &[("tag", 1, b't'), ("name", 2, b's'), ("size", 3, b'z'), ("align", 4, b'n'), ("encoding", 5, b'e'), ("flags", 6, b'f')]),
+        16 => (mk::FILE, &[("filename", 1, b'S'), ("directory", 2, b'S'), ("checksumkind", 3, b'e'), ("checksum", 4, b's'), ("source", 5, b's')]),
+        17 => (mk::DERIVED, &[
+            ("tag", 1, b't'), ("name", 2, b's'), ("scope", 5, b'm'), ("file", 3, b'm'), ("line", 4, b'n'), ("baseType", 6, b'M'),
+            ("size", 7, b'z'), ("align", 8, b'n'), ("offset", 9, b'z'), ("flags", 10, b'f'), ("extraData", 11, b'm'),
+            ("dwarfAddressSpace", 12, b'a'), ("annotations", 13, b'm'),
+        ]),
+        18 => (mk::COMPOSITE, &[
+            ("tag", 1, b't'), ("name", 2, b's'), ("scope", 5, b'm'), ("file", 3, b'm'), ("line", 4, b'n'), ("baseType", 6, b'm'),
+            ("size", 7, b'z'), ("align", 8, b'n'), ("offset", 9, b'z'), ("flags", 10, b'f'), ("elements", 11, b'm'),
+            ("runtimeLang", 12, b'e'), ("vtableHolder", 13, b'm'), ("templateParams", 14, b'm'), ("identifier", 15, b's'),
+            ("discriminator", 16, b'm'), ("dataLocation", 17, b'm'), ("associated", 18, b'm'), ("allocated", 19, b'm'),
+            ("rank", 20, b'm'), ("annotations", 21, b'm'),
+        ]),
+        19 => (mk::SUBROUTINE, &[("flags", 1, b'f'), ("cc", 3, b'e'), ("types", 2, b'M')]),
+        20 => (mk::UNIT, &[
+            ("language", 1, b'e'), ("file", 2, b'M'), ("producer", 3, b's'), ("isOptimized", 4, b'B'), ("flags", 5, b's'),
+            ("runtimeVersion", 6, b'N'), ("splitDebugFilename", 7, b's'), ("emissionKind", 8, b'e'), ("enums", 9, b'm'),
+            ("retainedTypes", 10, b'm'), ("globals", 12, b'm'), ("imports", 13, b'm'), ("macros", 16, b'm'), ("dwoId", 14, b'n'),
+            ("splitDebugInlining", 15, b'i'), ("debugInfoForProfiling", 17, b'b'), ("nameTableKind", 18, b'e'),
+            ("rangesBaseAddress", 19, b'b'), ("sysroot", 20, b's'), ("sdk", 21, b's'),
+        ]),
+        21 => (mk::SUBPROGRAM, &[
+            ("name", 2, b's'), ("linkageName", 3, b's'), ("scope", 1, b'M'), ("file", 4, b'm'), ("line", 5, b'n'), ("type", 6, b'm'),
+            ("scopeLine", 7, b'n'), ("containingType", 8, b'm'), ("virtualIndex", 10, b'n'), ("thisAdjustment", 16, b'n'),
+            ("flags", 11, b'f'), ("spFlags", 9, b'e'), ("unit", 12, b'm'), ("templateParams", 13, b'm'), ("declaration", 14, b'm'),
+            ("retainedNodes", 15, b'm'), ("thrownTypes", 17, b'm'), ("annotations", 18, b'm'), ("targetFuncName", 19, b's'),
+            ("keyInstructions", 20, b'b'),
+        ]),
+        22 => (mk::BLOCK, &[("scope", 1, b'M'), ("file", 2, b'm'), ("line", 3, b'n'), ("column", 4, b'n')]),
+        23 => (mk::BLOCK_FILE, &[("scope", 1, b'M'), ("file", 2, b'm'), ("discriminator", 3, b'N')]),
+        24 => (mk::NAMESPACE, &[("name", 2, b's'), ("scope", 1, b'M'), ("exportSymbols", 0, b'x')]),
+        25 => (22, &[("name", 1, b's'), ("type", 2, b'M'), ("defaulted", 3, b'b')]),
+        26 => (23, &[("tag", 1, b't'), ("name", 2, b's'), ("type", 3, b'm'), ("defaulted", 4, b'b'), ("value", 5, b'M')]),
+        27 => (mk::GLOBAL_VAR, &[
+            ("name", 2, b's'), ("linkageName", 3, b's'), ("scope", 1, b'M'), ("file", 4, b'm'), ("line", 5, b'n'), ("type", 6, b'm'),
+            ("isLocal", 7, b'B'), ("isDefinition", 8, b'B'), ("declaration", 9, b'm'), ("templateParams", 10, b'm'), ("align", 11, b'n'),
+            ("annotations", 12, b'm'),
+        ]),
+        28 => (mk::LOCAL_VAR, &[
+            ("name", 2, b's'), ("arg", 6, b'n'), ("scope", 1, b'M'), ("file", 3, b'm'), ("line", 4, b'n'), ("type", 5, b'm'),
+            ("flags", 7, b'f'), ("align", 8, b'n'), ("annotations", 9, b'm'),
+        ]),
+        29 => (mk::EXPRESSION, &[]),
+        31 => (mk::IMPORTED, &[
+            ("tag", 1, b't'), ("name", 5, b's'), ("scope", 2, b'M'), ("entity", 3, b'm'), ("file", 6, b'm'), ("line", 4, b'n'),
+            ("elements", 7, b'm'),
+        ]),
+        33 => (mk::MACRO, &[("type", 1, b'e'), ("line", 2, b'n'), ("name", 3, b's'), ("value", 4, b's')]),
+        34 => (mk::MACRO_FILE, &[("line", 2, b'n'), ("file", 3, b'M'), ("nodes", 4, b'm')]),
+        37 => (mk::GLOBAL_EXPR, &[("var", 1, b'M'), ("expr", 2, b'M')]),
+        40 => (mk::LABEL, &[("scope", 1, b'M'), ("name", 2, b'S'), ("file", 3, b'm'), ("line", 4, b'n'), ("column", 5, b'n')]),
+        46 => (34, &[]),
+        47 => (35, &[]),
+        _ => return None,
+    })
+}
+pub fn default_tag(kind: u8) -> u16 {
+    match kind {
+        mk::BASIC => 0x24,
+        mk::SUBRANGE => 0x21,
+        mk::ENUMERATOR => 0x28,
+        mk::FILE => 0x29,
+        mk::UNIT => 0x11,
+        mk::SUBPROGRAM => 0x2e,
+        mk::SUBROUTINE => 0x15,
+        mk::BLOCK | mk::BLOCK_FILE => 0x0b,
+        mk::NAMESPACE => 0x39,
+        mk::MODULE => 0x1e,
+        mk::GLOBAL_VAR | mk::LOCAL_VAR => 0x34,
+        mk::LABEL => 0x0a,
+        22 => 0x2f,
+        23 => 0x30,
+        _ => 0,
+    }
+}
+/// Text of a tag when it is not the one every node of this kind has.
+pub fn shown_tag(kind: u8, tag: u16) -> Option<String> {
+    let usual = matches!(kind, mk::BASIC | 23) && tag == default_tag(kind);
+    (!usual).then(|| tag_name(tag))
+}
+/// Text of a number that has a name.
+pub fn enumeration(field: &str, n: u64) -> Option<String> {
+    let pick = |l: &[&str]| l.get(n as usize).map(|s| s.to_string());
+    match field {
+        "encoding" if n == 0 => None,
+        "encoding" => Some(encoding(n as c_uint)),
+        "checksumkind" => if n == 0 { None } else { pick(&["", "CSK_MD5", "CSK_SHA1", "CSK_SHA256"]) },
+        "language" => Some(language_code(n)),
+        "runtimeLang" => (n != 0).then(|| language_code(n)),
+        "emissionKind" => pick(&["NoDebug", "FullDebug", "LineTablesOnly", "DebugDirectivesOnly"]),
+        "nameTableKind" => if n == 0 { None } else { pick(&["", "GNU", "None", "Apple"]) },
+        "cc" => (n != 0).then(|| n.to_string()),
+        "type" => Some(match n {
+            1 => "DW_MACINFO_define".into(),
+            2 => "DW_MACINFO_undef".into(),
+            _ => n.to_string(),
+        }),
+        "spFlags" => {
+            const N: [&str; 12] = [
+                "LocalToUnit", "Definition", "Optimized", "Pure", "Elemental", "Recursive", "MainSubprogram", "Deleted", "", "ObjCDirect", "", "",
+            ];
+            let mut l: Vec<String> = Vec::new();
+            match n & 3 {
+                1 => l.push("DISPFlagVirtual".into()),
+                2 => l.push("DISPFlagPureVirtual".into()),
+                _ => {}
+            }
+            l.extend(N.iter().enumerate().filter(|x| n >> (x.0 + 2) & 1 != 0).map(|x| format!("DISPFlag{}", x.1)));
+            Some(if l.is_empty() { "0".into() } else { l.join(" | ") })
+        }
+        _ => Some(n.to_string()),
+    }
+}
+/// Names of DWARF's numbers for languages.
+fn language_code(n: u64) -> String {
+    const L: [&str; 48] = [
+        "", "C89", "C", "Ada83", "C_plus_plus", "Cobol74", "Cobol85", "Fortran77", "Fortran90", "Pascal83", "Modula2", "Java", "C99",
+        "Ada95", "Fortran95", "PLI", "ObjC", "ObjC_plus_plus", "UPC", "D", "Python", "OpenCL", "Go", "Modula3", "Haskell",
+        "C_plus_plus_03", "C_plus_plus_11", "OCaml", "Rust", "C11", "Swift", "Julia", "Dylan", "C_plus_plus_14", "Fortran03",
+        "Fortran08", "RenderScript", "BLISS", "Kotlin", "Zig", "Crystal", "", "C_plus_plus_17", "C_plus_plus_20", "C17", "Fortran18",
+        "Ada2005", "Ada2012",
+    ];
+    match L.get(n as usize) {
+        Some(s) if !s.is_empty() => format!("DW_LANG_{s}"),
+        _ => n.to_string(),
+    }
+}
+
 /// LLVMDIBuilderRef.
 pub struct DiBuilder {
     m: M,
@@ -188,7 +326,7 @@ fn tag_name(t: u16) -> String {
     };
     format!("DW_TAG_{n}")
 }
-fn flag_names(f: c_uint) -> String {
+pub fn flag_names(f: c_uint) -> String {
     let mut out = Vec::new();
     match f & 3 {
         1 => out.push("DIFlagPrivate"),
@@ -243,7 +381,7 @@ fn language(l: c_int) -> String {
 }
 
 /// Text of a DIExpression's operations.
-fn expression(ops: &[u64]) -> Vec<String> {
+pub fn expression(ops: &[u64]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < ops.len() {

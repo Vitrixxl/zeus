@@ -45,6 +45,12 @@ impl Flow {
             let mut changed = false;
             for k in (0..self.cfg.rpo.len()).rev() {
                 let b = self.cfg.rpo[k];
+                if b != f.entry() && f.first(b).is_some() && self.preds[b.ix()].is_empty() && !f.addr_taken.contains(&b) {
+                    // Its last way in is gone: its phis have nothing left to say.
+                    self.forget(f, b);
+                    changed = true;
+                    continue;
+                }
                 let mut limit = 32;
                 while f.first(b).is_some() && limit > 0 && self.block(ctx, f, b) {
                     changed = true;
@@ -83,6 +89,16 @@ impl Flow {
     }
     fn count(&self, v: Val) -> u32 {
         self.uses.get(v.ix()).copied().unwrap_or(0)
+    }
+
+    /// Removes a block nobody reaches.
+    fn forget(&mut self, f: &mut Func, b: Block) {
+        let mut out = Vec::new();
+        f.each_succ(f.term(b), |s| out.push(s));
+        for s in out {
+            self.drop_pred(s, b);
+        }
+        clean::clear_block(f, b);
     }
 
     fn drop_pred(&mut self, b: Block, p: Block) {

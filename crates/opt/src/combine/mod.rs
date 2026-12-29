@@ -206,8 +206,11 @@ impl Combine {
             let (s, f) = (&mut *cx.s, &*cx.f);
             f.each_succ(f.term(b), |t| _ = s.live.add(t.ix()));
         }
-        if opt.partial && !dead {
+        let mut everywhere = false;
+        if opt.partial && !dead && !cx.s.loads.is_empty() {
+            let before = cx.s.changes;
             cx.partial_loads();
+            everywhere = cx.s.changes != before;
         }
         let changes = self.changes;
         if dead {
@@ -219,8 +222,11 @@ impl Combine {
             taken.retain(|b| !gone(f, b));
             f.addr_taken = taken;
         }
-        // Values forwarded after a phi that uses them was visited.
-        if !self.fwd.is_empty() {
+        if everywhere {
+            // Values replaced after the walk: any instruction can name them.
+            self.fwd.apply(f);
+        } else if !self.fwd.is_empty() {
+            // Values forwarded after a phi that uses them was visited.
             for &b in &self.cfg.rpo {
                 let mut v = f.first(b);
                 while v.is_some() && f.op(v) == Op::Phi {

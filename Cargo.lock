@@ -83,8 +83,12 @@ dependencies = [
 name = "zeus-nest"
 version = "0.1.0"
 dependencies = [
+ "zeus-bc",
+ "zeus-ipo",
  "zeus-ir",
  "zeus-ll",
+ "zeus-loops",
+ "zeus-opt",
 ]
 
 [[package]]

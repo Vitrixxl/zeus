@@ -8,6 +8,7 @@ mod api;
 mod asm;
 mod attrs;
 mod big;
+mod bitcode;
 mod consts;
 mod fold;
 mod graph;

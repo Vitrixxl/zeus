@@ -138,6 +138,9 @@ impl Isel<'_> {
     fn folds_gep(&self, p: Val, indexed: bool) -> bool {
         let i = self.f.inst(p);
         let wanted = self.s.vmap[p.ix()].is_some();
+        if self.s.off & if i.vb().is_none() { 16 } else { 4 } != 0 {
+            return false;
+        }
         if i.vb().is_none() {
             // Only a displacement: the base is as good as the sum, unless the sum is in a register anyway.
             return !wanted || self.f.op(i.va()).is_global() && self.f.op(i.va()) != Op::Param;
@@ -213,6 +216,9 @@ impl Isel<'_> {
         self.addr(self.f.inst(l).va()).ok()
     }
     fn loaded(&self, v: Val, bytes: u32) -> Option<Val> {
+        if self.s.off & 1 != 0 {
+            return None;
+        }
         let mut l = v;
         loop {
             if self.s.uses[l.ix()] != 1 {
@@ -380,7 +386,7 @@ impl Isel<'_> {
 
     /// `*p = *p op x`
     fn read_modify_write(&mut self, st: Val, x: Val, p: Val, sz: Size) -> Res<bool> {
-        if !self.single_chain(x) {
+        if !self.single_chain(x) || self.s.off & 2 != 0 {
             return Ok(false);
         }
         let o = self.origin(x);

@@ -28,9 +28,20 @@ Shared parts:
 Rules for callers: a `Val` keeps its meaning over these passes only if it is still used; hold no `Val` across `run`.
 
 ## State
-- Works, tested on c-testsuite, gcc torture and llvm-test-suite single files (`crates/opt/tests/diff.py c torture unit reg`): `run` with clean + SROA + combine.
-  Being added: memory passes (dead stores, load PRE), control flow (threading, selects, switches, tables).
-- Fixed: `Alias::mod_ref` on ordered atomics (seq_cst `atomicrmw`, acquire load...) now also reports the access to its own bytes, even in an
-  object that never escaped (`tests/ll/alias_ordered_own_bytes.ll`). Workarounds can go.
+- `run` = clean, SROA, combine (with load PRE), dead stores, threading, control flow, combine again. Tests: `crates/opt/tests/diff.py c ieee torture unit reg`
+  (2800 programs, all right on 2026-12-29 14:35), `crates/opt/tests/count.py [-g 0|2] program...` (dynamic instructions against `opt -O2`).
+- Being added: tail recursion, merging of stores and of byte loads, call results through copies; then compile time (too slow for now).
+- `Phase::Late` makes the lookup tables.
+- `Opt::trace = true` prints the function after each step; debug builds verify the IR after each step.
 - `run` never leaves unreachable blocks. Facts assume the function is well-formed: call `clean::cfg` first after a pass that is not.
-- `Opt::trace = true` prints the function after each step; `cargo run -p zeus-opt --example opt -- in.bc out.ll` runs it alone.
+
+## Reports
+- Ordered atomics in `Alias::mod_ref` (seq_cst `atomicrmw`, acquire load...): fixed at 13:56, own bytes included (`tests/ll/alias_ordered_own_bytes.ll`).
+  Workarounds can go.
+- sqlite3Malloc, md_analyze_inlines, unsafe_yyjson_mut_ptr_putx: not reproducible on the tree of 14:35 (`zeus -O3 --verify` is clean on all of
+  SQLite, md4c, yyjson, zlib, zstd, lz4, lua). The first was load PRE replacing values after the walk (fixed 14:28), the second a block that lost its
+  last predecessor inside `flow` (now removed at once). Tests: `opt_load_after_lifetime_end.ll`, `opt_flow_noreturn_phi.ll`.
+- `zeus -O3 --verify` on lua's ldo.c: *nest* breaks luaD_poscall (`shufflevector <2 x i64> .. to <16 x i32>`).
+- **SQLite, where the extra instructions come from** (speedtest1 --size 8 --testset main, 14:40, M instructions): clang -O3 991; Zeus's final IR through
+  LLVM's code generator **925**; Zeus alone 1095. The IR is 7 % *below* clang; the code generator (legal + x64) adds 18 % on the same IR.
+  Script to redo it for any program: compile `zeus -O3 --exe --emit-ll` with `clang -O3 -Xclang -disable-llvm-passes`.

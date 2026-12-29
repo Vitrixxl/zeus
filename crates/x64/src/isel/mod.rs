@@ -83,6 +83,9 @@ pub struct Scratch {
     alloca: Vec<i32>,
     /// Places of x86_fp80 values: by value (or aggregate) and field.
     x87: Map<(u32, u32), i32>,
+    /// Optimizations turned off, to find a bug: 1 loads read in place, 2 read-modify-write, 4 indices in addresses, 8 late steps,
+    /// 16 offsets in addresses, 32 constants before loops, 64 known bits, 128 tail calls, 256 split conditions.
+    pub off: u32,
     pub cfg: Cfg,
 }
 
@@ -111,6 +114,7 @@ pub(crate) struct Isel<'a> {
     want_flags: bool,
     /// End of the current block, while the rest of a switch is built.
     root_seq: Vec<MInst>,
+    hub: Option<term::Hub>,
     /// Loop counters stepped in the current block.
     steps: Vec<Step>,
     /// One of them is being computed: the others may not be yet.
@@ -232,6 +236,7 @@ pub fn run(
         sig,
         want_flags: false,
         root_seq: Vec::new(),
+        hub: None,
         steps: Vec::new(),
         stepping: false,
     };
@@ -396,6 +401,9 @@ impl<'a> Isel<'a> {
     /// Finds the counters of the loop this block closes, and how late each step can be done.
     fn find_steps(&mut self, t: Val) {
         self.steps.clear();
+        if self.s.off & 8 != 0 {
+            return;
+        }
         let b = self.blk;
         for k in 0..self.s.cfg.succs(b).len() {
             let h = self.s.cfg.succs(b)[k];
@@ -727,6 +735,9 @@ impl<'a> Isel<'a> {
     }
     /// The block right before the outermost loop around the current block.
     fn home(&self) -> Block {
+        if self.s.off & 32 != 0 {
+            return Block::NONE;
+        }
         let mut l = self.loops.of[self.blk.ix()];
         if l == NONE {
             return Block::NONE;
@@ -879,6 +890,9 @@ impl<'a> Isel<'a> {
         }
         // 32-bit instructions clear the top half; narrow types are computed on 32 bits.
         let whole = if n <= 32 { 32 } else { 64 };
+        if self.s.off & 64 != 0 && i.op != Op::IConst {
+            return if matches!(i.op, Op::ICmp | Op::FCmp) || n == 1 { 1 } else { 64 };
+        }
         if depth > 5 {
             return if self.clears(i) { whole } else { 64 };
         }

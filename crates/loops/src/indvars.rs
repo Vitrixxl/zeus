@@ -62,7 +62,7 @@ impl Outside {
 
 /// Loops must be in form. The blocks stay, but for loops that disappear; `an` is up to date after.
 pub fn run(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, fwd: &mut Fwd) -> bool {
-    se.reset(f);
+    se.start(f);
     fwd.reset();
     let mut changed = crate::guards::before_loops(ctx, f, an, se);
     let mut dead: Vec<u32> = Vec::new();

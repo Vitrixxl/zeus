@@ -66,12 +66,20 @@ impl LoopOpt {
             }
         }
     }
+    /// Runs a pass, which must tell if it changed anything.
     fn timed(&mut self, name: &'static str, run: impl FnOnce(&mut LoopOpt) -> bool) -> bool {
         if self.times.is_none() {
-            return run(self);
+            let r = run(self);
+            if r {
+                self.se.invalidate();
+            }
+            return r;
         }
         let t = std::time::Instant::now();
         let r = run(self);
+        if r {
+            self.se.invalidate();
+        }
         let d = t.elapsed();
         let list = self.times.get_or_insert_default();
         match list.iter_mut().find(|x| x.0 == name) {
@@ -85,6 +93,7 @@ impl LoopOpt {
         if f.layout.len() < 2 {
             return false;
         }
+        self.se.invalidate();
         let mut an = std::mem::take(&mut self.an);
         let c = an.find_loops(f)
             && match phase {
@@ -135,7 +144,7 @@ impl LoopOpt {
         c
     }
     fn last(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
-        let mut c = form::run(f, an);
+        let mut c = self.timed("form", |_| form::run(f, an));
         if self.go() && self.timed("lsr", |s| lsr::run(ctx, f, an, &mut s.se, &mut s.fwd)) {
             c = true;
             self.timed("dce", |s| zeus_opt::dce::dce(ctx, f, &mut s.uses, &mut s.stack));
@@ -143,16 +152,16 @@ impl LoopOpt {
         c
     }
     fn unroll(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
-        let mut c = form::run(f, an);
+        let mut c = self.timed("form", |_| form::run(f, an));
         if self.go() && self.timed("rotate", |s| rotate::run(ctx, f, an, &mut s.copier, &mut s.fwd)) {
             c = true;
-            form::run(f, an);
+            self.timed("form", |_| form::run(f, an));
         }
         c |= self.small_loops(ctx, f, an, unroll::Limits::LATE);
         c |= self.go() && self.timed("carry", |s| carry::run(ctx, f, an, &mut s.se, &mut s.alias, &mut s.fwd));
         if self.go() && self.timed("runtime", |s| unroll::runtime(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
             c = true;
-            form::run(f, an);
+            self.timed("form", |_| form::run(f, an));
         }
         c
     }

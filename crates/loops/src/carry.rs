@@ -21,7 +21,7 @@ struct Access {
 
 /// Loops must be in form. The control flow stays.
 pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, alias: &mut Alias, fwd: &mut Fwd) -> bool {
-    se.reset(f);
+    se.start(f);
     fwd.reset();
     let mut ready = false;
     for l in 0..an.loops.loops.len() as u32 {

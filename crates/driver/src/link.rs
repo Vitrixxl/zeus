@@ -269,13 +269,13 @@ struct Object<'a> {
     in_archive: bool,
 }
 
-fn open<'a>(arg: usize, name: String, data: &'a [u8], live: bool, in_archive: bool) -> Result<Option<Object<'a>>, String> {
+fn open<'a>(arg: usize, name: String, data: &'a [u8], live: bool, in_archive: bool, embedded: bool) -> Result<Option<Object<'a>>, String> {
     let mut o = Object { arg, name, data, bitcode: None, defined: vec![], undefined: vec![], live, in_archive };
     if pipeline::is_bitcode(data) {
         o.bitcode = Some(data);
     } else if let Some(info) = elf::read(data) {
         // Compiler-rt routines are called by generated code after everything is decided: they stay as they are.
-        if !o.name.contains("compiler_builtins") {
+        if embedded && !o.name.contains("compiler_builtins") {
             o.bitcode = info.bitcode.filter(|b| pipeline::is_bitcode(b));
         }
         o.defined = info.defined.iter().map(|d| (d.name.into(), d.weak || d.common)).collect();
@@ -315,6 +315,8 @@ fn real_linker() -> Command {
 pub fn run(args: Vec<String>) -> Result<i32, String> {
     let line = parse(args)?;
     let mut linker = real_linker();
+    // Objects that hold both machine code and bitcode, like Rust's standard library: which one to take.
+    let embedded = !line.own.iter().any(|o| o == "--no-embedded");
     // Read every file once, then index what they define.
     let files: Vec<Option<Vec<u8>>> = line
         .args
@@ -339,12 +341,12 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         let (Arg::File { path, .. }, Some(f)) = (a, f) else { continue };
         if let Some((_, whole, lib, members)) = next_archive.next_if(|x| x.0 == i) {
             for m in members {
-                objects.extend(open(i, format!("{lib}({})", m.name), &m.data, *whole, true)?);
+                objects.extend(open(i, format!("{lib}({})", m.name), &m.data, *whole, true, embedded)?);
             }
         } else if let Some(info) = elf::read(f).filter(|e| e.shared) {
             from_shared.extend(info.undefined);
         } else {
-            objects.extend(open(i, path.display().to_string(), f, true, false)?);
+            objects.extend(open(i, path.display().to_string(), f, true, false, embedded)?);
         }
     }
     let pass_all = |linker: &mut Command| {
@@ -419,7 +421,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         cpu: line.cpu.clone(),
         pic: line.shared || line.pie || line.relocatable,
         exe: !line.shared && !line.relocatable,
-        extra: line.own.clone(),
+        extra: line.own.iter().filter(|o| *o != "--no-embedded").cloned().collect(),
         ..Default::default()
     };
     let exported = |name: &[u8]| match &line.globals {

@@ -27,7 +27,7 @@ impl Idiom {
         let mut changed = false;
         let mut ready = false;
         let calls = makes_calls(ctx, f);
-        se.reset(f);
+        se.start(f);
         for l in 0..an.loops.loops.len() as u32 {
             if !an.is_innermost(l) || an.preheader(l).is_none() || an.latch(l).is_none() {
                 continue;

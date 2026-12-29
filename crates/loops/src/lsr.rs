@@ -53,12 +53,12 @@ struct Form {
 
 /// Loops must be in form; the control flow stays. True if something changed: dead code is left.
 pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd) -> bool {
-    se.reset(f);
+    se.start(f);
     fwd.reset();
     let outside = Outside::new(f, an);
     let mut changed = false;
     for l in (0..an.loops.loops.len() as u32).rev() {
-        if an.preheader(l).is_none() || an.latch(l).is_none() || an.loops.loops[l as usize].blocks.len() > 400 {
+        if an.preheader(l).is_none() || an.latch(l).is_none() || an.loops.loops[l as usize].blocks.len() > 150 {
             continue;
         }
         if one(ctx, f, an, se, l, &outside, fwd) {

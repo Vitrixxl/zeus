@@ -304,12 +304,19 @@ impl<'a> Gen<'a> {
         }
         c
     }
-    fn fail<T: From<Val>>(&mut self, why: &'static str) -> T {
+    /// The nest cannot be written this way after all: a mistake in what comes before. The function is put back as it was.
+    fn broken(&mut self, why: &'static str) {
+        if self.failed.is_none() && crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{why}\n{}", std::backtrace::Backtrace::force_capture());
+        }
         self.failed.get_or_insert(why);
+    }
+    fn fail<T: From<Val>>(&mut self, why: &'static str) -> T {
+        self.broken(why);
         T::from(self.f.poison(Ty::I64))
     }
     fn fail_ty(&mut self, why: &'static str, ty: Ty) -> Val {
-        self.failed.get_or_insert(why);
+        self.broken(why);
         self.f.poison(ty)
     }
     pub fn varies_v(&self, vary: u32) -> bool {
@@ -333,7 +340,7 @@ impl<'a> Gen<'a> {
         p
     }
     fn fail_poly(&mut self, why: &'static str) -> Poly {
-        self.failed.get_or_insert(why);
+        self.broken(why);
         Poly::default()
     }
     fn atom_level(&self, a: u32) -> usize {
@@ -1017,12 +1024,12 @@ impl<'a> Gen<'a> {
                     let a = g.address(start, &c, at((h * k as u32 + j) * piece));
                     g.here(Inst { c: alias, ..Inst::load(small, a, Access::plain(align)) })
                 };
-                let mut v = half(self, 0, &g.start);
-                if piece < self.vf {
-                    let hi = half(self, 1, &g.start);
-                    v = self.shuffle(v, hi, &(0..self.vf).collect::<Vec<_>>());
+                let mut v: Vec<Val> = (0..self.vf / piece).map(|h| half(self, h, &g.start)).collect();
+                while v.len() > 1 {
+                    let n = 2 * self.f.ty(v[0]).lanes();
+                    v = v.chunks(2).map(|p| self.shuffle(p[0], p[1], &(0..n).collect::<Vec<_>>())).collect();
                 }
-                v
+                v[0]
             })
             .collect();
         let level = self.levels.len() - 1;

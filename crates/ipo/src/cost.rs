@@ -76,8 +76,20 @@ pub(crate) struct Useful {
     pub slot: u64,
 }
 
+/// How much of the frequency of each loop to believe when weighing a call against its callee: a lone loop of unknown length may as
+/// well stop at once, but loops in loops are there to work.
+pub(crate) fn damping(f: &Func, loops: &Loops) -> Vec<f32> {
+    let mut out: Vec<f32> = Vec::with_capacity(loops.loops.len());
+    for (l, lp) in loops.loops.iter().enumerate() {
+        let outer = if lp.parent == u32::MAX { 1.0 } else { out[lp.parent as usize] };
+        let known = constant_trips(f, loops, l as u32).is_some_and(|t| t.0 <= 64);
+        out.push(if known || outer != 1.0 { outer } else { 1.0 / 8.0 });
+    }
+    out
+}
+
 /// Size of a body, what one call runs of it (loops included), and the parameters worth a closer look.
-pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block], freq: &[f32]) -> (u32, f32, Useful) {
+pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block], freq: impl Fn(Block) -> f32) -> (u32, f32, Useful) {
     let mut size = 0u32;
     let mut work = 0f32;
     let mut useful = Useful::default();
@@ -101,7 +113,7 @@ pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block], freq: &[f32]) -> (u32, f3
             }
             f.each_operand(v, |o| useful.constant |= bit(o));
         }
-        work += (size - before) as f32 * freq[b.ix()];
+        work += (size - before) as f32 * freq(b);
     }
     (size, work, useful)
 }

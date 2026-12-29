@@ -136,6 +136,9 @@ impl Isel<'_> {
         }
         out
     }
+    pub(super) fn has_x87_phi(&self, b: Block) -> bool {
+        !self.x87_phis(b).is_empty()
+    }
     /// Leaves the inputs of the phis of `to` where their block picks them up.
     pub(super) fn x87_phi_args(&mut self, from: Block, to: Block) -> Res {
         for p in self.x87_phis(to) {

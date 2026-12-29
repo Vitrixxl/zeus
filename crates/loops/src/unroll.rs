@@ -118,7 +118,7 @@ impl Work {
 /// Unrolls completely the short loops, peels the iterations that are not like the others. Run it again while it changes something: a
 /// loop that disappears can make the one around it short.
 pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd, lim: Limits) -> bool {
-    se.reset(f);
+    se.start(f);
     let mut w = Work::default();
     let mut total = 0;
     for l in 0..an.loops.loops.len() as u32 {
@@ -518,7 +518,7 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
     if f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE | FnAttr::COLD) {
         return false;
     }
-    se.reset(f);
+    se.start(f);
     let mut plans = Vec::new();
     for l in 0..an.loops.loops.len() as u32 {
         if !an.is_innermost(l) || an.preheader(l).is_none() || an.latch(l).is_none() || rarely_loops(f, an, l) {
@@ -532,11 +532,11 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         if max.is_some_and(|m| m < 16) || copy_size(ctx, f, an, l, 100).is_none() {
             continue;
         }
-        let Some(c) = cost(ctx, f, an, l) else { continue };
         let counted = counted_exits(cx, se, l);
         if counted.is_empty() {
             continue;
         }
+        let Some(c) = cost(ctx, f, an, l) else { continue };
         let by = factor(&c, counted.len() as u32 - 1, max.is_some_and(|m| m >= 64 && m < 1 << 20));
         if by > 1 {
             plans.push(Plan { l, by, counted });

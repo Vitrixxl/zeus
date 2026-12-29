@@ -5,12 +5,40 @@ use zeus_ir::*;
 
 /// Is there anything to do in this function? Constants of illegal types only matter through what uses them.
 pub fn any(ctx: &Ctx, f: &Func, c: Caps) -> bool {
-    (f.nparams..f.insts.len() as u32).any(|n| {
-        let v = Val(n);
-        let op = f.op(v);
-        !op.is_const() && op != Op::Nop && inst(ctx, f, c, v, None) && !f.block_of(v).is_none()
-    })
+    for (i, n) in f.insts.iter().zip(0u32..) {
+        // Without a jump per operation: they follow each other in no order a processor could guess.
+        let look = LOOK[i.op as usize];
+        let a = f.insts[if look & A != 0 { i.a as usize } else { n as usize }].ty;
+        let unusual = look & MORE != 0 || look & OWN != 0 && !common(i.ty) || look & A != 0 && !common(a);
+        if unusual && inst(ctx, f, c, Val(n), None) && !f.block_of(Val(n)).is_none() {
+            return true;
+        }
+    }
+    false
 }
+
+/// Scalars that every target has.
+#[inline(always)]
+fn common(t: Ty) -> bool {
+    const SMALL: u64 = 1 << Ty::PTR.0 | 1 << Ty::I1.0 | 1 << Ty::F32.0 | 1 << Ty::F64.0;
+    (t.0 < 64) & (SMALL >> (t.0 & 63) & 1 != 0) | (t.0 == Ty::I8.0) | (t.0 == Ty::I16.0) | (t.0 == Ty::I32.0) | (t.0 == Ty::I64.0)
+}
+
+/// An operation is fine when its result (`OWN`), its first operand (`A`), or both are common scalars. `MORE`: look closer.
+const OWN: u8 = 1;
+const A: u8 = 2;
+const MORE: u8 = 4;
+const LOOK: [u8; 256] = {
+    use Op::*;
+    let mut t = [MORE; 256];
+    macro_rules! set { ($v:expr; $($op:ident)*) => { $(t[$op as usize] = $v;)* }; }
+    set!(0; Nop Param IConst FConst WConst Zero Undef Poison SymAddr BlockAddr AggConst Alloca Gep Br CondBr IndirectBr Unreachable Fence
+        MemCpy MemMove MemSet LandingPad Asm VaArg);
+    set!(OWN; Load Phi Add Sub Mul UDiv SDiv URem SRem Shl LShr AShr And Or Xor FAdd FSub FMul FDiv FNeg Select Freeze AtomicRmw);
+    set!(OWN | A; Trunc ZExt SExt PtrToInt IntToPtr);
+    set!(A; ICmp FCmp Store Switch);
+    t
+};
 
 /// Lanes of a mask that is what a comparison made: their width.
 fn native_mask(f: &Func, c: Caps, m: Val, parts: Option<&[(u32, u32)]>) -> Option<u32> {

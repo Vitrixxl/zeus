@@ -101,7 +101,13 @@ impl Summary {
         }
         s.freq = Freq::new(ctx, f, cfg, loops).block;
         s.rpo.clone_from(&cfg.rpo);
-        (s.size, s.work, s.useful) = cost::body(ctx, f, &cfg.rpo, &s.freq);
+        let damp = cost::damping(f, loops);
+        let freq = &s.freq;
+        let often = |b: Block| match loops.of[b.ix()] {
+            u32::MAX => freq[b.ix()],
+            l => freq[b.ix()] * damp[l as usize],
+        };
+        (s.size, s.work, s.useful) = cost::body(ctx, f, &cfg.rpo, often);
         s.unrolled = cost::unrolled(ctx, f, &cfg.rpo, loops, s.size) - s.size;
         let noalias = |p: &Param| p.attrs.has(ParamAttr::NOALIAS) && !p.attrs.any(ParamAttr::BYVAL);
         if sig.param_attrs.iter().filter(|p| noalias(p)).count() > 0 && s.size < cost::HUGE {

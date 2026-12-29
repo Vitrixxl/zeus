@@ -7,13 +7,15 @@ use zeus_ir::{Block, Func, Inst, Op, Val};
 /// [`Analyses::latch`] and [`dedicated`]. True if the function changed; `an` is up to date after it.
 pub fn run(f: &mut Func, an: &mut Analyses) -> bool {
     let mut changed = false;
-    for step in 0..3 {
+    for exit in [false, true] {
         let mut e = Editor { f, placed: Vec::new() };
         for l in (0..an.loops.loops.len() as u32).rev() {
-            match step {
-                0 => preheader(&mut e, an, l),
-                1 => latch(&mut e, an, l),
-                _ => exits(&mut e, an, l),
+            if exit {
+                exits(&mut e, an, l);
+            } else {
+                // The edges that enter a loop and those that go back are not the same: one analysis serves both.
+                preheader(&mut e, an, l);
+                latch(&mut e, an, l);
             }
         }
         if e.finish() {

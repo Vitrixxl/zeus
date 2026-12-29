@@ -9,7 +9,7 @@ cmd=$("$root/bench/zeus-bench" --only "$p" --config "$c" --build | head -1 | cut
 d=$(mktemp -d "$root/target/bench/hot.XXXXXX"); trap 'rm -rf "$d"' EXIT
 core=${CORE:-5}
 (eval "${cmd%% && *}" && eval "taskset -c $core perf stat -e cpu_core/cycles/u,cpu_core/instructions/u,cpu_core/branch-misses/u,cpu_core/cache-misses/u -o $d/stat -- ${cmd#* && }" > /dev/null 2>&1
- eval "taskset -c $core perf record -q -F 5000 -e cpu_core/cycles/u -o $d/data -- ${cmd#* && }" > /dev/null 2>&1)
+ eval "taskset -c $core perf record -q -m 64 -F max -e cpu_core/cycles/u -o $d/data -- ${cmd#* && }" > /dev/null 2>&1)
 grep cpu_core "$d/stat" | sed 's/ *(.*//'
 perf report -i "$d/data" --stdio 2>/dev/null | grep -v '^#\|^ *$' | head -8
 sym=$(perf report -i "$d/data" --stdio --sort symbol 2>/dev/null | grep -v '^#\|^ *$' | head -1 | sed 's/.*\[\.\] //; s/  .*//; s/ *$//')

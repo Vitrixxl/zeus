@@ -1,5 +1,6 @@
 //! From virtual to physical registers: rewrites the instructions, adds the copies that two-address forms, cut live ranges and
 //! block edges need.
+use crate::check::Ev;
 use crate::color::{Color, NOWHERE, SLOT};
 use crate::live::{Live, NONE, edge_args};
 use crate::mir::*;
@@ -43,6 +44,14 @@ pub struct Fin {
     pub slots: Vec<bool>,
     /// A place to save a register for a moment.
     pub scratch_slot: bool,
+    /// For the checker: what each part of the code is, when `traced`; the block of each event; edges whose phis are named by an event.
+    pub traced: bool,
+    pub trace: Vec<(u32, Ev)>,
+    pub trace_block: Vec<u32>,
+    pub edge_late: Vec<bool>,
+    block: u32,
+    /// Registers that can be written without the caller noticing.
+    pub usable: Mask,
     /// Blocks added around the frame: source, block, probability.
     pub wrapped: Vec<(u32, u32, f32)>,
     inline: Vec<(u32, Mv)>,
@@ -193,6 +202,12 @@ fn reg_copy(d: R, a: R, mv: &Mv) -> MInst {
 }
 
 impl Fin {
+    fn note(&mut self, e: Ev) {
+        if self.traced {
+            self.trace.push((self.insts.len() as u32, e));
+            self.trace_block.push(self.block);
+        }
+    }
     fn note_slot(&mut self, r: R) {
         if let Some(v) = r.as_slot() {
             self.slots[v] = true;
@@ -205,6 +220,8 @@ impl Fin {
         if moves.is_empty() {
             return;
         }
+        // Only registers that this function may destroy.
+        free &= self.usable;
         for v in moves.iter() {
             self.note_slot(v.to);
             self.note_slot(v.from);
@@ -229,7 +246,10 @@ impl Fin {
             let class = if v.xmm { XMMS } else { GPRS };
             let load = |f: &mut Fin, d: R| match (v.from.as_slot(), v.from.as_remat()) {
                 (Some(x), _) => f.insts.push(slot_load(d, v, x)),
-                (_, Some(n)) => f.insts.push(m.remat[n].d(d)),
+                (_, Some(n)) => {
+                    f.note(Ev::Remat(n as u32));
+                    f.insts.push(m.remat[n].d(d));
+                }
                 _ => unreachable!(),
             };
             if free & class != 0 {
@@ -328,6 +348,7 @@ impl Fin {
             if let Some(x) = v.from.as_slot() {
                 self.insts.push(slot_load(v.to, v, x));
             } else if let Some(n) = v.from.as_remat() {
+                self.note(Ev::Remat(n as u32));
                 self.insts.push(m.remat[n].d(v.to));
             }
         }
@@ -339,6 +360,11 @@ impl Fin {
         self.slots.clear();
         self.slots.resize(m.vregs.len() + 1, false);
         self.scratch_slot = false;
+        self.usable = !CALLEE_SAVED | c.saved;
+        self.trace.clear();
+        self.trace_block.clear();
+        self.edge_late.clear();
+        self.edge_late.resize(m.edges.len(), false);
         self.wrapped.clear();
         self.edge_to.clear();
         self.edge_to.extend(m.edges.iter().map(|e| e.to));
@@ -377,11 +403,14 @@ impl Fin {
         );
         let mut extra: Vec<FBlock> = Vec::new();
         for (b, bl) in m.blocks.iter().enumerate() {
+            self.block = b as u32;
             let first = self.insts.len() as u32;
             let preds = m.pred_edges(b);
             if let &[e] = preds {
                 let from = m.edges[e as usize].from as usize;
                 if m.succs(from).len() > 1 {
+                    self.note(Ev::Edge(e));
+                    self.edge_late[e as usize] = true;
                     cx.edge_moves(e as usize, &mut moves);
                     cx.drop_common(e, &mut moves);
                     let free = !(c.occ[2 * m.blocks[from].end as usize - 1] | c.occ[2 * bl.first as usize]);
@@ -399,7 +428,9 @@ impl Fin {
                     let free = !(c.occ[2 * n as usize] | c.occ[2 * n as usize - 1]);
                     self.parallel(m, &mut moves, free);
                 }
+                self.note(Ev::Start(n));
                 self.inst(&cx, n, &mut moves);
+                self.note(Ev::End(n));
             }
             // Outgoing edges.
             let (s0, s1) = bl.succs;
@@ -461,6 +492,9 @@ impl Fin {
         for mut x in extra {
             let e = x.first as usize;
             x.first = self.insts.len() as u32;
+            self.block = self.blocks.len() as u32;
+            self.note(Ev::Edge(e as u32));
+            self.edge_late[e] = true;
             cx.edge_moves(e, &mut moves);
             cx.drop_common(e as u32, &mut moves);
             let (from, to) = (m.edges[e].from as usize, m.edges[e].to as usize);

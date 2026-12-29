@@ -820,7 +820,12 @@ impl Printer {
         match i.op {
             op::ICMP => w!(self.out, " {}", ICMP[i.pred as usize - 32]),
             op::FCMP => w!(self.out, " {}", FCMP[i.pred as usize]),
-            op::ATOMICRMW => w!(self.out, " {}", RMW[i.pred as usize]),
+            op::ATOMICRMW => {
+                if i.has(fl::ELEMENTWISE) {
+                    self.s(" elementwise");
+                }
+                w!(self.out, " {}", RMW[i.pred as usize]);
+            }
             _ => {}
         }
         match i.op {

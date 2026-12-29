@@ -18,7 +18,15 @@ fn main() -> Result<(), String> {
         for f in &mut m.funcs {
             changed += zeus_legal::run(&m.ctx, f, &target)? as u32;
         }
-        println!("{} functions, {changed} changed, {first:?} + {:?}", m.funcs.len(), t.elapsed() - first);
+        let all = t.elapsed();
+        // Nothing is left to do: what a scan costs.
+        for _ in 0..100 {
+            for f in &mut m.funcs {
+                zeus_legal::run(&m.ctx, f, &target)?;
+            }
+        }
+        let n: usize = m.funcs.iter().map(|f| f.insts.len()).sum();
+        println!("{} functions, {n} values, {changed} changed, {first:?} + {:?}, again {:?}", m.funcs.len(), all - first, (t.elapsed() - all) / 100);
         return Ok(());
     }
     zeus_legal::libcalls(&mut m.ctx);

@@ -203,10 +203,6 @@ impl Dse {
                 if let Some(k) = self.local(l.addr.root) {
                     self.touched |= 1 << k;
                 }
-                if matches!(i.op, Op::MemCpy | Op::MemMove) {
-                    let from = alias.at(f, i.vb(), l.size, v);
-                    self.reads(ctx, f, alias, cur, &from);
-                }
                 if plain && l.size != UNKNOWN && i.op != Op::MemMove {
                     // The larger one of two at the same place is enough.
                     match cur.over.iter_mut().find(|k| k.addr == l.addr) {
@@ -220,6 +216,11 @@ impl Dse {
                     }
                 } else if !plain {
                     self.barrier(ctx, f, alias, v, cur);
+                }
+                // It reads before it writes. Its source can be its destination.
+                if matches!(i.op, Op::MemCpy | Op::MemMove) {
+                    let from = alias.at(f, i.vb(), l.size, v);
+                    self.reads(ctx, f, alias, cur, &from);
                 }
                 return false;
             }
