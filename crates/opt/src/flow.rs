@@ -12,7 +12,7 @@ pub struct Flow {
     header: Vec<bool>,
     /// Last run: assumptions are of no use any more.
     last: bool,
-    tables: Vec<crate::Pending>,
+    pub(crate) tables: Vec<crate::Pending>,
 }
 
 /// Work that may be done for nothing when a branch goes away.

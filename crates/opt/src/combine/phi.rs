@@ -46,11 +46,7 @@ impl Cx<'_> {
                 let u = if undef { self.f.undef(i.ty) } else { self.f.poison(i.ty) };
                 return self.replace(v, u);
             }
-            let fits = self.f.op(same).is_global() || {
-                let h = self.f.block_of(same);
-                h != b && self.s.dom.dominates(h, b)
-            };
-            if fits && (!undef || bits::not_poison(self.ctx, self.f, same, 3)) {
+            if self.reaches(same, b) && (!undef || bits::not_poison(self.ctx, self.f, same, 3)) {
                 return self.replace(v, same);
             }
         }
@@ -287,11 +283,8 @@ impl Cx<'_> {
         }
         // The common operand must be available here, and it is if it dominates every predecessor.
         let common = if da { d.vb() } else { d.va() };
-        if binary && common.is_some() && !self.f.op(common).is_global() {
-            let h = self.f.block_of(common);
-            if h == b || !self.s.dom.dominates(h, b) {
-                return false;
-            }
+        if binary && common.is_some() && !self.reaches(common, b) {
+            return false;
         }
         let at = self.f.first_non_phi(b);
         let mut new = Inst { flags, ..d };

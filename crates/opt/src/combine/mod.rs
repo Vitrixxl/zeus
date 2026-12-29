@@ -554,6 +554,15 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Is `v`, computed before `b`, there on every way to it? A cycle nobody enters any more, with two heads, is still visited: it can name
+    /// values of blocks already removed.
+    fn reaches(&self, v: Val, b: Block) -> bool {
+        self.f.op(v).is_global() || {
+            let h = self.f.block_of(v);
+            !h.is_none() && h != b && self.s.dom.dominates(h, b)
+        }
+    }
+
     /// The block where a value is available from.
     fn home(&self, v: Val) -> Block {
         if self.f.op(v).is_global() { self.f.entry() } else { self.f.block_of(v) }

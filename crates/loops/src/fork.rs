@@ -6,7 +6,7 @@ use crate::copy::{Copier, scopes_declared};
 use crate::expr::{Ek, Ex, Scev};
 use crate::form::place;
 use crate::ssa::Repair;
-use crate::unswitch::{copy_size, escaping, fold_branches, join_exits};
+use crate::unswitch::{copy_size, escaping, escaping_too, fold_branches, join_exits};
 use zeus_ir::{Block, Ctx, Freq, Func, IPred, Inst, Op, Ty, Val, util::BitSet};
 use zeus_opt::fwd::Fwd;
 use zeus_opt::simplify::{emit, simplify};
@@ -80,11 +80,12 @@ pub(crate) fn is_cold(ctx: &Ctx, f: &Func, an: &Analyses, l: u32, freq: &mut Opt
 }
 
 impl Fork {
-    /// Makes the copy. `se` must know the function as it is; after all forks, call [`Fork::finish`].
+    /// Makes the copy. `se` must know the function as it is; after all forks, the last loop first, call [`Fork::finish`].
     pub fn fork(&mut self, ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, copier: &mut Copier, plan: &Plan) {
         let l = plan.l;
         let (h, pre, latch) = (an.header(l), an.preheader(l).unwrap(), an.latch(l).unwrap());
         let out = self.out.get_or_insert_with(|| escaping(f, an));
+        let from = f.insts.len();
         let mut blocks = an.loops.loops[l as usize].blocks.clone();
         blocks.sort_unstable_by_key(|b| an.cfg.order[b.ix()]);
         // How many turns the copy does: iterations known to go on until their end.
@@ -138,6 +139,7 @@ impl Fork {
                 }
             }
             let new = if k == 0 { copier.blocks(f, &blocks) } else { copy_simplified(ctx, f, copier, &blocks) };
+            escaping_too(f, an, l, from, out);
             let head = copier.block(h);
             if k == 0 {
                 first_header = head;
@@ -329,7 +331,7 @@ pub fn split_checks(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, c
         plans.push(Plan { l, by: 1, counted });
     }
     let mut fork = Fork::default();
-    for p in &plans {
+    for p in plans.iter().rev() {
         fork.fork(ctx, f, an, se, copier, p);
     }
     fork.finish(f, an, fwd)

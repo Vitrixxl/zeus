@@ -130,12 +130,13 @@ fn describe(a: &Outcome, b: &Outcome) -> String {
     }
 }
 
-/// Output of clang -O0, if the program is usable: compiles, ends quickly, does not die.
+/// Output of clang -O0, if the program is usable: compiles, ends quickly, does not die. All generated programs print something: one that does
+/// not was cut short by clang itself, which found undefined behaviour in it.
 fn reference(t: &Tools, file: &Path, dir: &Path) -> Option<Outcome> {
     let obj = dir.join("ref.o");
     compile(&build::config("O0").unwrap(), file, &obj).ok()?;
     let o = run(t, &obj, 4).ok()?;
-    (o.code >= 0 && !o.timed_out()).then_some(o)
+    (o.code >= 0 && !o.timed_out() && !o.out.is_empty()).then_some(o)
 }
 
 /// Two more opinions from clang: when they differ from -O0, the program is at fault.

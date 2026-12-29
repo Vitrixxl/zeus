@@ -1,5 +1,6 @@
 //! Scalar optimizations, one function at a time. See `docs/notes/opt.md` for the public API.
 pub mod alias;
+pub mod automaton;
 pub mod bits;
 pub mod clean;
 pub mod combine;
@@ -10,6 +11,7 @@ pub mod flow;
 pub mod fold;
 pub mod fwd;
 pub mod libc;
+pub mod linear;
 pub mod memory;
 pub mod merge;
 pub mod simplify;
@@ -55,6 +57,8 @@ pub struct Opt {
     dse: dse::Dse,
     sink: sink::Sink,
     merge: merge::Merge,
+    linear: linear::Linear,
+    automaton: automaton::Automaton,
     uses: Vec<u32>,
     stack: Vec<Val>,
     cfg: Cfg,
@@ -134,6 +138,10 @@ impl Opt {
             self.step("dse", ctx, f, |o, f| o.dead_stores(ctx, f, phase == Phase::Late));
         }
         let last = phase == Phase::Late;
+        if last && self.step("automaton", ctx, f, |o, f| o.automaton.run(ctx, f)) {
+            self.step("clean", ctx, f, |o, f| o.clean.run(f));
+            self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 2, &mut o.clean));
+        }
         for round in 0..2 {
             // A second time only when the first one opened something.
             if round == 1 && self.combine.changes < 3 {
@@ -146,6 +154,9 @@ impl Opt {
             }
             self.step("clean", ctx, f, |o, f| o.clean.run(f));
             self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 2, &mut o.clean));
+        }
+        if last && self.step("linear", ctx, f, |o, f| o.linear.run(ctx, f, &mut o.flow.tables)) {
+            self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 1, &mut o.clean));
         }
         self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
         self.step("clean", ctx, f, |o, f| o.clean.run(f));

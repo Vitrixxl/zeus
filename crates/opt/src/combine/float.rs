@@ -330,8 +330,12 @@ impl Cx<'_> {
                 4 => IPred::Slt,
                 5 => IPred::Sle,
                 6 => IPred::Ne,
-                // Ordered always, or never unordered.
-                n => return Some(To::Val(fold::int(self.f, i.ty, (n == 7) as u128))),
+                // Ordered or not: the other side alone says it.
+                n if crate::simplify::not_nan(self.f, b, 2) => return Some(To::Val(fold::int(self.f, i.ty, (n == 7) as u128))),
+                _ => {
+                    let z = self.f.zero(vt);
+                    return cmp(p, b, z);
+                }
             };
             let q = if signed { q } else { super::cmp::unsigned(q) };
             let icmp = |x: Val, y: Val, q: IPred| Some(To::Inst(Inst { sub: q as u16, ..Inst::bin(Op::ICmp, i.ty, x, y) }));

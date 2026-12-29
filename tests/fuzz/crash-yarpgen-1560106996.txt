@@ -1,0 +1,4 @@
+Crash("crates/opt/src/dce.rs:11:13: index out of bounds: the len is 647 but the index is 4294967295")
+found with: zeus-O2
+replay: bench/zeus-fuzz one yarpgen 1560106996 --config 'zeus-O2'
+reduced: crash-yarpgen-1560106996.min.ll

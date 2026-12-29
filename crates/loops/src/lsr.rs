@@ -794,6 +794,11 @@ fn ready(f: &mut Func, lp: &Loop, next: Val, at: Val) -> bool {
     false
 }
 
+/// A pointer where the program reads its address as a number.
+fn read_as(ctx: &Ctx, f: &mut Func, v: Val, ty: Ty, at: Val) -> Val {
+    if f.ty(v).is_ptr() && !ty.is_ptr() { zeus_opt::simplify::emit(ctx, f, at, Inst::un(Op::PtrToInt, ty, v)) } else { v }
+}
+
 /// base + counter × scale + disp, in the loop.
 fn derived(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: Ty, at: Val) -> Val {
     use zeus_opt::simplify::emit;
@@ -818,6 +823,7 @@ fn derived(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty:
         v = emit(ctx, f, at, i);
     }
     if let Some(b) = base {
+        let b = read_as(ctx, f, b, ty, at);
         v = emit(ctx, f, at, Inst::bin(Op::Add, ty, v, b));
     }
     if x.disp != 0 {
@@ -833,12 +839,14 @@ fn value(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: T
     if let Some(b) = base
         && f.ty(b).is_ptr()
     {
-        if (1..=u16::MAX as i64).contains(&x.scale) {
-            return emit(ctx, f, at, Inst::gep(b, c.phi, x.scale as u16, 0));
-        }
-        let k = f.iconst(Ty::I64, x.scale as u64);
-        let m = emit(ctx, f, at, Inst::bin(Op::Mul, Ty::I64, c.phi, k));
-        return emit(ctx, f, at, Inst::gep(b, m, 1, 0));
+        let v = if (1..=u16::MAX as i64).contains(&x.scale) {
+            emit(ctx, f, at, Inst::gep(b, c.phi, x.scale as u16, 0))
+        } else {
+            let k = f.iconst(Ty::I64, x.scale as u64);
+            let m = emit(ctx, f, at, Inst::bin(Op::Mul, Ty::I64, c.phi, k));
+            emit(ctx, f, at, Inst::gep(b, m, 1, 0))
+        };
+        return read_as(ctx, f, v, ty, at);
     }
     let from = f.ty(c.phi);
     if from.is_ptr() {
@@ -847,7 +855,7 @@ fn value(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: T
             Some(b) => emit(ctx, f, at, Inst::gep(c.phi, b, 1, 0)),
             None => c.phi,
         };
-        return if ty.is_ptr() { v } else { emit(ctx, f, at, Inst::un(Op::PtrToInt, ty, v)) };
+        return read_as(ctx, f, v, ty, at);
     }
     let k = f.iconst(from, x.scale as u64);
     let m = emit(ctx, f, at, Inst::bin(Op::Mul, from, c.phi, k));

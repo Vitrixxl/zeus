@@ -276,7 +276,7 @@ impl Threader {
         }
         for (&(v, x), &(_, n)) in map.iter().zip(&inside) {
             if uses.get(v.ix()).is_none_or(|&u| u > n) {
-                self.repair.add(v, new, x);
+                self.repair.add(f, v, new, x);
             }
         }
     }

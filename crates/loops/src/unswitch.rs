@@ -36,6 +36,26 @@ pub(crate) fn escaping(f: &Func, an: &Analyses) -> BitSet {
     out
 }
 
+/// The same for what was made since there were `from` instructions, to replace loop `l` or in front of it. An operation made simpler may read
+/// a value of an earlier loop that nothing read out of it before: so the last loop is copied first, and the earlier ones know.
+pub(crate) fn escaping_too(f: &Func, an: &Analyses, l: u32, from: usize, out: &mut BitSet) {
+    let known = |b: Block| an.loops.of.get(b.ix()).copied().unwrap_or(NO_LOOP);
+    for v in (from..f.insts.len()).map(|n| Val(n as u32)) {
+        if f.block_of(v).is_none() {
+            continue;
+        }
+        f.each_operand(v, |o| {
+            let home = f.block_of(o);
+            if !home.is_none() && o.ix() / 64 < out.words.len() {
+                let m = known(home);
+                if m != NO_LOOP && (m == l || !an.loops.contains(m, an.header(l))) {
+                    out.add(o.ix());
+                }
+            }
+        });
+    }
+}
+
 /// Weight of the code of a loop, inner ones included; `None` when over `max` or when it cannot be copied.
 pub(crate) fn copy_size(ctx: &Ctx, f: &Func, an: &Analyses, l: u32, max: u32) -> Option<u32> {
     let mut n = 0;

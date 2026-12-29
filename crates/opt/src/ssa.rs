@@ -160,13 +160,16 @@ pub struct Repair {
     placer: Placer,
     /// (original value, block, its copy, available at the end of that block)
     copies: Vec<(Val, Block, Val)>,
+    /// The type of each: the original may be gone by the time of [`Repair::run`], with its block.
+    types: Vec<Ty>,
     var: Vec<u32>,
 }
 
 impl Repair {
     /// `copy`, in block `b`, stands for `v` for what follows `b`.
-    pub fn add(&mut self, v: Val, b: Block, copy: Val) {
+    pub fn add(&mut self, f: &Func, v: Val, b: Block, copy: Val) {
         self.copies.push((v, b, copy));
+        self.types.push(f.ty(v));
     }
     pub fn is_empty(&self) -> bool {
         self.copies.is_empty()
@@ -182,10 +185,12 @@ impl Repair {
         self.var.clear();
         self.var.resize(f.insts.len(), NONE);
         let mut vars: Vec<Val> = Vec::new();
-        for &(v, b, _) in &self.copies {
+        let mut types: Vec<Ty> = Vec::new();
+        for (&(v, b, _), &ty) in self.copies.iter().zip(&self.types) {
             if self.var[v.ix()] == NONE && cfg.reachable(b) {
                 self.var[v.ix()] = vars.len() as u32;
                 vars.push(v);
+                types.push(ty);
             }
         }
         // Events in the order of the code: the copies and the originals as writes, all other mentions as reads.
@@ -253,7 +258,7 @@ impl Repair {
             let a = f.extra.len() as u32;
             let n = cfg.preds(b).len();
             f.extra.resize(f.extra.len() + 2 * n, NONE);
-            let i = Inst::new(Op::Phi, f.ty(vars[x as usize]), a, 0, 0);
+            let i = Inst::new(Op::Phi, types[x as usize], a, 0, 0);
             let first = f.first(b);
             phis.push(f.insert_before(first, i));
         }
@@ -264,7 +269,7 @@ impl Repair {
         }
         defs.extend(self.copies.iter().filter(|c| cfg.reachable(c.1)).map(|&(v, b, c)| (b, self.var[v.ix()], c)));
         defs.sort_by_key(|d| (d.0, d.1));
-        let mut cur: Vec<Val> = vars.iter().map(|&v| f.poison(f.ty(v))).collect();
+        let mut cur: Vec<Val> = types.iter().map(|&t| f.poison(t)).collect();
         let mut undo: Vec<(u32, Val)> = Vec::new();
         let mut depth: Vec<(Block, usize)> = Vec::new();
         for &b in &dom.preorder {
@@ -340,5 +345,6 @@ impl Repair {
             }
         }
         self.copies.clear();
+        self.types.clear();
     }
 }

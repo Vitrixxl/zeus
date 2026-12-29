@@ -242,7 +242,7 @@ impl Cx<'_> {
     /// A phi at the start of `m`, unless one value or an existing phi will do.
     pub(super) fn phi_of(&mut self, ty: Ty, m: Block, pairs: &[(Val, Block)]) -> Option<Val> {
         let first = pairs.first()?.0;
-        if pairs.iter().all(|p| p.0 == first) && (self.f.op(first).is_global() || self.s.dom.dominates(self.f.block_of(first), m)) {
+        if pairs.iter().all(|p| p.0 == first) && self.reaches(first, m) {
             return Some(first);
         }
         let mut v = self.f.first(m);

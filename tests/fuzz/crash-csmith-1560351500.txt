@@ -1,0 +1,4 @@
+Crash("invalid IR after opt early: ")
+found with: zeus:-O1 --verify
+replay: bench/zeus-fuzz one csmith 1560351500 --config 'zeus:-O1 --verify'
+reduced: crash-csmith-1560351500.min.ll

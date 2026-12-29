@@ -7,7 +7,7 @@ use crate::fork::{Fork, Plan, copy_simplified, counted_exits, expected_turns, is
 use crate::form::place;
 use crate::scev::{always_goes_on, both_of};
 use crate::ssa::Repair;
-use crate::unswitch::{copy_size, escaping, fold_branches, join_exits};
+use crate::unswitch::{copy_size, escaping, escaping_too, fold_branches, join_exits};
 use zeus_ir::{Block, Ctx, FnAttr, Func, IPred, Inst, Intrinsic, Op, Ty, Val, util::BitSet};
 use zeus_opt::fwd::Fwd;
 
@@ -152,7 +152,8 @@ pub fn small(
     let mut w = Work::default();
     let mut freq = None;
     let mut total = 0;
-    for l in 0..an.loops.loops.len() as u32 {
+    // The last ones first: see `escaping_too`.
+    for l in (0..an.loops.loops.len() as u32).rev() {
         if !an.is_innermost(l) {
             continue;
         }
@@ -214,7 +215,7 @@ pub fn nested(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier:
     let mut w = Work::default();
     let mut freq = None;
     let mut total = 0;
-    for l in 0..an.loops.loops.len() as u32 {
+    for l in (0..an.loops.loops.len() as u32).rev() {
         let inside = kids(l);
         if inside.is_empty() || inside.len() > 4 || inside.iter().any(|&(_, m)| !kids(m).is_empty() || an.latch(m).is_none()) {
             continue;
@@ -302,11 +303,13 @@ fn one_copy(
     prev: &mut Block,
 ) -> (Block, Block) {
     let latch = an.latch(l).unwrap();
+    let from = f.insts.len();
     copier.start(f, dropped);
     for (&p, &v) in phis.iter().zip(vals.iter()) {
         copier.set(p, v);
     }
     let new = copy_simplified(ctx, f, copier, blocks);
+    escaping_too(f, an, l, from, w.out.as_mut().unwrap());
     join_exits(f, an, l, copier);
     w.note(f, blocks, copier);
     vals.clear();
@@ -678,7 +681,7 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         }
     }
     let mut fork = Fork::default();
-    for p in &plans {
+    for p in plans.iter().rev() {
         fork.fork(ctx, f, an, se, copier, p);
     }
     fork.finish(f, an, fwd)
