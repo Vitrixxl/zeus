@@ -114,3 +114,6 @@ checked since: Whetstone (corpus `ss-whetstone`) and `zeus-fuzz gen ir 30076`. `
 - Wrong program: add `-fuel=N` (passes left to run) and `-only=function` to `loopopt` until one is left; `crates/loops/tools/wrong.sh` with llvm-reduce;
   for LSR, count the calls of `rewrite` in a private copy and stop at the N-th.
 - `loopopt FILE.ll -trips -quiet`: iteration count of each loop and exit. `-time -noverify`: time by pass. `crates/loops/tools/sizes.py`: which pass makes the code grow.
+
+**00:20** (2026-12-30, licm.rs): a place is also valid when it was just written or read on the way to the loop (`touched`): `s[i] = 0; for (j..) if (..) s[i] ^= ..` with a local `s` stays in a
+register (ss-reedsolomon 0.85 to 0.96).

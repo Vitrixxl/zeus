@@ -52,7 +52,9 @@ rs-chess 0.86 / 0.94 (it filled 2 KB for each position), rs-deflate 0.89 / 0.94 
 (printing floats in rs-json: a third fewer instructions there). `logic::same_bytes`: bytes taken apart and put back in
 order are the value itself (`<[u8; 4]>::try_from(..).unwrap()`: rs-lz4 0.76 to 0.95). `linear::reversals`: reversed bits, however written (ss-revertbits 0.64 to 0.91). `ordering.rs`: a jump on `ucmp`/`scmp` (Rust's `match a.cmp(&b)`) is two jumps on the comparison (rs-collections: 18 % fewer
 instructions, clang does not do it). PRE knows that the next turn's a[i] is this one's a[i + 1] (`moves_with`). A phi that starts positive and that a positive number keeps so is positive
-(`phi::supposing`). Left in Dhrystone: a loop that ends
+(`phi::supposing`). `leaves.rs` (Late): `peel`, the first test of a
+recursive function is made before it calls itself too, so that the leaves of a tree cost no call (rs-trees 0.92 to 1.08, ss-bg-recursive 1.21 to 1.46, awfy-storage 0.98 to 1.08); `returns`, a
+call before a jump to a lone `ret` gets its own `ret` and becomes a jump. Left in Dhrystone: a loop that ends
 after its first turn, known only by reading two constant strings; `loops/brute.rs` runs loops at compile time but reads no memory.
 
 **Choices before threading** (night): `flow::choices`, called at the start of `thread`. `if (c) x = a; else x = b;` with nothing to compute is a `select` *before* threading looks at

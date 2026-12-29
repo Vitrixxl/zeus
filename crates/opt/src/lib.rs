@@ -3,6 +3,7 @@ pub mod alias;
 pub mod automaton;
 pub mod bits;
 mod borrow;
+mod leaves;
 pub mod clean;
 pub mod combine;
 pub mod compact;
@@ -132,6 +133,9 @@ impl Opt {
         self.step("sroa", ctx, f, |o, f| o.split_allocas(ctx, f));
         self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
         self.step("compact", ctx, f, |o, f| o.compact.run(f));
+        if phase == Phase::Late {
+            self.step("leaves", ctx, f, |_, f| leaves::peel(ctx, f));
+        }
         let opt = combine::Options { last: phase == Phase::Late, partial: phase != Phase::Early };
         self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 3, &mut o.clean));
         if phase == Phase::Early && self.step("tailrec", ctx, f, |_, f| tailrec::run(ctx, f)) {
@@ -166,6 +170,9 @@ impl Opt {
         self.step("clean", ctx, f, |o, f| o.clean.run(f));
         if phase != Phase::Early {
             self.step("sink", ctx, f, |o, f| o.sink.run(f));
+        }
+        if last {
+            self.step("returns", ctx, f, |_, f| leaves::returns(f));
         }
         self.flow.take_tables()
     }

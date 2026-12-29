@@ -43,3 +43,4 @@ profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Prof
 (ss-lowercase: 0.01, clang keeps nothing of it; not measured again). Addresses that go around a loop through a phi are followed now: see `bugs.md`. `cost::unrolled` counts a loop as unrolled up
 to 1,000 units, what `loops` really does, not 4,000: the small matrix products are inlined again (ss-st-floatmm 0.43 to 1.26, intmm 0.68 to 1.59, realmm 0.72 to
 1.16, rs-skia +5 %; ms-minife loses 4 %).
+The simulation of a call counts `memcmp`, copies and fills whose size becomes known at their real cost, a few loads (`Sim::bulk`): `starts_with(b"- ")` is inlined.

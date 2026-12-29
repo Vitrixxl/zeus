@@ -176,6 +176,39 @@ impl Licm {
         });
         size.is_some_and(|s| a.off as u64 + l.size <= s)
     }
+    /// Was that very place read or written on the way to the loop, with nothing since that could free it? `s[i] = 0; for (j..) if (..) s[i] ^= ..`
+    fn touched(&self, h: &Here, f: &Func, pre: Block, l: &Loc) -> bool {
+        let own = l.addr.global().is_none() && f.op(Val(l.addr.root)) == Op::Alloca;
+        let mut b = pre;
+        for _ in 0..4 {
+            let mut v = f.term(b);
+            for _ in 0..80 {
+                if v.is_none() {
+                    break;
+                }
+                let i = f.inst(v);
+                match i.op {
+                    Op::Load | Op::Store if simple(i) => {
+                        let m = self.alias.loc(f, v);
+                        if m.size >= l.size && m.size != u64::MAX && self.alias.relate(h.ctx, f, l, &m, true) == Rel::At(0) {
+                            return true;
+                        }
+                    }
+                    Op::Intrin if matches!(zeus_ir::Intrinsic::from(i.sub), zeus_ir::Intrinsic::LifetimeEnd) => return false,
+                    // A stack slot of ours stays.
+                    Op::Call | Op::Invoke | Op::Asm | Op::Intrin if !own && !f.is_removable(v) => return false,
+                    _ => {}
+                }
+                v = f.prev(v);
+            }
+            let d = h.an.dom.idom[b.ix()];
+            if d.is_none() || d == b {
+                return false;
+            }
+            b = d;
+        }
+        false
+    }
     /// Can something in the loop write these bytes? They are at the same place at every iteration.
     fn clobbered(&mut self, f: &Func, h: &mut Here, l: &Loc) -> bool {
         for &w in &self.writes {
@@ -276,7 +309,7 @@ impl Licm {
         let hidden = self.alias.is_local(h.ctx, f, loc.addr.root)
             && !self.alias.is_captured(loc.addr.root)
             && f.op(Val(loc.addr.root)) == Op::Alloca;
-        let deref = self.dereferenceable(h.ctx, f, &loc);
+        let deref = self.dereferenceable(h.ctx, f, &loc) || self.touched(h, f, pre, &loc);
         if !deref && !group.iter().any(|&v| runs(f, v)) {
             return false;
         }

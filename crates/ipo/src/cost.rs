@@ -267,7 +267,7 @@ impl Sim {
                 match self.step(ctx, g, v) {
                     Step::Free(k) => self.known[v.ix()] = k,
                     Step::Costs => {
-                        let mut c = unit(ctx, g, v);
+                        let mut c = self.bulk(ctx, g, v).unwrap_or_else(|| unit(ctx, g, v));
                         if matches!(i.op, Op::Call | Op::Invoke)
                             && g.op(g.callee(v)) != Op::SymAddr
                             && matches!(self.get(g, g.callee(v)), Known::Addr(..))
@@ -288,6 +288,33 @@ impl Sim {
             }
         }
         r
+    }
+
+    /// Copies, fills and comparisons of memory whose size is known here: a few loads instead of a call. `s.starts_with(b"- ")` is a test of
+    /// two bytes.
+    fn bulk(&self, ctx: &Ctx, g: &Func, v: Val) -> Option<u32> {
+        let i = g.inst(v);
+        let size = |v: Val| if let Known::Int(n) = self.get(g, v) { Some(n) } else { None };
+        match i.op {
+            Op::MemCpy | Op::MemMove | Op::MemSet => {
+                let n = size(i.vc()).filter(|&n| n <= 128)? as u32;
+                Some((n.div_ceil(16) * if i.op == Op::MemSet { 1 } else { 2 }) * INST)
+            }
+            Op::Call if i.b >= 3 && !i.call_attrs().has(FnAttr::NOBUILTIN) => {
+                let s = g.callee_sym(v)?;
+                let args = g.args(v);
+                if !ctx.sym(s).is_decl() || !matches!(ctx.name(s), b"memcmp" | b"bcmp") || args.len() != 3 {
+                    return None;
+                }
+                match size(args[2])? {
+                    0 => Some(0),
+                    n if n <= 8 && n.is_power_of_two() => Some(2 * INST),
+                    n if n <= 16 => Some(5 * INST),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn get(&self, g: &Func, v: Val) -> Known {
