@@ -645,7 +645,8 @@ fn promotable(f: &Func, sig: &Sig, live: &[bool], pass: &[(u32, u32, u32)]) -> V
                 && let Some((p, off)) = base(i.va())
             {
                 let fields = &mut out[p];
-                let good = (pure_body || clean) && !i.flags.has(Fl::VOLATILE) && i.mem().order == Order::NotAtomic;
+                // More than 128 bits go in one register with AVX and in two without: caller and callee may not agree.
+                let good = (pure_body || clean) && !i.flags.has(Fl::VOLATILE) && i.mem().order == Order::NotAtomic && i.ty.bits() <= 128;
                 match (fields.as_mut(), i32::try_from(off)) {
                     (Some(l), Ok(off)) if good && (0..4096).contains(&off) => {
                         if always {

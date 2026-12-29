@@ -9,16 +9,12 @@ build and moves the row down. Files are in `tests/fuzz/`.
 The crate comes from `--verify` when a pass leaves invalid IR, else from the first bad pass: the IR after it goes through `clang -O0`. Wrong there: that pass. Right there: `x64`, or `legal` when what
 `crates/legal`'s example makes of it is wrong with clang. "?" when clang is already wrong on the IR before the pass.
 
-Last run (binary of 15:21, stopped with everything else at 15:35 on 2026-12-29): about 3 400 programs on three machines, 11 failures, all from
-yarpgen. csmith and our own generator (`ir`) found nothing more.
+Last run (commit c702a34, 20:26 to 20:37 on 2026-12-29): 13 700 programs on archlinux and workstation2; 11 failures there, 9 of them real, all fixed.
+The one before (binary of 15:21): 3 400 programs, 11 failures.
 
 ## Open
 
-| Crate | File | Cause |
-|---|---|---|
-| ipo | wrong-ipo-promoted-wide-vector.min.ll | `args.rs` passes the vector a pointer leads to, without a look at `Symbol::feat`: 256 bits go in two registers for baseline code, in one for a callee with AVX. Prints 10 instead of 36. Same mistake as `nest_version_wide_vector_argument.ll`, found while looking for others |
-
-Nothing else known on 2026-12-29 at 20:20. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
+Nothing known on 2026-12-29 at 20:50. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
 
 ## Fixed, retested with the binary of 15:21
 
@@ -45,6 +41,12 @@ Nothing else known on 2026-12-29 at 20:20. (Slowness is in `perf.md`, what is re
 | nest | (same, no program reaches it: unit test in `sched.rs`) | the turns left at the end of a widened loop could hold fewer iterations than the lanes of the code around an inner loop: iterations written twice or too far |
 | nest | slow-vectorize.ll, crash-yarpgen-1542976766, 1542998611, 1543028806, 1542978331 (`nest_deep_search.ll`) | one cause for the five: up to 1.7 million cost estimates for one nest, the same ones again and again. 1542978331: 242 nests of 6 or 7 loops around one access, no big one. Now 0.1 to 1 s in `vectorize`, with limits listed in `nest.md` |
 | nest | wrong-yarpgen-1560355196 (`nest_version_wide_vector_argument.ll`) | the AVX2 copy of a loop received (or gave back) a vector of 256 bits: baseline code passes it in two registers, AVX2 code expects one. Such a loop gets no copy |
+| ipo | wrong-ipo-promoted-wide-vector (`ipo_wide_vector_argument.ll`) | `args.rs` passed the vector a pointer leads to: 256 bits go in two registers for baseline code, in one for a callee with AVX. Found by the nest agent while looking for others like its own |
+| opt | wrong-ir-1560106757, 1560354372 (`opt_fcmp_uno_int.ll`) | `fcmp uno (uitofp x), y` taken for false whatever y is: `x / 0.0` is a NaN for x = 0 |
+| opt | crash-csmith-1559935210 (`opt_dead_cycle_two_heads.ll`), crash-csmith-1560351500 | a cycle with two heads cut off by a constant branch is still visited, with values of blocks already removed: panic in `Dom::dominates` |
+| opt | (state machine 9 of `automatonfuzz.py`) | `ssa::Repair` asked the type of a value after its block was removed: `void poison`. The type is now recorded with the copy |
+| loops | crash-yarpgen-1560106996 (`loops_unroll_reader_made.ll`) | the first loops were copied first; an operation made simpler in the copy of a later one could read a value of theirs that nobody read before. The last loop goes first now, and `escaping_too` tells the earlier ones |
+| loops | crash-yarpgen-1559933886, 1560105606, 1560351561 (`loops_lsr_address_as_number.ll`) | LSR added a pointer to a number where the program reads an address as a number |
 | ipo, driver | `ipo_available_externally.ll` | functions the module only has as a copy to inline were written in the object, at every level: "duplicate symbol" at link for C++ programs of several files (ms-hpccg, ms-minife, ms-pennant). **On the first day these failed links were taken for a fault of the test tool** ("22 links refused, harness"); only ten were |
 | opt | phi-with-poison.ll, phi-with-poison-2.ll, wrong-yarpgen-1542998351.min.ll (`opt_phi_of_poison.ll`) | `phi [poison, A], [%0, B]` replaced by `%0` where it does not dominate. Fixed in the afternoon, retested |
 | loops | crash-dce-index.ll (`loops_reader_made_later.ll`) | the readers of the values a loop leaves were listed once; a counter made for another loop was a new one, and the first loop was removed under it |
@@ -63,6 +65,8 @@ Nothing else known on 2026-12-29 at 20:20. (Slowness is in `perf.md`, what is re
 
 ## Not bugs
 
+- csmith 1559934060 and 1560355955, "exit -4 instead of 0" at -O0: clang found undefined behaviour (null address) and ended `main` with `unreachable`. The
+  fuzzer no longer takes a program that prints nothing.
 - gcc's torture 941014-2, now and then "wrong" at -O3: it prints what `malloc` left in memory (MemorySanitizer agrees).
 - csmith 1542200980, wrong with `lzcnt`: the program calls `__builtin_clz(0)`. The fuzzer no longer uses csmith's `--builtins`.
 - PolyBench `durbin` and `gramschmidt`, linpack's residual: last digits changed by FMA. The two kernels are now compiled without contraction.

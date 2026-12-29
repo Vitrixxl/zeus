@@ -50,5 +50,15 @@ coremark 1.4, rs-collections 1.4, rs-deflate 1.3.
 not link before). In `lower_bound` x64 still compares twice, for the `seta` and for the `cmova`, with a load in between that changes no flag.
 The default subset of 60 programs hid the last four: use `--all` for the reference.
 
+**coremark, 0.77 to 0.99** (20:45). Three causes: a checksum bit by bit (14 % of the time) that clang reads in a table (`linear.rs`); a state machine that
+went back to its switch at each character (`automaton.rs`); the rest is `matrix_test`, 10 % slower, not looked at.
+
+**Run of 20:40** (default subset, load 15, c702a34 / with these two passes *and the unfinished work of the x64 agent*): all 1.029 / 1.036, integers 0.958 / 0.977, C++
+0.942 / 0.947, Rust 0.844 / 0.850, float 1.417 / 1.409, vectors 1.032 / 1.035. Compile speed 6.1 / 5.7 times clang's. Lost: ms-comd 5 %, llama2 2 %.
+
+**rs-skia (0.65), first look**: 1.86 times clang's instructions. The pipeline's stages are the hot functions on both sides; Zeus stores and reloads the groups of
+vectors between them where clang keeps them in registers (`evenly_spaced_2_stop_gradient`, `load_dst_tail`, `source_over_rgba`). Start from inlining and SROA of the
+by-reference arguments.
+
 **To take up again**: not looked at yet, worst first (20:00): ms-tramp3d 0.63, rs-skia 0.65, himeno 0.67, tsvc-packing 0.77, coremark 0.77, map-tree 0.84,
 rs-wasmi 0.85, rs-chess 0.85, stb-image 0.87, rs-json 0.88, rs-deflate 0.88, llama2 0.88, rs-regex 0.89, js-richards 0.89. `bench/zeus-hot PROGRAM O3` then `… zeus` shows both hot loops.

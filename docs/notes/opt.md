@@ -46,6 +46,13 @@ crates/nest in the middle of an edit; the next one was stopped. `diff.py` was la
 to 0.93, awfy-cd +3 %; ms-network-patricia loses 3 %, its branches being predictable). `fold::inst` keeps the wrapped number when `nsw` overflows, as LLVM;
 `fold::strict` is the model by the letter, for the tests.
 
+**Two passes of `Phase::Late`** (20:45), each with its own random test in `crates/opt/tests`:
+- `automaton.rs`: `for (;;) switch (state)` where the cases say the next state. The short code from the end of a case to the switch is copied for each known state
+  and jumps straight to its case (LLVM: DFAJumpThreading). At most 40 instructions a copy, 400 in all. `automatonfuzz.py ZEUS SEED N`. Loops get several
+  heads after it: nothing that needs natural loops may come later but LSR, which skips them.
+- `linear.rs`: rows of shifts, exclusive ors and choices on one bit are linear over GF(2). When all but the bits that only move depend on 8 bits, one read in
+  a table replaces them: any CRC written bit by bit, a table per byte. LLVM only knows loops of a precise shape. `linearfuzz.py ZEUS SEED N`.
+
 **Open bugs.** None known.
 - *loops*: `trunc i64 to ptr` after "loops final" on monocypher (14:43). torture 941014-2.c reads uninitialized memory: not a bug.
 

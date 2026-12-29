@@ -46,6 +46,7 @@ i + 1..5 {} }`), up to 300 instructions left, 600 when they are inside another l
 local variables. `indvars::Outside` follows the instructions made since it was filled (`grow`, `note`), and a dead loop something still reads stays.
 `Phase::Canon` runs LICM again after unswitching, and a call that only reads memory leaves a loop that writes nothing even if it may not return (Olden's
 treeadd: 0.03 of clang's speed, now 1.00).
+Loops are copied the last one first (`small`, `nested`, both users of `Fork`), and `unswitch::escaping_too` records what each copy newly reads.
 Checked: c-testsuite, torture, kernels with both pass orders, 240 random programs, the gate, LLVM's unit tests. Not run again: `big.py`.
 
 **Works**: all five groups of passes. Last full round, on the sources as they are: 2974 small programs and 266 whole ones right with both pass orders, 552
@@ -72,6 +73,8 @@ checked since: Whetstone (corpus `ss-whetstone`) and `zeus-fuzz gen ir 30076`. `
 - A value removed or forwarded in a pass has no block, so it looks like a constant ("defined out of the loop"): apply `fwd` to the operands before deciding.
 - Dead code can sit where it does not dominate anything: do not deduce dominance from "used outside".
 - The displacement of a Gep is an i32: check before the cast. Subtracting pointers gives a number (`Node::ptr` counts them).
+- **Any new instruction can be a new reader of another loop**: by expansion, or because `simplify` looked through an operand (`0 - (0 - x)` is x). Lists of what
+  leaves a loop, made before, are then wrong. Two bugs of the same family on one evening.
 - An expression can name a value of another loop: what is written for one loop may be a new reader of the other (`Outside::grow`).
 - `Scev` is kept between passes while they answer "nothing changed": a pass that changes something must return true.
 - Flags of an expression hold while the value read is not poison; prove those of a *new* instruction from ranges, as `exact_sum` does.
