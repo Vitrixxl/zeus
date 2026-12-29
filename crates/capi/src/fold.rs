@@ -53,7 +53,8 @@ pub fn binary(o: u8, a: V, b: V) -> Option<V> {
     if a.kind == vk::POISON || b.kind == vk::POISON {
         return Some(poison(ty));
     }
-    if is_undef(a) || is_undef(b) {
+    // Fixed vectors go by element.
+    if ty.kind != tk::VEC && (is_undef(a) || is_undef(b)) {
         let both = is_undef(a) && is_undef(b);
         return Some(match o {
             op::XOR if both => null(ty),
@@ -74,7 +75,7 @@ pub fn binary(o: u8, a: V, b: V) -> Option<V> {
             op::LSHR | op::ASHR | op::SHL => {
                 if is_undef(b) { poison(ty) } else { null(ty) }
             }
-            op::FNEG => undef(ty),
+            op::FSUB if a == real(ty, -0.0) => b,
             _ if both => undef(ty),
             _ => {
                 let m = sem(ty.scalar())?;
@@ -91,6 +92,20 @@ pub fn binary(o: u8, a: V, b: V) -> Option<V> {
     if is_null(a) && matches!(o, op::MUL | op::AND) && a.kind == vk::INT {
         return Some(a);
     }
+    if a.kind == vk::INT && is_null(a) && matches!(o, op::UDIV | op::SDIV | op::UREM | op::SREM | op::SHL | op::LSHR | op::ASHR)
+        && b.kind != vk::INT
+    {
+        return Some(a);
+    }
+    if b.kind == vk::INT && matches!(o, op::UREM | op::SREM) && b == int(ty, 1) {
+        return Some(null(ty));
+    }
+    if o == op::OR && ty.is_int() && (is_all_ones(a) || is_all_ones(b)) {
+        return Some(all_ones(ty));
+    }
+    if o == op::AND && (aligned(a, b) || aligned(b, a)) {
+        return Some(null(ty));
+    }
     if is_int(a) && is_int(b) {
         let bits = ty.n as u32;
         if bits <= 64 {
@@ -104,15 +119,40 @@ pub fn binary(o: u8, a: V, b: V) -> Option<V> {
     if ty.is_vec() {
         return by_element(ty, a, b, |x, y| binary(o, x, y));
     }
-    if a.kind == vk::EXPR && a.op == o && matches!(o, op::ADD | op::XOR) && b.kind != vk::EXPR {
+    if a.kind == vk::EXPR && a.op == o && matches!(o, op::ADD | op::XOR) {
         // (x + c1) + c2
         let t = expr_bin(o, a.operand(1), b, 0);
-        return Some(expr_bin(o, a.operand(0), t, 0));
+        if t.kind != vk::EXPR || t.op != o {
+            return Some(expr_bin(o, a.operand(0), t, 0));
+        }
     }
     if b.kind == vk::EXPR && a.kind != vk::EXPR && commutative(o) {
-        return binary(o, b, a);
+        return Some(match binary(o, b, a) {
+            Some(v) => v,
+            None if matches!(o, op::ADD | op::XOR) => key_expr(o, ty, &[b, a], 0, KeyData::None),
+            None => return None,
+        });
+    }
+    if ty.is_int() && ty.n == 1 {
+        return match o {
+            op::ADD | op::SUB => Some(expr_bin(op::XOR, a, b, 0)),
+            // The other operand can only be 0 for a shift, 1 for a division.
+            op::SHL | op::LSHR | op::ASHR | op::UDIV | op::SDIV => Some(a),
+            op::UREM | op::SREM => Some(int(ty, 0)),
+            _ => None,
+        };
     }
     None
+}
+
+/// Does this mask only keep bits of the address of a variable that its alignment makes zero?
+fn aligned(p: V, mask: V) -> bool {
+    if mask.kind != vk::INT || p.kind != vk::EXPR || p.op != op::PTRTOINT || p.operand(0).kind != vk::GLOBAL {
+        return false;
+    }
+    let g = p.operand(0);
+    let align = g.align_bytes().max(g.glob().module.layout().align(g.glob().ty) as u64);
+    big::active(&wide(mask)) <= 64 && mask.bits() < align
 }
 
 /// `None`: cannot fold; `Some(None)`: poison.
@@ -127,7 +167,7 @@ fn int_op(o: u8, a: u64, b: u64, bits: u32) -> Option<Option<u64>> {
         op::UREM => Some(a % b),
         // The one overflow is undefined.
         op::SDIV if sb == -1 && a == 1 << (bits - 1) => None,
-        op::SREM if sb == -1 && a == 1 << (bits - 1) => None,
+        op::SREM if sb == -1 && a == 1 << (bits - 1) && bits > 1 => None,
         op::SDIV => Some(sa.wrapping_div(sb) as u64),
         op::SREM => Some(sa.wrapping_rem(sb) as u64),
         op::AND => Some(a & b),
@@ -190,7 +230,7 @@ fn float_op(o: u8, a: V, b: V) -> Option<V> {
                 let big::Num::Nan(p, _) = n else { return None };
                 fp(a.ty, m.nan(s, p))
             }
-            None => fp(a.ty, m.nan(true, 0)),
+            None => fp(a.ty, m.nan(false, 0)),
         });
     }
     Some(fp(a.ty, m.from_f64(r)))
@@ -334,6 +374,22 @@ pub fn icmp(pred: u8, a: V, b: V) -> Option<V> {
     if a.ty.is_vec() {
         return by_element(a.ty, a, b, |x, y| icmp(pred, x, y));
     }
+    if a.ty.is_int() && a.ty.n == 1 && pred <= 33 {
+        let not = |v: V| expr_bin(op::XOR, v, all_ones(v.ty), 0);
+        return Some(match pred {
+            33 => expr_bin(op::XOR, a, b, 0),
+            _ if a.kind == vk::EXPR => expr_bin(op::XOR, a, not(b), 0),
+            _ => expr_bin(op::XOR, not(a), b, 0),
+        });
+    }
+    // Nothing is below zero.
+    let zero = |v: V| matches!(v.kind, vk::INT | vk::NULL) && is_null(v);
+    if zero(b) && matches!(pred, 35 | 36) {
+        return Some(int(ty, (pred == 35) as u64));
+    }
+    if zero(a) && matches!(pred, 34 | 37) {
+        return Some(int(ty, (pred == 37) as u64));
+    }
     let eq = |r: bool| match pred {
         32 | 35 | 37 | 39 | 41 if r => Some(int(ty, 1)),
         33 | 34 | 36 | 38 | 40 if r => Some(int(ty, 0)),
@@ -346,6 +402,17 @@ pub fn icmp(pred: u8, a: V, b: V) -> Option<V> {
     }
     // The address of something defined is not null.
     let solid = |v: V| matches!(v.kind, vk::GLOBAL | vk::FUNC) && v.glob().linkage != 12 && v.ty.n == 0;
+    // Two variables or functions that this module defines or names strongly are apart.
+    let own = |v: V| {
+        matches!(v.kind, vk::GLOBAL | vk::FUNC) && {
+            let g = v.glob();
+            let empty = v.kind == vk::GLOBAL && (!g.ty.is_sized() || g.module.layout().size(g.ty) == 0);
+            !matches!(g.linkage, 2 | 5 | 12 | 14) && g.unnamed != 2 && !empty
+        }
+    };
+    if own(a) && own(b) && pred <= 33 {
+        return eq(false);
+    }
     if a.kind == vk::NULL && solid(b) || b.kind == vk::NULL && solid(a) {
         return match pred {
             32 | 33 => eq(false),
@@ -499,7 +566,7 @@ pub fn shuffle(a: V, b: V, mask: &[i32]) -> Option<V> {
     let r: Option<Vec<V>> = mask
         .iter()
         .map(|&m| match m {
-            ..0 => Some(poison(e)),
+            ..0 => Some(undef(e)),
             m if m < n => element(a, m as u64),
             m => element(b, (m - n) as u64),
         })
@@ -516,8 +583,11 @@ pub fn gep(elem: T, base: V, idx: &[V], flags: u32) -> Option<V> {
 }
 pub fn expr_gep(elem: T, base: V, idx: &[V], flags: u32) -> V {
     let ty = gep_type(base, idx);
-    if idx.is_empty() || base.kind == vk::POISON {
-        return if idx.is_empty() { base } else { poison(ty) };
+    if idx.is_empty() {
+        return base;
+    }
+    if is_undef(base) {
+        return if base.kind == vk::UNDEF { undef(ty) } else { poison(ty) };
     }
     if idx.iter().all(|&i| is_null(i) || is_undef(i)) {
         return if ty.is_vec() && !base.ty.is_vec() { splat(ty, base) } else { base };

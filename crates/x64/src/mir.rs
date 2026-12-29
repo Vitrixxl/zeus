@@ -3,7 +3,7 @@
 //! Every value has one definition until spilling adds reloads. Two-address instructions keep their three operands (`d = a op b`)
 //! to the very end: the emitter adds the copy when the allocator could not put `d` and `a` together.
 use zeus_ir::{Block, FnAttr, flags};
-use zeus_obj::{Cc, MemKind, Size, V, VFl};
+use zeus_obj::{Cc, MemKind, Size, V, vec::VFl};
 
 /// A register operand: physical (0 to 15 integer, 16 to 31 vector), virtual, or one of the places a memory operand starts from.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -169,10 +169,17 @@ const IM: u16 = OFl::IMPL.0;
 ops! {
     /// Holds a place in an empty block.
     NOP 0;
+    /// d = whatever is there
+    UNDEF 0;
     /// d = a. The size says how much matters; vector registers: whole.
     COPY 0;
     /// d = [`MInst::imm64`]. The size is D when the top half is zero.
     MOVI 0;
+    /// d = 0, once it is known that nobody reads the flags
+    ZERO F;
+    /// Vector register d = 0, or all ones
+    VZERO 0;
+    VONES 0;
     /// d = address
     LEA LE;
     /// d = memory (size D or Q)
@@ -298,8 +305,8 @@ ops! {
     /// Jump to src through a table: the targets are the successors.
     JMPR E;
     UD2 E;
-    /// d = stack pointer - a (rounded by the caller), then above the outgoing arguments
-    DYNALLOC F;
+    /// rsp -= a (rounded by the caller); d = rsp + the outgoing arguments
+    DYNALLOC T|F;
     /// d = rsp; rsp = a
     GETSP 0;
     SETSP 0;
@@ -323,6 +330,16 @@ ops! {
     TLSGD F|IM;
     TLSLD F|IM;
     VZEROUPPER 0;
+    /// Set up or undo the frame in the middle of the function.
+    ENTER F;
+    LEAVE F;
+    /// Writes the address of block `imm` (an IR number) in memory, where a jump may come back with no register left: all of them are
+    /// lost. The last instruction of its block.
+    SJSET F|ST|IM;
+    /// rbp = b, rsp = base, jump to a
+    SJJMP E;
+    /// Loads or stores mxcsr (`imm`)
+    MXCSR 0;
     /// Only a label: `imm` is the number of a block whose address is taken.
     LABEL 0;
 }
@@ -638,8 +655,12 @@ pub struct CallInfo {
     pub attrs: FnAttr,
     /// For an invoke: the edge (index in [`MFunc::edges`]) to its landing pad.
     pub unwind: u32,
+    /// The exception action of that pad.
+    pub action: u32,
     /// Bytes the callee pops.
     pub popped: u32,
+    /// Passes or returns 256-bit registers.
+    pub ymm: bool,
 }
 
 /// How a block ends. The targets are its outgoing edges, in order.
@@ -678,7 +699,8 @@ pub struct MBlock {
     pub phis: (u32, u32),
     pub term: Term,
     pub freq: f32,
-    pub depth: u16,
+    /// Innermost loop, index in [`MFunc::loops`], or `u32::MAX`.
+    pub lp: u32,
     /// Starts a loop.
     pub header: bool,
     /// Physical registers with a value on entry (landing pads, function entry).
@@ -704,6 +726,13 @@ pub struct SymRef {
     pub kind: MemKind,
     /// `Sym`, entry of `consts` or `tables`, or IR block (Label).
     pub id: u32,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct MLoop {
+    pub parent: u32,
+    /// Free registers of each class at the tightest point of the blocks that run at least as often as the loop is entered.
+    pub room: [i32; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -740,6 +769,8 @@ pub struct MFunc {
     pub args: Vec<R>,
     pub phis: Vec<R>,
     pub vregs: Vec<VInfo>,
+    /// Outer loops before the ones they contain.
+    pub loops: Vec<MLoop>,
     pub extra: Vec<u32>,
     pub calls: Vec<CallInfo>,
     pub remat: Vec<MInst>,
@@ -757,6 +788,10 @@ pub struct MFunc {
     pub dynamic: bool,
     pub frame_pointer: bool,
     pub calls_any: bool,
+    /// Calls a function that may return twice: a slot keeps the same value all along.
+    pub setjmp: bool,
+    /// Has a SJSET: every callee-saved register must be saved.
+    pub sjlj: bool,
     /// Uses 256-bit registers.
     pub ymm: bool,
     pub vex: bool,
@@ -771,6 +806,7 @@ impl MFunc {
         self.args.clear();
         self.phis.clear();
         self.vregs.clear();
+        self.loops.clear();
         self.extra.clear();
         self.calls.clear();
         self.remat.clear();
@@ -784,6 +820,8 @@ impl MFunc {
         self.dynamic = false;
         self.frame_pointer = false;
         self.calls_any = false;
+        self.setjmp = false;
+        self.sjlj = false;
         self.ymm = false;
         self.vex = false;
     }
@@ -826,6 +864,7 @@ impl MFunc {
             O::REPSTOS => (RAX | RDI | RCX, RDI | RCX),
             O::FIXED => match zeus_obj::Fixed::ALL[i.imm as usize] {
                 zeus_obj::Fixed::Rdtsc => (0, RAX | RDX),
+                zeus_obj::Fixed::Rdtscp => (0, RAX | RCX | RDX),
                 zeus_obj::Fixed::Xgetbv => (RCX, RAX | RDX),
                 _ => (0, 0),
             },
@@ -839,6 +878,7 @@ impl MFunc {
                 let a = &self.asms[i.imm as usize];
                 return (a.uses, a.defs, a.clobbers | a.defs);
             }
+            O::SJSET => return (0, 0, !(1 << 4 | 1 << 5)),
             O::TLSGD | O::TLSLD => return (0, RAX, (GPRS & !CALLEE_SAVED & !(1 << 4)) | XMMS),
             _ => (0, 0),
         };

@@ -1,0 +1,738 @@
+//! The System V calling convention: arguments, calls, returns, tail calls, variadic functions.
+use super::*;
+
+const GP: [u8; 6] = [7, 6, 2, 1, 8, 9];
+
+/// Where an argument goes.
+#[derive(Copy, Clone, PartialEq, Debug)]
+enum Loc {
+    Reg(u8),
+    /// Offset in the argument area.
+    Stack(i32),
+    /// Copied there, that many bytes.
+    ByVal(i32, u32),
+}
+
+/// Hands out argument registers in order.
+struct Assign {
+    gp: usize,
+    fp: u8,
+    stack: i32,
+}
+
+impl Assign {
+    fn new() -> Assign {
+        Assign { gp: 0, fp: 0, stack: 0 }
+    }
+    fn stack(&mut self, size: i32, align: i32) -> i32 {
+        let at = (self.stack + align - 1) & -align;
+        self.stack = at + ((size + 7) & !7);
+        at
+    }
+    fn next(&mut self, ty: Ty, p: Param, next: Option<Param>) -> Loc {
+        if p.attrs.has(ParamAttr::BYVAL) {
+            let align = (1i32 << p.align).max(8);
+            return Loc::ByVal(self.stack(p.size as i32, align), p.size);
+        }
+        if p.attrs.has(ParamAttr::NEST) {
+            return Loc::Reg(10);
+        }
+        let _ = next;
+        let (xmm, size) = class_of(ty);
+        if ty == Ty::F80 {
+            return Loc::Stack(self.stack(16, 16));
+        }
+        if xmm {
+            if self.fp < 8 {
+                self.fp += 1;
+                return Loc::Reg(15 + self.fp);
+            }
+            let n = (1i32 << size).max(8);
+            return Loc::Stack(self.stack(n, n));
+        }
+        // An i128 in two halves: both in registers, or both on the stack at a multiple of 16.
+        if ty == Ty::I64 && p.align == 4 && self.gp >= 5 {
+            self.gp = 6;
+            return Loc::Stack(self.stack(8, 16));
+        }
+        if self.gp < 6 {
+            self.gp += 1;
+            return Loc::Reg(GP[self.gp - 1]);
+        }
+        Loc::Stack(self.stack(8, 8))
+    }
+}
+
+/// Registers for the fields of a result, in order.
+fn result_regs(types: &Types, ty: Ty) -> Res<Vec<(Ty, u8)>> {
+    let mut out = Vec::new();
+    if ty.is_void() {
+        return Ok(out);
+    }
+    let mut leaves = Vec::new();
+    types.leaves(ty, 0, &mut leaves);
+    let (mut gp, mut fp, mut st) = (0, 0u8, 0u8);
+    for (t, _) in leaves {
+        let r = if t == Ty::F80 {
+            st += 1;
+            // Not registers of the allocator: st0, st1.
+            32 + st - 1
+        } else if class_of(t).0 {
+            fp += 1;
+            15 + fp
+        } else {
+            gp += 1;
+            [0, 2, 1].get(gp - 1).copied().ok_or("x64: result of more than 3 integer registers")?
+        };
+        if fp > 4 || st > 2 {
+            return Err("x64: result too big for registers".into());
+        }
+        out.push((t, r));
+    }
+    Ok(out)
+}
+
+fn check_cc(cc: CallConv) -> Res {
+    match cc {
+        CallConv::C | CallConv::Fast | CallConv::Cold | CallConv::Tail | CallConv::PreserveMost => Ok(()),
+        cc => Err(format!("x64: calling convention {cc:?}")),
+    }
+}
+
+impl Isel<'_> {
+    // ---- callee side ----
+
+    /// Places the parameters: which registers come in, what is on the stack.
+    pub(super) fn arguments(&mut self) -> Res {
+        check_cc(self.sig.cc)?;
+        if self.sig.cc == CallConv::PreserveMost {
+            return Err("x64: function with the preserve_most convention".into());
+        }
+        let mut live = 0;
+        let mut a = Assign::new();
+        for (k, &ty) in self.sig.params.iter().enumerate() {
+            if let Loc::Reg(r) = a.next(ty, self.sig.attr(k), None) {
+                live |= 1 << r;
+            }
+        }
+        if self.sig.vararg {
+            live |= 1 | ARG_GPRS | ARG_XMMS;
+        }
+        let entry = self.s.mb[self.f.entry().ix()] as usize;
+        self.s.blocks[entry].live_in = live;
+        if self.sig.vararg {
+            let save = self.m.alloca_size as i32;
+            self.m.alloca_size += 176;
+            self.va = Some(VaInfo { save, gp: 8 * a.gp as u32, fp: 48 + 16 * a.fp as u32, stack: a.stack });
+        }
+        Ok(())
+    }
+    /// The code that receives them, at the top of the entry block.
+    pub(super) fn entry(&mut self) -> Res {
+        if let Some(va) = self.va {
+            let mut i = MInst::new(O::VASAVE, Size::Q);
+            (i.disp, i.imm) = (va.save, 1);
+            self.emit(i);
+        }
+        let mut a = Assign::new();
+        let mut pairs = Vec::new();
+        let mut fix = Vec::new();
+        let mut loads = Vec::new();
+        for (k, &ty) in self.sig.params.iter().enumerate() {
+            let p = self.sig.attr(k);
+            let loc = a.next(ty, p, None);
+            let r = self.s.vmap[k];
+            if ty == Ty::F80 {
+                if self.s.uses[k] > 0 {
+                    let Loc::Stack(at) = loc else { unreachable!() };
+                    self.x87_param(Val(k as u32), at);
+                }
+                continue;
+            }
+            if r.is_none() {
+                continue;
+            }
+            match loc {
+                Loc::Reg(p0) => {
+                    if ty == Ty::I1 && !p.attrs.has(ParamAttr::ZEXT) {
+                        let t = self.gpr(Size::D);
+                        pairs.push((t, R::phys(p0)));
+                        fix.push(MInst::new(O::AND, Size::D).d(r).a(t).i(1));
+                    } else {
+                        pairs.push((r, R::phys(p0)));
+                    }
+                }
+                Loc::Stack(at) => loads.push((r, ty, at)),
+                Loc::ByVal(at, _) => loads.push((r, Ty::VOID, at)),
+            }
+        }
+        // (The pointer to the result comes back in rax: kept in its own register until each return.)
+        self.pcopy(&pairs);
+        for i in fix {
+            self.emit(i);
+        }
+        for (r, ty, at) in loads {
+            let m = Addr::base(R::INARG, at);
+            if ty.is_void() {
+                let i = MInst::new(O::LEA, Size::Q).d(r).mem(m);
+                self.remat(r, i);
+                self.emit(i);
+            } else if class_of(ty).0 {
+                let i = self.load_op(ty, true).d(r).mem(m);
+                self.remat(r, i);
+                self.emit(i);
+            } else if ty == Ty::I1 {
+                self.emit(MInst::new(O::MOVZX, Size::B).d(r).mem(m));
+            } else {
+                let i = MInst::new(O::LD, if ty.bits() <= 32 { Size::D } else { Size::Q }).d(r).mem(m);
+                self.remat(r, i);
+                self.emit(i);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn va_start(&mut self, list: Val) -> Res {
+        let va = self.va.ok_or("x64: va_start in a function without variable arguments")?;
+        let a = self.addr(list)?;
+        self.emit(MInst::new(O::ST, Size::D).mem(a).i(va.gp as i32));
+        self.emit(MInst::new(O::ST, Size::D).mem(a.offset(4)).i(va.fp as i32));
+        let (t, u) = (self.gpr(Size::Q), self.gpr(Size::Q));
+        self.emit(MInst::new(O::LEA, Size::Q).d(t).mem(Addr::base(R::INARG, va.stack)));
+        self.emit(MInst::new(O::ST, Size::Q).a(t).mem(a.offset(8)));
+        self.emit(MInst::new(O::LEA, Size::Q).d(u).mem(Addr::base(R::FRAME, va.save)));
+        self.emit(MInst::new(O::ST, Size::Q).a(u).mem(a.offset(16)));
+        Ok(())
+    }
+
+    pub(super) fn ret(&mut self, i: &Inst) -> Res {
+        let mut mask = 0;
+        let mut ymm = false;
+        if i.va().is_some() {
+            let mut fields = Vec::new();
+            let regs = result_regs(&self.ctx.types, self.f.ty(i.va()))?;
+            self.fields_of(i.va(), regs.len(), &mut fields)?;
+            let mut pairs = Vec::new();
+            let mut consts = Vec::new();
+            let mut st = Vec::new();
+            for (&(ty, r), &v) in regs.iter().zip(&fields) {
+                if r >= 32 {
+                    st.push(v);
+                    continue;
+                }
+                let v = self.origin(v);
+                mask |= 1 << r;
+                ymm |= class_of(ty).1 == 5;
+                if matches!(self.f.op(v), Op::Undef | Op::Poison) {
+                    self.emit(MInst::new(O::UNDEF, Size::D).d(R::phys(r)));
+                    continue;
+                }
+                let attrs = self.sig.ret_attr.attrs;
+                if ty.is_int() && ty.bits() < 32 && ty != Ty::I1 && attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && regs.len() == 1 {
+                    let x = if attrs.has(ParamAttr::ZEXT) { self.zero_extended(v)? } else { self.sign_extended(v, Size::D)? };
+                    pairs.push((R::phys(r), x));
+                    continue;
+                }
+                self.pass(v, R::phys(r), &mut pairs, &mut consts)?;
+            }
+            // Deepest first.
+            for v in st.into_iter().rev() {
+                self.x87_push(v)?;
+            }
+            self.pcopy(&pairs);
+            for c in consts {
+                self.emit(c);
+            }
+        } else if let Some(k) = (0..self.f.nparams as usize).find(|&k| self.sig.attr(k).attrs.has(ParamAttr::SRET)) {
+            let r = self.reg(Val(k as u32))?;
+            self.pcopy(&[(R::phys(0), r)]);
+            mask = 1;
+        }
+        let mut r = MInst::new(O::RET, Size::Q);
+        r.disp = mask as i32;
+        if ymm {
+            r = r.fl(MFl::Y);
+        }
+        self.emit(r);
+        Ok(())
+    }
+    /// The values of the fields of an aggregate made by InsertValue, or the value itself.
+    fn fields_of(&mut self, v: Val, n: usize, out: &mut Vec<Val>) -> Res {
+        if !self.f.ty(v).is_agg() {
+            out.push(v);
+            return Ok(());
+        }
+        out.resize(n, Val::NONE);
+        let mut v = v;
+        loop {
+            let i = self.f.inst(v);
+            match i.op {
+                Op::InsertValue => {
+                    if out[i.c as usize].is_none() {
+                        out[i.c as usize] = i.vb();
+                    }
+                    v = i.va();
+                }
+                Op::Freeze => v = i.va(),
+                Op::AggConst => {
+                    for (k, o) in out.iter_mut().enumerate() {
+                        if o.is_none() {
+                            *o = self.f.extra_vals(i.a, i.b)[k];
+                        }
+                    }
+                    return Ok(());
+                }
+                Op::Undef | Op::Poison | Op::Zero => {
+                    if out.iter().any(|o| o.is_none()) {
+                        if i.op == Op::Zero {
+                            return Err("x64: zero aggregate returned".into());
+                        }
+                        out.iter_mut().filter(|o| o.is_none()).for_each(|o| *o = v);
+                    }
+                    return Ok(());
+                }
+                op => return Err(format!("x64: aggregate made by {op:?} returned")),
+            }
+        }
+    }
+    /// Puts a value in an argument register: as a copy with the others, or by itself right after if it is a constant.
+    fn pass(&mut self, v: Val, to: R, pairs: &mut Vec<(R, R)>, consts: &mut Vec<MInst>) -> Res {
+        let v = self.origin(v);
+        let i = *self.f.inst(v);
+        if i.op == Op::Undef || i.op == Op::Poison {
+            consts.push(MInst::new(O::UNDEF, Size::D).d(to));
+            return Ok(());
+        }
+        let stack = i.op == Op::Alloca && !i.flags.has(Fl::DYNAMIC) && i.sub <= 4;
+        if i.op.is_const() || stack {
+            let n = self.s.seq.len();
+            let nv = self.m.vregs.len();
+            let r = if stack { self.reg(v)? } else { self.materialize(v)? };
+            if self.s.seq.len() == n + 1 && self.s.seq[n].d == r {
+                let i = self.s.seq.pop().unwrap().d(to);
+                // Its register is not needed after all.
+                if self.m.vregs.len() == nv + 1 {
+                    let x = self.m.vregs.pop().unwrap();
+                    if x.remat as usize == self.m.remat.len() && x.remat != 0 {
+                        self.m.remat.pop();
+                    }
+                }
+                consts.push(i);
+                return Ok(());
+            }
+            pairs.push((to, r));
+            return Ok(());
+        }
+        let r = self.reg(v)?;
+        pairs.push((to, r));
+        Ok(())
+    }
+
+    // ---- caller side ----
+
+    pub(super) fn call(&mut self, v: Val) -> Res {
+        self.call_with(v, NONE, 0)
+    }
+    /// Emits a call; the results are only read here when `unwind` is NONE (an invoke reads them in its normal successor).
+    pub(super) fn call_with(&mut self, v: Val, unwind: u32, action: u32) -> Res {
+        let i = *self.f.inst(v);
+        let sig = self.ctx.get_sig(SigId(i.c));
+        check_cc(sig.cc)?;
+        let args = self.f.args(v);
+        let mut a = Assign::new();
+        let mut pairs = Vec::new();
+        let mut consts = Vec::new();
+        let mut stack: Vec<(Val, i32, u32)> = Vec::new();
+        let mut uses = 0;
+        let mut ymm = false;
+        for (k, &x) in args.iter().enumerate() {
+            let ty = self.f.ty(x);
+            let p = sig.attr(k);
+            match a.next(ty, p, None) {
+                Loc::Reg(r) => {
+                    uses |= 1 << r;
+                    ymm |= class_of(ty).1 == 5;
+                    if ty.is_int() && ty.bits() < 32 && ty.bits() > 1 && p.attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && !self.f.op(x).is_const() {
+                        let y = if p.attrs.has(ParamAttr::ZEXT) { self.zero_extended(x)? } else { self.sign_extended(x, Size::D)? };
+                        pairs.push((R::phys(r), y));
+                    } else if let (Some(c), true) = (self.f.as_sconst(x), p.attrs.has(ParamAttr::SEXT)) {
+                        consts.push(MInst::movi(R::phys(r), c as u32 as u64));
+                    } else {
+                        self.pass(x, R::phys(r), &mut pairs, &mut consts)?;
+                    }
+                }
+                Loc::Stack(at) => stack.push((x, at, 0)),
+                Loc::ByVal(at, n) => stack.push((x, at, n)),
+            }
+        }
+        self.m.args_size = self.m.args_size.max(a.stack as u32);
+        self.m.calls_any = true;
+        self.stack_args(&stack)?;
+        if sig.vararg {
+            // al: at least the number of vector registers used.
+            consts.push(MInst::movi(R::phys(0), a.fp as u64));
+            uses |= 1;
+        }
+        let results = result_regs(&self.ctx.types, i.ty)?;
+        let mut defs = 0;
+        for &(ty, r) in &results {
+            if r < 32 {
+                defs |= 1 << r;
+            }
+            ymm |= class_of(ty).1 == 5;
+        }
+        let mut c = MInst::new(O::CALL, Size::Q);
+        let callee = self.origin(self.f.callee(v));
+        self.target(&mut c, callee, &mut uses)?;
+        self.pcopy(&pairs);
+        for x in consts {
+            self.emit(x);
+        }
+        let mut attrs = i.call_attrs();
+        if let Some(s) = self.f.callee_sym(v)
+            && let SymKind::Func { attrs: fa, .. } = self.ctx.sym(s).kind
+        {
+            attrs |= FnAttr(fa.0 & (FnAttr::NOUNWIND.0 | FnAttr::RETURNS_TWICE.0));
+        }
+        let mut clobbers = (GPRS & !CALLEE_SAVED & !(1 << 4)) | XMMS;
+        if sig.cc == CallConv::PreserveMost {
+            clobbers = 1 << 11 | 1 | defs | uses & 1 | XMMS;
+        }
+        self.m.calls.push(CallInfo { uses, defs, clobbers, stack: a.stack as u32, attrs, unwind, action, popped: 0, ymm });
+        c.imm = self.m.calls.len() as i32 - 1;
+        self.emit(c);
+        self.m.setjmp |= attrs.has(FnAttr::RETURNS_TWICE);
+        if unwind == NONE {
+            self.results(v)?;
+        }
+        Ok(())
+    }
+    fn stack_args(&mut self, stack: &[(Val, i32, u32)]) -> Res {
+        for &(x, at, bytes) in stack {
+            let to = Addr::base(R::ARGS, at);
+            if bytes > 0 {
+                let from = self.addr(x)?;
+                let max = self.vec_bytes();
+                if bytes <= 8 * max {
+                    for (o, n) in self.pieces(bytes, max) {
+                        let r = self.chunk_load(from.offset(o), n);
+                        self.chunk_store(to.offset(o), r, n);
+                    }
+                } else {
+                    let (d, s, n) = (self.gpr(Size::Q), self.gpr(Size::Q), self.gpr(Size::D));
+                    self.emit(MInst::new(O::LEA, Size::Q).d(d).mem(to));
+                    self.emit(MInst::new(O::LEA, Size::Q).d(s).mem(from));
+                    self.emit(MInst::movi(n, bytes as u64));
+                    self.pcopy(&[(R::phys(7), d), (R::phys(6), s), (R::phys(1), n)]);
+                    self.emit(MInst::new(O::REPMOVS, Size::B));
+                }
+                continue;
+            }
+            let ty = self.f.ty(x);
+            if ty == Ty::F80 {
+                self.x87_push(x)?;
+                self.x87_pop(to);
+            } else if class_of(ty).0 {
+                let r = self.reg(x)?;
+                let l = self.load_op(ty, true);
+                self.emit(MInst { op: O::v(Shape::Store, l.op.vop()), ..l }.a(r).mem(to));
+            } else if let Some(c) = self.f.as_sconst(x)
+                && c as i32 as i64 == c
+            {
+                self.emit(MInst::new(O::ST, Size::Q).mem(to).i(c as i32));
+            } else {
+                let r = self.reg(x)?;
+                self.emit(MInst::new(O::ST, wide(ty)).a(r).mem(to));
+            }
+        }
+        Ok(())
+    }
+    /// Fills in what is called: a symbol, memory or a register.
+    fn target(&mut self, c: &mut MInst, callee: Val, uses: &mut Mask) -> Res {
+        let i = *self.f.inst(callee);
+        if i.op == Op::SymAddr && i.sym_off() == 0 {
+            let s = Sym(i.a);
+            // The linker makes a PLT entry when it needs one; weak symbols go through their address.
+            let n = self.symref(MemKind::Sym, s.0);
+            c.idx = R::sym(n);
+            return Ok(());
+        }
+        if let Some(m) = self.foldable_load(callee, 8) {
+            *c = c.mem(m);
+            return Ok(());
+        }
+        let _ = uses;
+        c.a = self.reg(callee)?;
+        Ok(())
+    }
+
+    /// Reads the results of a call that something wants.
+    pub(super) fn results(&mut self, v: Val) -> Res {
+        let ty = self.f.ty(v);
+        let regs = result_regs(&self.ctx.types, ty)?;
+        let mut pairs = Vec::new();
+        let mut fix = Vec::new();
+        for (k, &(t, r)) in regs.iter().enumerate() {
+            if r >= 32 {
+                // Must leave the x87 stack, wanted or not.
+                self.x87_result(v, k as u32, ty.is_agg())?;
+                continue;
+            }
+            let d = if ty.is_agg() { self.field(v, k as u32) } else { Some(self.s.vmap[v.ix()]).filter(|r| r.is_some()) };
+            let Some(d) = d else { continue };
+            if t == Ty::I1 {
+                let u = self.gpr(Size::D);
+                pairs.push((u, R::phys(r)));
+                fix.push(MInst::new(O::MOVZX, Size::B).d(d).b(u));
+            } else {
+                pairs.push((d, R::phys(r)));
+            }
+        }
+        self.pcopy(&pairs);
+        for i in fix {
+            self.emit(i);
+        }
+        Ok(())
+    }
+
+    /// A call to a function of the C library.
+    pub(super) fn runtime(&mut self, name: &[u8], args: &[R], ret: Option<R>) {
+        self.m.calls_any = true;
+        let mut pairs = Vec::new();
+        let (mut gp, mut fp, mut uses) = (0, 0u8, 0);
+        for &r in args {
+            let p = if self.m.vregs[r.v()].xmm {
+                fp += 1;
+                15 + fp
+            } else {
+                gp += 1;
+                GP[gp - 1]
+            };
+            uses |= 1 << p;
+            pairs.push((R::phys(p), r));
+        }
+        self.pcopy(&pairs);
+        let id = {
+            let off = self.m.const_bytes.len() as u32;
+            self.m.const_bytes.extend_from_slice(name);
+            self.m.consts.push((off, name.len() as u32));
+            self.m.consts.len() as u32 - 1
+        };
+        let n = self.symref(MemKind::Name, id);
+        let xmm = ret.is_some_and(|r| self.m.vregs[r.v()].xmm);
+        let defs = if ret.is_none() { 0 } else if xmm { 1 << 16 } else { 1 };
+        self.m.calls.push(CallInfo {
+            uses,
+            defs,
+            clobbers: (GPRS & !CALLEE_SAVED & !(1 << 4)) | XMMS,
+            stack: 0,
+            attrs: FnAttr::NOUNWIND,
+            unwind: NONE,
+            action: 0,
+            popped: 0,
+            ymm: false,
+        });
+        let mut c = MInst::new(O::CALL, Size::Q);
+        c.idx = R::sym(n);
+        c.imm = self.m.calls.len() as i32 - 1;
+        self.emit(c);
+        if let Some(r) = ret {
+            self.pcopy(&[(r, R::phys(if xmm { 16 } else { 0 }))]);
+        }
+    }
+
+    /// If the block ends by returning what a call right before returns: jumps to the callee instead. True if done.
+    pub(super) fn tail_call(&mut self, ret: Val) -> Res<bool> {
+        let r = *self.f.inst(ret);
+        let mut v = self.f.prev(ret);
+        // Only things without effect may sit in between.
+        for _ in 0..8 {
+            if v.is_none() {
+                return Ok(false);
+            }
+            let i = self.f.inst(v);
+            match i.op {
+                Op::Call => break,
+                Op::Intrin if matches!(Intrinsic::from(i.sub), Intrinsic::LifetimeEnd | Intrinsic::Assume) => {}
+                Op::InsertValue | Op::ExtractValue | Op::BitCast | Op::Trunc | Op::Freeze => {}
+                _ => return Ok(false),
+            }
+            v = self.f.prev(v);
+        }
+        if v.is_none() || self.f.op(v) != Op::Call {
+            return Ok(false);
+        }
+        let c = *self.f.inst(v);
+        let must = c.flags.has(Fl::MUSTTAIL);
+        let sig = self.ctx.get_sig(SigId(c.c));
+        let no = |why: &str| if must { Err(format!("x64: musttail call {why}")) } else { Ok(false) };
+        if !must && (!c.flags.has(Fl::TAIL) || c.flags.has(Fl::NOTAIL)) {
+            return Ok(false);
+        }
+        // The caller's frame must be gone: nothing that lives in it can be needed.
+        if self.m.dynamic && !must || self.sig.vararg && !must || sig.vararg && !must {
+            return no("in a function with variable arguments");
+        }
+        if check_cc(sig.cc).is_err() || sig.cc == CallConv::PreserveMost {
+            return no("with another convention");
+        }
+        // It returns exactly what we return.
+        let whole = |this: &Self, x: Val| this.origin(x) == v;
+        let same = r.va().is_none() || whole(self, r.va()) && self.f.ty(r.va()) == c.ty || self.rebuilds(r.va(), v);
+        let sret = |s: &Sig| (0..s.params.len()).any(|k| s.attr(k).attrs.has(ParamAttr::SRET));
+        if !same || r.va().is_none() && !must && sret(self.sig) != sret(sig) {
+            return no("whose result is not the one returned");
+        }
+        if r.va().is_none() && !must && sret(self.sig) {
+            return Ok(false);
+        }
+        let ty = self.f.ty(if r.va().is_none() { v } else { r.va() });
+        // A narrow result must have been extended the way our caller expects.
+        let ext = |a: ParamAttr| a.0 & (ParamAttr::ZEXT.0 | ParamAttr::SEXT.0);
+        if !must && ty.is_int() && ty.bits() < 32 && ext(self.sig.ret_attr.attrs) != 0 && ext(self.sig.ret_attr.attrs) != ext(sig.ret_attr.attrs) {
+            return Ok(false);
+        }
+        // Results of the call used elsewhere make no sense here, but check: it must die with the return.
+        if r.va().is_none() && self.s.uses[v.ix()] > 0 && !must {
+            return Ok(false);
+        }
+        let args = self.f.args(v);
+        let mut a = Assign::new();
+        let locs: Vec<Loc> = args.iter().enumerate().map(|(k, &x)| a.next(self.f.ty(x), sig.attr(k), None)).collect();
+        let mut mine = Assign::new();
+        for (k, &ty) in self.sig.params.iter().enumerate() {
+            mine.next(ty, self.sig.attr(k), None);
+        }
+        if a.stack > 0 && (!must || a.stack > (mine.stack + 15) & !15) {
+            return no("with more stack arguments than the caller");
+        }
+        self.s.done[v.ix()] = true;
+        self.at = v;
+        let mut pairs = Vec::new();
+        let mut consts = Vec::new();
+        let mut uses = 0;
+        let mut stores = Vec::new();
+        for (k, (&x, &l)) in args.iter().zip(&locs).enumerate() {
+            let p = sig.attr(k);
+            let ty = self.f.ty(x);
+            match l {
+                Loc::Reg(r) => {
+                    uses |= 1 << r;
+                    if ty.is_int() && ty.bits() < 32 && ty.bits() > 1 && p.attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && !self.f.op(x).is_const() {
+                        let y = if p.attrs.has(ParamAttr::ZEXT) { self.zero_extended(x)? } else { self.sign_extended(x, Size::D)? };
+                        pairs.push((R::phys(r), y));
+                    } else {
+                        self.pass(x, R::phys(r), &mut pairs, &mut consts)?;
+                    }
+                }
+                Loc::Stack(at) => {
+                    // Over our own arguments: all read before the first is written.
+                    if ty == Ty::F80 || class_of(ty).1 == 5 {
+                        return no("with such an argument on the stack");
+                    }
+                    let r = self.reg(x)?;
+                    let t = self.new_reg(ty);
+                    self.emit(MInst::copy(t, r));
+                    stores.push((t, ty, at));
+                }
+                // The very same bytes forwarded in place.
+                Loc::ByVal(at, _) => {
+                    let o = self.origin(x);
+                    let same_place = self.f.op(o) == Op::Param && self.own_byval(o.0 as usize) == Some(at);
+                    if !same_place {
+                        return no("with an argument passed by copy");
+                    }
+                }
+            }
+        }
+        for (t, ty, at) in stores {
+            let to = Addr::base(R::INARG, at);
+            if class_of(ty).0 {
+                let l = self.load_op(ty, true);
+                self.emit(MInst { op: O::v(Shape::Store, l.op.vop()), ..l }.a(t).mem(to));
+            } else {
+                self.emit(MInst::new(O::ST, wide(ty)).a(t).mem(to));
+            }
+        }
+        let mut j = MInst::new(O::TAILCALL, Size::Q);
+        let callee = self.origin(self.f.callee(v));
+        let k = *self.f.inst(callee);
+        if k.op == Op::SymAddr && k.sym_off() == 0 {
+            let n = self.symref(MemKind::Sym, k.a);
+            j.idx = R::sym(n);
+        } else {
+            // Out of the registers that the epilogue restores.
+            let r = self.reg(callee)?;
+            pairs.push((R::phys(11), r));
+            uses |= 1 << 11;
+            j.a = R::phys(11);
+        }
+        if sig.vararg {
+            if self.sig.vararg && must {
+                // The variable arguments go through untouched: the registers must still hold them.
+                return Err("x64: musttail call with variable arguments".into());
+            }
+            consts.push(MInst::movi(R::phys(0), a.fp as u64));
+            uses |= 1;
+        }
+        self.pcopy(&pairs);
+        for x in consts {
+            self.emit(x);
+        }
+        let ymm = args.iter().any(|&x| class_of(self.f.ty(x)).1 == 5 && !self.f.ty(x).is_agg());
+        self.m.calls.push(CallInfo { uses, defs: 0, clobbers: 0, stack: 0, attrs: FnAttr::NOUNWIND, unwind: NONE, action: 0, popped: 0, ymm });
+        j.imm = self.m.calls.len() as i32 - 1;
+        self.emit(j);
+        Ok(true)
+    }
+    fn own_byval(&self, k: usize) -> Option<i32> {
+        let mut a = Assign::new();
+        for (n, &ty) in self.sig.params.iter().enumerate() {
+            if let (Loc::ByVal(at, _), true) = (a.next(ty, self.sig.attr(n), None), n == k) {
+                return Some(at);
+            }
+        }
+        None
+    }
+    /// Is `v` the aggregate `call`, taken apart and put together again?
+    fn rebuilds(&self, v: Val, call: Val) -> bool {
+        let ty = self.f.ty(v);
+        if !ty.is_agg() || ty != self.f.ty(call) {
+            return false;
+        }
+        let mut seen = 0u64;
+        let mut x = v;
+        while self.f.op(x) == Op::InsertValue {
+            let i = self.f.inst(x);
+            let e = self.f.inst(i.vb());
+            if e.op != Op::ExtractValue || e.va() != call || e.b != i.c {
+                return false;
+            }
+            seen |= 1 << i.c;
+            x = i.va();
+        }
+        x == call || seen.count_ones() as u64 == self.ctx.types.fields(ty)
+    }
+
+    pub(super) fn landing_pad(&mut self, v: Val) -> Res {
+        let b = self.cur as usize;
+        // rax: exception, rdx: selector.
+        self.s.blocks[b].live_in = 1 | 1 << 2;
+        self.s.blocks[b].pad = Some(self.a.eh.landing_pad(self.f, v)?);
+        let mut pairs = Vec::new();
+        for (k, r) in [(0, 0), (1, 2)] {
+            if let Some(d) = self.field(v, k) {
+                pairs.push((d, R::phys(r)));
+            }
+        }
+        self.pcopy(&pairs);
+        Ok(())
+    }
+
+    // ---- inline assembly ----
+
+    pub(super) fn inline_asm(&mut self, v: Val) -> Res {
+        let _ = v;
+        Err("x64: inline assembly".into())
+    }
+}

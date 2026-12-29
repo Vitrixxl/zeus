@@ -26,3 +26,11 @@ Shared parts:
 | `combine` | the simplifier + GVN + load forwarding walk. |
 
 Rules for callers: a `Val` keeps its meaning over these passes only if it is still used; hold no `Val` across `run`.
+
+## State
+- Works, tested on c-testsuite, gcc torture and llvm-test-suite single files (`crates/opt/tests/diff.py c torture unit reg`): `run` with clean + SROA + combine.
+  Being added: memory passes (dead stores, load PRE), control flow (threading, selects, switches, tables).
+- Fixed: `Alias::mod_ref` on ordered atomics (seq_cst `atomicrmw`, acquire load...) now also reports the access to its own bytes, even in an
+  object that never escaped (`tests/ll/alias_ordered_own_bytes.ll`). Workarounds can go.
+- `run` never leaves unreachable blocks. Facts assume the function is well-formed: call `clean::cfg` first after a pass that is not.
+- `Opt::trace = true` prints the function after each step; `cargo run -p zeus-opt --example opt -- in.bc out.ll` runs it alone.

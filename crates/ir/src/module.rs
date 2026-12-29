@@ -323,6 +323,10 @@ pub struct Ctx {
     /// Module flags "PIC Level" and "PIE Level" (0: position-dependent).
     pub pic: u8,
     pub pie: u8,
+    /// Runtime functions the code generator may call, numbered by `zeus_legal`, with their signatures.
+    pub runtime: Vec<(Sym, SigId)>,
+    /// By `SigId`: the signature once its types are ones the machine has, for SSE2, AVX and AVX2. Also filled by `zeus_legal`.
+    pub legal_sigs: Vec<[SigId; 3]>,
 }
 
 #[derive(Default)]
@@ -363,6 +367,10 @@ impl Ctx {
         self.sigs.push(s.clone());
         self.sig_map.insert(s, id);
         id
+    }
+    /// The number of a signature already known.
+    pub fn find_sig(&self, s: &Sig) -> Option<SigId> {
+        self.sig_map.get(s).copied()
     }
     #[inline]
     pub fn get_sig(&self, s: SigId) -> &Sig {

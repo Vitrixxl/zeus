@@ -119,7 +119,6 @@ struct Sec<'a> {
     align: u8,
     entsize: u64,
     size: u64,
-    group: u32,
     /// Contents, by increasing offset; holes are zeros (nops in code).
     parts: Vec<(u64, &'a [u8])>,
     owned: Vec<(u64, Vec<u8>)>,
@@ -262,8 +261,9 @@ fn intern(tab: &mut Vec<u8>, name: &[u8]) -> u32 {
     at
 }
 
-/// Writes the object file. `codes`: the compiled functions, in the order they get in memory; `units`: parsed module assembly.
-pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code], units: &[AsmUnit]) -> Result<Vec<u8>, String> {
+/// Writes the object file, module-level assembly included. `codes`: the compiled functions, in the order they get in memory.
+pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code]) -> Result<Vec<u8>, String> {
+    let units = if ctx.module_asm.is_empty() { Vec::new() } else { vec![crate::inline::module(ctx, &ctx.module_asm)?] };
     let n = ctx.syms.len();
     let mut o = Obj {
         ctx,
@@ -287,7 +287,7 @@ pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code], u
         names: Map::default(),
         extra: Vec::new(),
         extra_map: Map::default(),
-        units: codes.iter().flat_map(|c| &c.units).chain(units).collect(),
+        units: codes.iter().flat_map(|c| &c.units).chain(&units).collect(),
         code_of: vec![u32::MAX; n],
         groups: Vec::new(),
         group_map: Map::default(),
@@ -340,7 +340,7 @@ impl<'a> Obj<'a> {
     fn fresh_section(&mut self, name: &[u8], kind: u32, flags: u64, entsize: u64, group: u32) -> u32 {
         let name = intern(&mut self.shstr, name);
         let flags = if group != 0 { flags | G } else { flags };
-        self.secs.push(Sec { name, kind, flags, entsize, group, ..Default::default() });
+        self.secs.push(Sec { name, kind, flags, entsize, ..Default::default() });
         let s = self.secs.len() as u32 - 1;
         if group != 0 {
             self.groups[group as usize - 1].1.push(s);
@@ -722,6 +722,15 @@ impl<'a> Obj<'a> {
     }
 
     fn place_units(&mut self) -> Result<(), String> {
+        for (i, c) in self.codes.iter().enumerate() {
+            for &(n, off) in &c.labels {
+                let name = &c.names[n as usize];
+                let x = self.extra(name);
+                let str = if name.starts_with(b".L") { 0 } else { intern(&mut self.strtab, name) };
+                let p = self.code_at[i];
+                self.extra[x as usize] = Extra { place: Place { off: p.off + off as u64, ..p }, bind: 0, ..self.new_extra(str) };
+            }
+        }
         for (u, unit) in self.units.clone().into_iter().enumerate() {
             let mut secs = Vec::new();
             for (n, s) in unit.sections.iter().enumerate() {
@@ -764,6 +773,14 @@ impl<'a> Obj<'a> {
                         Place { sec: base.sec, off: (base.off + off).wrapping_add_signed(add) }
                     }
                     AsmPlace::Undefined => {
+                        if let Some(&x) = self.extra_map.get(&**name)
+                            && self.extra[x as usize].place.sec != 0
+                        {
+                            // Defined inside a function: this says how it is seen.
+                            let e = &mut self.extra[x as usize];
+                            (e.bind, e.vis, e.kind) = (s.bind, s.vis, s.kind);
+                            continue;
+                        }
                         // Only directives such as .weak or .hidden are worth keeping.
                         if known.is_none() && (s.bind == 2 || s.vis != 0) {
                             let x = self.extra(name);
@@ -1044,7 +1061,7 @@ impl<'a> Obj<'a> {
             // Owned pieces are few and rarely mixed with the others.
             let mut owned = s.owned.iter().peekable();
             let code = s.flags & X != 0;
-            let mut gap = |out: &mut Vec<u8>, to: u64| {
+            let gap = |out: &mut Vec<u8>, to: u64| {
                 let n = (s.at + to) as usize - out.len();
                 if code { crate::asm::put_nops(out, n) } else { out.resize(out.len() + n, 0) }
             };

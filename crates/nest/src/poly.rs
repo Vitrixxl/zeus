@@ -241,6 +241,10 @@ impl Polys {
                 let s = f.as_iconst(i.vb()).filter(|&s| s + 1 < bits as u64)?;
                 self.eval(f, i.va(), e, d).scale(1 << s)
             }
+            // The complement of a number is what is left to -1.
+            Op::Xor if e == Ext::S && f.as_sconst(i.vb()) == Some(-1) => {
+                Poly::konst(-1).sub(&self.eval(f, i.va(), e, d))
+            }
             Op::SExt if e == Ext::S => self.eval(f, i.va(), Ext::S, d),
             // Both extensions agree: prefer the one signed counters use.
             Op::ZExt if i.flags.has(Fl::NNEG) => self.eval(f, i.va(), Ext::S, d),

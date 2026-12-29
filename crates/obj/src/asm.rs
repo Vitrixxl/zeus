@@ -334,10 +334,12 @@ const UNBOUND: Pos = Pos { at: u32::MAX, nfix: 0 };
 enum Fix {
     /// 2 bytes in the buffer: `eb` or `70+cc`, then a placeholder.
     Jump { label: Label, long: bool },
-    /// No byte in the buffer.
-    Align { log2: u8, max: u8 },
+    /// No byte in the buffer. `code`: filled with nops, else zeros.
+    Align { log2: u8, max: u16, code: bool },
     /// 4 bytes, followed by `tail` more in the same instruction.
     Disp { label: Label, tail: u8 },
+    /// `size` bytes: distance between two labels, plus what is there already.
+    Diff { to: Label, from: Label, size: u8 },
 }
 
 struct Fixup {
@@ -374,6 +376,8 @@ pub struct Asm {
     cfi: Vec<(Pos, Cfi)>,
     sites: Vec<(Pos, Pos, Option<Label>, u32)>,
     blocks: Vec<(Block, Label)>,
+    exports: Vec<(u32, Label)>,
+    uniques: u32,
     pub(crate) units: Vec<crate::object::AsmUnit>,
     pub eh: Eh,
     pub personality: Option<Sym>,
@@ -454,13 +458,26 @@ impl Asm {
         debug_assert!(self.labels[l.0 as usize] == UNBOUND, "label bound twice");
         self.labels[l.0 as usize] = self.here();
     }
+    /// Is the label exactly here?
+    pub(crate) fn is_here(&self, l: Label) -> bool {
+        self.labels[l.0 as usize] == self.here()
+    }
+    /// A number never given before for this function.
+    pub(crate) fn unique(&mut self) -> u32 {
+        self.uniques += 1;
+        self.uniques
+    }
     pub fn is_bound(&self, l: Label) -> bool {
         self.labels[l.0 as usize] != UNBOUND
     }
     /// Pads with nops up to a multiple of `1 << log2`, unless that takes more than `max` bytes. (Then bind the label.)
     pub fn align_to(&mut self, log2: u8, max: u8) {
         self.align = self.align.max(log2);
-        self.fixups.push(Fixup { at: self.buf.len() as u32, fix: Fix::Align { log2, max } });
+        self.fixups.push(Fixup { at: self.buf.len() as u32, fix: Fix::Align { log2, max: max as u16, code: true } });
+    }
+    pub(crate) fn align_any(&mut self, log2: u8, max: u16, code: bool) {
+        self.align = self.align.max(log2);
+        self.fixups.push(Fixup { at: self.buf.len() as u32, fix: Fix::Align { log2, max, code } });
     }
     /// Alignment of the function itself, log2.
     pub fn align_func(&mut self, log2: u8) {
@@ -496,6 +513,15 @@ impl Asm {
         self.table_labels.extend(targets);
         self.tables.push(JumpTable { kind, first, len: self.table_labels.len() as u32 - first });
         Mem::of(MemKind::Table, self.tables.len() as u32 - 1, 0)
+    }
+    /// `size` bytes: `to - from + add`.
+    pub(crate) fn difference(&mut self, to: Label, from: Label, size: u8, add: i64) {
+        self.fixups.push(Fixup { at: self.buf.len() as u32, fix: Fix::Diff { to, from, size } });
+        self.raw(&add.to_le_bytes()[..size as usize]);
+    }
+    /// Gives a label a name that other sections and objects can use (an entry of [`Code::names`]).
+    pub(crate) fn export_name(&mut self, name: u32, l: Label) {
+        self.exports.push((name, l));
     }
     /// Something else than this function (data, another function) may hold the address of this block.
     pub fn export_block(&mut self, b: Block, l: Label) {
@@ -868,6 +894,48 @@ impl Asm {
             self.imm(sz, v);
         }
     }
+    /// Without choosing a narrower form.
+    pub(crate) fn alu_exact(&mut self, op: Alu, sz: Size, d: Rm, v: i32) {
+        if op == Alu::And && sz == Size::Q && v >= 0 && matches!(d, Rm::R(_)) {
+            if v < 128 {
+                self.int_ext(sz, 0, 0x82, op as u8, d, 1, false);
+                return self.u8(v as u8);
+            }
+            if d == Rm::R(RAX) {
+                self.raw(&[0x48, 0x25]);
+            } else {
+                self.int_n(sz, 0x80, op as u8, d, 4);
+            }
+            return self.u32(v as u32);
+        }
+        self.alu_i(op, sz, d, v);
+    }
+    /// With the address of a symbol, on 32 bits.
+    pub(crate) fn alu_reloc(&mut self, op: Alu, sz: Size, d: Rm, t: RelTarget, off: i64) {
+        self.int_n(sz, 0x80, op as u8, d, 4);
+        self.reloc(if sz == Size::Q { RelKind::Abs32S } else { RelKind::Abs32 }, t, off);
+    }
+    pub(crate) fn store_reloc(&mut self, sz: Size, m: Mem, t: RelTarget, off: i64) {
+        self.int_n(sz, 0xc6, 0, m.into(), 4);
+        self.reloc(if sz == Size::Q { RelKind::Abs32S } else { RelKind::Abs32 }, t, off);
+    }
+    pub(crate) fn test_exact(&mut self, sz: Size, a: Rm, v: i32) {
+        if a == Rm::R(RAX) {
+            match sz {
+                Size::W => self.u8(0x66),
+                Size::Q => self.u8(0x48),
+                _ => {}
+            }
+            self.u8(0xa8 | (sz != Size::B) as u8);
+        } else {
+            self.int_n(sz, 0xf6, 0, a, sz.bytes().min(4) as u8);
+        }
+        self.imm(sz, v);
+    }
+    /// An opcode extension, on 16, 32 or 64 bits.
+    pub(crate) fn wide_n(&mut self, sz: Size, map: u8, op: u8, n: u8, rm: Rm) {
+        self.wide(sz, map, op, Reg(n), rm, 0);
+    }
     pub fn test(&mut self, sz: Size, a: impl Into<Rm>, b: Reg) {
         self.int(sz, 0, 0x84, b, a.into(), 0);
     }
@@ -1150,6 +1218,14 @@ impl Asm {
 
     /// Lays out the jumps and hands over the function. The assembler is empty again, ready for the next one.
     pub fn finish(&mut self, sym: Sym) -> Result<Code, String> {
+        let mut c = self.finish_raw(sym)?;
+        // Names that inline assembly made up are only unique in the function.
+        for n in c.names.iter_mut().chain(c.units.iter_mut().flat_map(|u| &mut u.names)).filter(|n| n.first() == Some(&0)) {
+            *n = [format!(".L{}$", sym.0).as_bytes(), &n[1..]].concat().into();
+        }
+        Ok(c)
+    }
+    pub(crate) fn finish_raw(&mut self, sym: Sym) -> Result<Code, String> {
         let shift = self.relax()?;
         let last = shift.last().copied().unwrap_or(0);
         let place = |p: Pos| (p.at as i64 + shift.get(p.nfix as usize).copied().unwrap_or(last) as i64) as u32;
@@ -1178,9 +1254,9 @@ impl Asm {
                         out.extend_from_slice(&(d as i32).to_le_bytes());
                     }
                 }
-                Fix::Align { log2, max } => {
-                    let n = padding(out.len() as u32, log2, max);
-                    put_nops(&mut out, n as usize);
+                Fix::Align { log2, max, code } => {
+                    let n = padding(out.len() as u32, log2, max) as usize;
+                    if code { put_nops(&mut out, n) } else { out.resize(out.len() + n, 0) }
                 }
                 Fix::Disp { label, tail } => {
                     let add = i32::from_le_bytes(self.buf[at..at + 4].try_into().unwrap());
@@ -1188,11 +1264,19 @@ impl Asm {
                     out.extend_from_slice(&(d as i32).to_le_bytes());
                     from += 4;
                 }
+                Fix::Diff { to: a, from: b, size } => {
+                    let n = size as usize;
+                    let mut add = [0; 8];
+                    add[..n].copy_from_slice(&self.buf[at..at + n]);
+                    let d = (to(a) - to(b)).wrapping_add(i64::from_le_bytes(add));
+                    out.extend_from_slice(&d.to_le_bytes()[..n]);
+                    from += n;
+                }
             }
         }
         out.extend_from_slice(&self.buf[from..]);
         let bound = |l: Label| place(self.labels[l.0 as usize]);
-        if let Some(l) = self.table_labels.iter().chain(self.blocks.iter().map(|b| &b.1)).find(|l| !self.is_bound(**l)) {
+        if let Some(l) = self.table_labels.iter().chain(self.blocks.iter().map(|b| &b.1)).chain(self.exports.iter().map(|b| &b.1)).find(|l| !self.is_bound(**l)) {
             return Err(format!("label {} was never placed", l.0));
         }
         let code = Code {
@@ -1214,6 +1298,7 @@ impl Asm {
                 .collect(),
             personality: self.personality,
             blocks: self.blocks.iter().map(|&(b, l)| (b, bound(l))).collect(),
+            labels: self.exports.iter().map(|&(n, l)| (n, bound(l))).collect(),
             units: std::mem::take(&mut self.units),
             bytes: out,
         };
@@ -1236,6 +1321,8 @@ impl Asm {
         self.cfi.clear();
         self.sites.clear();
         self.blocks.clear();
+        self.exports.clear();
+        self.uniques = 0;
         self.units.clear();
         self.eh = Eh::default();
         self.personality = None;
@@ -1251,7 +1338,7 @@ impl Asm {
                 shift[i] = s;
                 s += match f.fix {
                     Fix::Jump { long: true, .. } => 3 + (self.buf[f.at as usize] != 0xeb) as u32,
-                    Fix::Align { log2, max } => padding(f.at + s, log2, max),
+                    Fix::Align { log2, max, .. } => padding(f.at + s, log2, max),
                     _ => 0,
                 };
             }
@@ -1260,6 +1347,11 @@ impl Asm {
             let reach = if round < 10 { 127 } else { 0 };
             let mut changed = false;
             for (i, f) in self.fixups.iter_mut().enumerate() {
+                if let Fix::Diff { to, from, .. } = f.fix
+                    && [to, from].iter().any(|l| self.labels[l.0 as usize] == UNBOUND)
+                {
+                    return Err("assembly: distance to a label that does not exist".into());
+                }
                 let (Fix::Jump { label, .. } | Fix::Disp { label, .. }) = f.fix else { continue };
                 let p = self.labels[label.0 as usize];
                 if p == UNBOUND {
@@ -1286,7 +1378,7 @@ impl Asm {
 }
 
 #[inline]
-fn padding(at: u32, log2: u8, max: u8) -> u32 {
+fn padding(at: u32, log2: u8, max: u16) -> u32 {
     let n = at.wrapping_neg() & ((1 << log2) - 1);
     if n > max as u32 { 0 } else { n }
 }

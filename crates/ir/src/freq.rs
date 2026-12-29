@@ -6,6 +6,10 @@ const NONE: u32 = u32::MAX;
 
 /// Iterations a loop is supposed to make when nothing tells.
 const ITERATIONS: f32 = 24.0;
+/// A loop around a switch goes around at least this many times for each case: interpreters, state machines, parsers.
+const PER_CASE: f32 = 4.0;
+/// Fewer cases than that say nothing.
+const WIDE: u32 = 8;
 /// No loop is supposed to multiply its frequency by more than this.
 const MAX_SCALE: f32 = 4096.0;
 /// What a branch to a cold block, and one to a block that cannot return, are worth.
@@ -64,13 +68,21 @@ impl Freq {
     /// Wu and Larus: inner loops first, each one's scale is known when an outer one walks through its header.
     fn propagate(&mut self, f: &Func, cfg: &Cfg, loops: &Loops, heat: &[Heat]) {
         let mut scale = vec![1.0f32; loops.loops.len()];
+        let mut cases = vec![0u32; loops.loops.len()];
+        for &b in &cfg.rpo {
+            let (l, t) = (loops.of[b.ix()], f.inst(f.term(b)));
+            if l != NONE && matches!(t.op, Op::Switch | Op::IndirectBr) && t.b >= WIDE {
+                let n = &mut cases[l as usize];
+                *n = (*n).max(t.b);
+            }
+        }
         let mut order = Vec::new();
         for (l, lp) in loops.loops.iter().enumerate().rev() {
             order.clear();
             order.extend(lp.blocks.iter().map(|b| cfg.order[b.ix()]));
             order.sort_unstable();
             let back = self.sweep(cfg, loops, &scale, &order, l as u32);
-            let guess = 1.0 / (1.0 - back.min(1.0 - 1.0 / MAX_SCALE));
+            let guess = (1.0 / (1.0 - back.min(1.0 - 1.0 / MAX_SCALE))).max((cases[l] as f32 * PER_CASE).min(MAX_SCALE));
             scale[l] = match constant_trips(f, loops, l as u32) {
                 Some((n, at)) => {
                     let n = (n as f32).clamp(1.0, MAX_SCALE);

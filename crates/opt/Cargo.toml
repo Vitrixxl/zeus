@@ -8,3 +8,7 @@ doctest = false
 
 [dependencies]
 zeus-ir = { path = "../ir" }
+
+[dev-dependencies]
+zeus-ll = { path = "../ll" }
+zeus-bc = { path = "../bc" }

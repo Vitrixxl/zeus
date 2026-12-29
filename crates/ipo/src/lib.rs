@@ -1,12 +1,138 @@
 //! Everything that looks at more than one function. See `docs/notes/ipo.md`.
+pub mod args;
+pub mod attrs;
+mod bottom;
 mod calls;
 mod copy;
+mod cost;
 mod dead;
+pub mod globals;
+pub mod heap;
+mod inline;
 pub mod libc;
 mod link;
+pub mod merge;
+pub mod order;
 mod par;
+pub mod profile;
+pub mod spec;
+pub mod split;
+mod summary;
+#[cfg(test)]
+mod tests;
 
+pub use bottom::{InlineStats, bottom_up, inline_only};
 pub use calls::{CallGraph, Site, refresh};
+pub use copy::compact;
 pub use dead::remove_dead;
-pub use link::{internalize, link, link_native};
+pub use link::{internalize, link};
 pub use par::{for_each_func, map_funcs, threads};
+use zeus_ir::{Ctx, Func, Module, Sym};
+
+/// What the module passes may do.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// As in -O1, -O2, -O3.
+    pub level: u8,
+    pub threads: usize,
+    /// The module is the whole program: nothing outside but shared libraries, which see no more of it than an executable shows.
+    pub whole: bool,
+    /// Cost a call may add to its caller, in fifths of an instruction (LLVM's -O3: 250).
+    pub inline_limit: u32,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { level: 3, threads: par::threads(), whole: false, inline_limit: 250 }
+    }
+}
+
+/// A pipeline of function passes. `S` is their scratch.
+pub type Pass<'a, S> = &'a (dyn Fn(&Ctx, &mut Func, &mut S) + Sync);
+
+/// The function passes [`run`] calls at each stage.
+pub struct Pipelines<'a, S> {
+    /// On raw code from a front end: slots to values, cleanup.
+    pub early: Pass<'a, S>,
+    /// After each round of inlining into the function: everything scalar.
+    pub simplify: Pass<'a, S>,
+    /// Once no function changes any more because of another: loops.
+    pub late: Pass<'a, S>,
+}
+
+/// What [`run`] did, and the milliseconds of each step.
+#[derive(Default, Debug, Clone)]
+pub struct Stats {
+    pub inline: InlineStats,
+    pub times: Vec<(&'static str, f64)>,
+}
+
+/// The whole middle end over a module that is linked and internalized.
+pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Result<Stats, String> {
+    let mut stats = Stats::default();
+    let mut last = std::time::Instant::now();
+    let mut step = |what| {
+        stats.times.push((what, last.elapsed().as_secs_f64() * 1e3));
+        last = std::time::Instant::now();
+    };
+    remove_dead(m);
+    libc::annotate(m, opts.whole, opts.threads);
+    step("prepare");
+    for_each_func(m, opts.threads, |ctx, f, s: &mut S| (p.early)(ctx, f, s));
+    step("early");
+    globals::merge_constants(m, opts);
+    if merge::run(m, opts) {
+        remove_dead(m);
+    }
+    step("merge");
+    // Gives the functions whose code changed, by symbol; the graph is up to date in any case.
+    let between = |m: &mut Module, cg: &mut CallGraph| -> Vec<Sym> {
+        attrs::infer_with(m, opts, cg);
+        let mut touched = vec![false; m.funcs.len()];
+        let a = globals::run_with(m, opts, &mut touched);
+        if a {
+            *cg = CallGraph::new(m, opts.threads);
+        }
+        let b = args::run_with(m, opts, cg, &mut touched);
+        let changed = m.funcs.iter().zip(touched).filter(|t| t.1).map(|t| t.0.sym).collect();
+        if a | b {
+            remove_dead(m);
+            *cg = CallGraph::new(m, opts.threads);
+        }
+        changed
+    };
+    let mut cg = CallGraph::new(m, opts.threads);
+    between(m, &mut cg);
+    step("attributes, globals, arguments");
+    if opts.level > 1 {
+        if spec::run_with(m, opts, &cg) {
+            cg = CallGraph::new(m, opts.threads);
+        }
+        if split::run_with(m, opts, &cg) {
+            cg = CallGraph::new(m, opts.threads);
+        }
+        step("specialize, split");
+    }
+    stats.inline = bottom::bottom_up_with(m, opts, &cg, |ctx, f, s: &mut S| {
+        (p.simplify)(ctx, f, s);
+        if heap::run(ctx, f) {
+            (p.simplify)(ctx, f, s);
+        }
+    });
+    remove_dead(m);
+    step("inline and simplify");
+    // Bodies are smaller now, and hide less from each other.
+    cg = CallGraph::new(m, opts.threads);
+    let changed: zeus_ir::util::Set<Sym> = between(m, &mut cg).into_iter().collect();
+    for_each_func(m, opts.threads, |ctx, f, s: &mut S| {
+        if changed.contains(&f.sym) {
+            (p.simplify)(ctx, f, s);
+        }
+    });
+    step("second round");
+    for_each_func(m, opts.threads, |ctx, f, s: &mut S| (p.late)(ctx, f, s));
+    step("late");
+    order::run(m, opts);
+    step("order");
+    Ok(stats)
+}

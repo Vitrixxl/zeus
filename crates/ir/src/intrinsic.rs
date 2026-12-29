@@ -256,6 +256,16 @@ intrinsics! {
     X86Sfence "llvm.x86.sse.sfence" Effect,
     X86Mfence "llvm.x86.sse2.mfence" Effect,
     X86Clflush "llvm.x86.sse2.clflush" Effect,
+    /// (pointer to 4 bytes): the SSE control register, from memory and to memory.
+    X86Ldmxcsr "llvm.x86.sse.ldmxcsr" Effect,
+    X86Stmxcsr "llvm.x86.sse.stmxcsr" Effect,
+    /// {time, processor}
+    X86Rdtscp "llvm.x86.rdtscp" Effect,
+    /// Estimates. (<4 x float>); the ss forms keep lanes 1 to 3.
+    X86Rcpps "llvm.x86.sse.rcp.ps" Pure,
+    X86Rcpss "llvm.x86.sse.rcp.ss" Pure,
+    X86Rsqrtps "llvm.x86.sse.rsqrt.ps" Pure,
+    X86Rsqrtss "llvm.x86.sse.rsqrt.ss" Pure,
     X86Rdtsc "llvm.x86.rdtsc" Effect,
     X86Xgetbv "llvm.x86.xgetbv" Effect,
     /// (i8 carry, a, b) -> {i8, sum}
@@ -270,6 +280,16 @@ intrinsics! {
     X86Vzeroupper "llvm.x86.avx.vzeroupper" Effect,
     X86Vpermd "llvm.x86.avx2.permd" Pure,
     X86Vpermps "llvm.x86.avx2.permps" Pure,
+
+    // Made by `zeus_legal` only.
+    /// (i64, i64) -> {i64 low, i64 high} of the 128-bit product.
+    UMulWide "zeus.umul.wide" Pure,
+    SMulWide "zeus.smul.wide" Pure,
+    /// 64-bit products of the even 32-bit lanes (operands and result have i64 lanes here).
+    X86Pmuludq128 "zeus.pmuludq.128" Pure,
+    X86Pmuludq256 "zeus.pmuludq.256" Pure,
+    X86Pmuldq128 "zeus.pmuldq.128" Pure,
+    X86Pmuldq256 "zeus.pmuldq.256" Pure,
 }
 
 impl Intrinsic {
@@ -307,7 +327,11 @@ impl Intrinsic {
         }
         TABLE
             .iter()
-            .filter(|t| name.strip_prefix(t.1).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+            // Those of x86 have no type suffix: `llvm.x86.pclmulqdq.512` is another one.
+            .filter(|t| {
+                name.strip_prefix(t.1)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.') && !t.1.starts_with("llvm.x86."))
+            })
             .max_by_key(|t| t.1.len())
             .map(|t| t.0)
     }
@@ -323,6 +347,7 @@ mod tests {
         assert_eq!(Intrinsic::find(b"llvm.exp2.f32"), Some(Intrinsic::Exp2));
         assert_eq!(Intrinsic::find(b"llvm.exp.f32"), Some(Intrinsic::Exp));
         assert_eq!(Intrinsic::find(b"llvm.unknown"), None);
+        assert_eq!(Intrinsic::find(b"llvm.x86.pclmulqdq.512"), None);
         assert_eq!(Intrinsic::find(b"llvm.x86.bmi.pdep.32"), Some(Intrinsic::Pdep));
         for (i, t) in TABLE.iter().enumerate() {
             assert_eq!(t.0 as usize, i);

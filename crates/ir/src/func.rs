@@ -572,6 +572,24 @@ pub struct Alias {
     pub noalias: u64,
 }
 
+/// What makes two interned constants the same.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+struct ConstKey {
+    op: Op,
+    ty: Ty,
+    a: u32,
+    b: u32,
+    c: u32,
+}
+impl std::hash::Hash for ConstKey {
+    /// Two words instead of the five fields: every constant of every function goes through here.
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        h.write_u64(self.op as u64 ^ (self.ty.0 as u64) << 8 ^ (self.c as u64) << 32);
+        h.write_u64(self.a as u64 | (self.b as u64) << 32);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Func {
     pub sym: Sym,
@@ -598,7 +616,7 @@ pub struct Func {
     /// Profiled number of runs of each block (same length as `blocks`), or empty. Passes that make blocks keep it in step
     /// through [`Func::set_count`] or clear it.
     pub counts: Vec<u64>,
-    consts: Map<(Op, Ty, u32, u32, u32), Val>,
+    consts: Map<ConstKey, Val>,
 }
 
 impl Func {
@@ -623,6 +641,45 @@ impl Func {
             entry_count: None,
             counts: Vec::new(),
             consts: Map::default(),
+        }
+    }
+    /// Starts another function in the buffers of this one, which must be empty: new, or left by [`Func::take`].
+    pub fn restart(&mut self, ctx: &Ctx, sym: Sym, sig: SigId) {
+        debug_assert!(self.insts.is_empty() && self.consts.is_empty());
+        let params = &ctx.get_sig(sig).params;
+        (self.sym, self.sig, self.nparams) = (sym, sig, params.len() as u32);
+        self.insts.extend(params.iter().enumerate().map(|(i, &t)| Inst::new(Op::Param, t, i as u32, 0, 0)));
+        self.links.resize(params.len(), UNPLACED);
+    }
+    /// Moves the function out, in vectors of about the right size, and keeps the buffers here for the next one: readers build
+    /// every function in memory that is already in the cache, and leave no hole.
+    pub fn take(&mut self) -> Func {
+        fn out<T: Copy>(v: &mut Vec<T>, spare: usize) -> Vec<T> {
+            let mut o = Vec::with_capacity(v.len() + spare);
+            o.extend_from_slice(v);
+            v.clear();
+            o
+        }
+        // Passes always add a few constants and instructions.
+        let spare = self.insts.len() / 8 + 4;
+        Func {
+            sym: self.sym,
+            sig: self.sig,
+            attrs: std::mem::take(&mut self.attrs),
+            insts: out(&mut self.insts, spare),
+            links: out(&mut self.links, spare),
+            extra: out(&mut self.extra, 0),
+            blocks: out(&mut self.blocks, 0),
+            layout: out(&mut self.layout, 0),
+            nparams: self.nparams,
+            personality: self.personality.take(),
+            asms: std::mem::take(&mut self.asms),
+            addr_taken: std::mem::take(&mut self.addr_taken),
+            alias: out(&mut self.alias, 0),
+            nscopes: std::mem::take(&mut self.nscopes),
+            entry_count: self.entry_count.take(),
+            counts: std::mem::take(&mut self.counts),
+            consts: std::mem::take(&mut self.consts),
         }
     }
     #[inline]
@@ -671,6 +728,7 @@ impl Func {
     }
     /// The instructions of a block, in order. The current one may be removed or replaced only through
     /// [`Func::next`]-style loops, as this borrows the function.
+    #[inline]
     pub fn block_insts(&self, b: Block) -> impl Iterator<Item = Val> + '_ {
         let mut v = self.first(b);
         std::iter::from_fn(move || {
@@ -806,8 +864,12 @@ impl Func {
 
     // ---- constants ----
 
+    /// Makes room for that many interned constants more.
+    pub fn reserve_consts(&mut self, n: usize) {
+        self.consts.reserve(n);
+    }
     fn intern(&mut self, i: Inst) -> Val {
-        let key = (i.op, i.ty, i.a, i.b, i.c);
+        let key = ConstKey { op: i.op, ty: i.ty, a: i.a, b: i.b, c: i.c };
         if let Some(&v) = self.consts.get(&key) {
             return v;
         }
@@ -1222,7 +1284,8 @@ impl Func {
         self.consts.clear();
         for (n, i) in self.insts.iter().enumerate() {
             if i.op.is_const() && !matches!(i.op, Op::WConst | Op::AggConst) {
-                self.consts.entry((i.op, i.ty, i.a, i.b, i.c)).or_insert(Val(n as u32));
+                let key = ConstKey { op: i.op, ty: i.ty, a: i.a, b: i.b, c: i.c };
+                self.consts.entry(key).or_insert(Val(n as u32));
             }
         }
     }

@@ -104,6 +104,39 @@ impl T {
         }
         assert_eq!(bad, 0, "out of {}", self.text.len());
         eprintln!("{} encodings", self.text.len());
+        self.assembler(&want);
+    }
+    /// The same texts through our own assembler, then in Intel's syntax as llvm-mc writes it.
+    fn assembler(&self, want: &[Vec<Option<u8>>]) {
+        let path = std::env::temp_dir().join(format!("zeus-intel-{}-{}", std::process::id(), self.text.len()));
+        std::fs::write(&path, self.text.join("\n") + "\n").unwrap();
+        let out = Command::new("llvm-mc").args(["-triple=x86_64-linux-gnu", "-output-asm-variant=1"]).arg(&path).output().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let intel = String::from_utf8(out.stdout).unwrap();
+        let intel: Vec<&str> = intel.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with(".intel") && *l != ".text").collect();
+        assert_eq!(intel.len(), self.text.len());
+        let ctx = zeus_ir::Ctx::default();
+        for (is_intel, texts) in [(false, self.text.iter().map(|s| s.as_str()).collect::<Vec<_>>()), (true, intel)] {
+            let mut bad = 0;
+            for (text, want) in texts.iter().zip(want) {
+                let mut a = Asm::new(false);
+                // `$` is special in templates.
+                let r = inline::assemble(&mut a, &ctx, text.replace('$', "$$").as_bytes(), is_intel, &[]);
+                let got = match r {
+                    Ok(()) => a.finish(zeus_ir::Sym(0)).map(|c| c.bytes),
+                    Err(e) => Err(e),
+                };
+                let same = got.as_ref().is_ok_and(|g| g.len() == want.len() && g.iter().zip(want).all(|(g, w)| w.is_none_or(|w| w == *g)));
+                if !same {
+                    bad += 1;
+                    if bad < 60 {
+                        let want: Vec<String> = want.iter().map(|b| b.map_or("??".into(), |b| format!("{b:02x}"))).collect();
+                        eprintln!("{text:50} got {:x?} want {}", got, want.join(" "));
+                    }
+                }
+            }
+            assert_eq!(bad, 0, "assembler, intel: {is_intel}, out of {}", texts.len());
+        }
     }
 }
 

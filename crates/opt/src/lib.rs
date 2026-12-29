@@ -1,9 +1,149 @@
 //! Scalar optimizations, one function at a time. See `docs/notes/opt.md` for the public API.
 pub mod alias;
 pub mod bits;
+pub mod clean;
+pub mod combine;
 pub mod dce;
 pub mod fold;
 pub mod fwd;
 pub mod libc;
+pub mod memory;
 pub mod simplify;
 mod soft;
+pub mod sroa;
+pub mod ssa;
+pub mod thread;
+
+use zeus_ir::*;
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// Before inlining: raw code from a front end.
+    Early,
+    /// After inlining, after the loop passes: everything.
+    Main,
+    /// Last: also makes lookup tables, drops the assumptions.
+    Late,
+}
+
+/// A constant to add to the module as a private variable. The k-th one of a function is `Sym(PENDING | k)` in its code.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    pub bytes: Vec<u8>,
+    /// Places that hold the address of a symbol, plus an offset.
+    pub addresses: Vec<(u64, Sym, i64)>,
+    /// log2
+    pub align: u8,
+}
+pub const PENDING: u32 = 1 << 30;
+
+/// The buffers of the passes: keep one per thread, for any function.
+#[derive(Default)]
+pub struct Opt {
+    sroa: sroa::Sroa,
+    clean: clean::Clean,
+    combine: combine::Combine,
+    threader: thread::Threader,
+    uses: Vec<u32>,
+    stack: Vec<Val>,
+    cfg: Cfg,
+    /// Fill `times`.
+    pub timing: bool,
+    /// Print the function after each step.
+    pub trace: bool,
+    /// Seconds spent in each step.
+    pub times: Vec<(&'static str, f64)>,
+}
+
+impl Opt {
+    fn step<T>(&mut self, name: &'static str, ctx: &Ctx, f: &mut Func, g: impl FnOnce(&mut Self, &mut Func) -> T) -> T {
+        if cfg!(debug_assertions) && !self.trace {
+            let before = f.clone();
+            let r = g(self, f);
+            if let Err(e) = verify_func(ctx, f) {
+                panic!("{name}: {e}\n{}\nwas\n{}", print_func(ctx, f), print_func(ctx, &before));
+            }
+            return r;
+        }
+        if self.trace {
+            let r = g(self, f);
+            eprintln!("---- after {name}\n{}", print_func(ctx, f));
+            return r;
+        }
+        if !self.timing {
+            return g(self, f);
+        }
+        let t = std::time::Instant::now();
+        let r = g(self, f);
+        let t = t.elapsed().as_secs_f64();
+        match self.times.iter_mut().find(|x| x.0 == name) {
+            Some(x) => x.1 += t,
+            None => self.times.push((name, t)),
+        }
+        r
+    }
+
+
+    /// Returns the constants to add with [`add_pending`]: only [`Phase::Late`] makes some.
+    pub fn run(&mut self, ctx: &Ctx, f: &mut Func, phase: Phase) -> Vec<Pending> {
+        if f.layout.is_empty() || f.attrs.has(FnAttr::OPTNONE) {
+            return Vec::new();
+        }
+        self.step("clean", ctx, f, |o, f| o.clean.run(f));
+        self.step("sroa", ctx, f, |o, f| o.split_allocas(ctx, f));
+        let opt = combine::Options { last: phase == Phase::Late };
+        self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 3, &mut o.clean));
+        if self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f)) {
+            self.step("clean", ctx, f, |o, f| o.clean.run(f));
+            self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 2, &mut o.clean));
+        }
+        self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
+        self.step("clean", ctx, f, |o, f| o.clean.run(f));
+        Vec::new()
+    }
+
+    fn split_allocas(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
+        if !f.block_insts(f.entry()).any(|v| f.op(v) == Op::Alloca) {
+            return false;
+        }
+        self.cfg.compute(f);
+        let dom = Dom::new(&self.cfg);
+        self.sroa.run(ctx, f, &self.cfg, &dom)
+    }
+}
+
+/// Adds the constants of function `m.funcs[func]` to the module, and puts their names in its code.
+pub fn add_pending(m: &mut Module, func: usize, tables: Vec<Pending>) {
+    if tables.is_empty() {
+        return;
+    }
+    let base = m.ctx.name(m.funcs[func].sym).to_vec();
+    let mut syms = Vec::with_capacity(tables.len());
+    for (k, t) in tables.into_iter().enumerate() {
+        let name = [b".Lswitch.", &base[..], b".", k.to_string().as_bytes()].concat();
+        let name = m.ctx.str(&name);
+        let off = m.ctx.data.len();
+        let size = t.bytes.len() as u64;
+        m.ctx.data.extend_from_slice(&t.bytes);
+        let first = m.ctx.relocs.len() as u32;
+        m.ctx.relocs.extend(t.addresses.iter().map(|&(at, sym, addend)| DataReloc { at, sym, addend, kind: DataRelocKind::Abs64 }));
+        let init = Init::Bytes { off, relocs: (first, m.ctx.relocs.len() as u32) };
+        let mut s = Symbol::new(name, SymKind::Data { size, init, constant: true });
+        s.linkage = Linkage::Private;
+        s.unnamed_addr = true;
+        s.dso_local = true;
+        s.align = t.align;
+        syms.push(m.ctx.add_sym(s));
+    }
+    bind_pending(&mut m.funcs[func], &syms);
+}
+
+/// Replaces `Sym(PENDING | k)` by `syms[k]`.
+pub fn bind_pending(f: &mut Func, syms: &[Sym]) {
+    for i in &mut f.insts {
+        if i.op == Op::SymAddr && i.a & PENDING != 0 && i.a >> 31 == 0 {
+            i.a = syms[(i.a & !PENDING) as usize].0;
+        }
+    }
+    f.rebuild_consts();
+}

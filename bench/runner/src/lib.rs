@@ -1,6 +1,7 @@
 //! Shared parts of the measuring and testing tools.
 pub mod build;
 pub mod cores;
+pub mod irgen;
 pub mod json;
 pub mod manifest;
 pub mod proc;

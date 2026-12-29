@@ -76,12 +76,14 @@ pub(crate) struct Useful {
     pub slot: u64,
 }
 
-/// Size of a body, and the parameters worth a closer look.
-pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block]) -> (u32, Useful) {
+/// Size of a body, what one call runs of it (loops included), and the parameters worth a closer look.
+pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block], freq: &[f32]) -> (u32, f32, Useful) {
     let mut size = 0u32;
+    let mut work = 0f32;
     let mut useful = Useful::default();
     let bit = |v: Val| if f.op(v) == Op::Param && f.inst(v).a < 64 { 1u64 << f.inst(v).a } else { 0 };
     for &b in rpo {
+        let before = size;
         for v in f.block_insts(b) {
             size = size.saturating_add(unit(ctx, f, v));
             let i = f.inst(v);
@@ -99,8 +101,32 @@ pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block]) -> (u32, Useful) {
             }
             f.each_operand(v, |o| useful.constant |= bit(o));
         }
+        work += (size - before) as f32 * freq[b.ix()];
     }
-    (size, useful)
+    (size, work, useful)
+}
+
+/// Loops that run a small constant number of times end up unrolled: what a body costs then, when that stays reasonable.
+pub(crate) fn unrolled(ctx: &Ctx, f: &Func, rpo: &[Block], loops: &Loops, size: u32) -> u32 {
+    const MOST: u64 = 4000;
+    if loops.loops.is_empty() {
+        return size;
+    }
+    let mut times: Vec<u64> = Vec::with_capacity(loops.loops.len());
+    for (l, lp) in loops.loops.iter().enumerate() {
+        let outer = if lp.parent == u32::MAX { 1 } else { times[lp.parent as usize] };
+        // Around a loop that stays, nothing gets unrolled either.
+        times.push(constant_trips(f, loops, l as u32).map_or(0, |t| outer * t.0).min(MOST));
+    }
+    let mut total = 0u64;
+    for &b in rpo {
+        let n = match loops.of[b.ix()] {
+            u32::MAX => 1,
+            l => times[l as usize].max(1),
+        };
+        total += n * f.block_insts(b).map(|v| unit(ctx, f, v) as u64).sum::<u64>();
+    }
+    if total <= MOST { size.max(total as u32) } else { size }
 }
 
 /// A value the simulation knows something of.
@@ -153,7 +179,6 @@ impl Sim {
         }
         let mut r = Residue { straight: true, ..Default::default() };
         self.live.add(rpo[0].ix());
-        let mut first = true;
         for &b in rpo {
             if !self.live.has(b.ix()) {
                 continue;
@@ -212,8 +237,6 @@ impl Sim {
             if r.cost > limit.saturating_add(r.bonus) {
                 return r;
             }
-            r.straight &= first || g.op(g.term(b)) != Op::CondBr;
-            first = false;
         }
         r
     }

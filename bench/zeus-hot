@@ -1,0 +1,20 @@
+#!/bin/bash
+# Where a program spends its time, down to the instruction.
+# usage: bench/zeus-hot PROGRAM [CONFIG] [lines]     CONFIG as for zeus-bench (default zeus), lines around the hottest code (default 40)
+root="$(cd "$(dirname "$0")/.." && pwd)"
+p=${1:?"$(sed -n 2,3p "$0")"} c=${2:-zeus} n=${3:-40}
+. "$root/outils/env.sh"
+cmd=$("$root/bench/zeus-bench" --only "$p" --config "$c" --build | head -1 | cut -f3)
+[ -n "$cmd" ] || exit 1
+d=$(mktemp -d "$root/target/bench/hot.XXXXXX"); trap 'rm -rf "$d"' EXIT
+core=5
+(eval "${cmd%% && *}" && eval "taskset -c $core perf stat -e cpu_core/cycles/u,cpu_core/instructions/u,cpu_core/branch-misses/u,cpu_core/cache-misses/u -o $d/stat -- ${cmd#* && }" > /dev/null 2>&1
+ eval "taskset -c $core perf record -q -F 5000 -e cpu_core/cycles/u -o $d/data -- ${cmd#* && }" > /dev/null 2>&1)
+grep cpu_core "$d/stat" | sed 's/ *(.*//'
+perf report -i "$d/data" --stdio 2>/dev/null | grep -v '^#\|^ *$' | head -8
+sym=$(perf report -i "$d/data" --stdio --sort symbol 2>/dev/null | grep -v '^#\|^ *$' | head -1 | sed 's/.*\[\.\] //; s/  .*//; s/ *$//')
+echo "--- $sym"
+# The window of n instructions with the most samples.
+perf annotate -i "$d/data" --stdio -s "$sym" --no-source 2>/dev/null | grep -E '^ +([0-9]+\.[0-9]+)? +: +[0-9a-f]+:' > "$d/asm"
+awk -v n="$n" '{ l[NR] = $0; w[NR] = ($1 ~ /^[0-9.]+$/) ? $1 : 0; s += w[NR]; if (NR > n) s -= w[NR - n]; if (s > best) { best = s; at = NR } }
+  END { a = at - n + 1; if (a < 1) a = 1; for (i = a; i <= at; i++) print l[i]; printf "(%.0f %% of the function)\n", best }' "$d/asm"

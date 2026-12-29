@@ -4,6 +4,7 @@
 //! covers the points from `s` to `e - 1`. A block goes from `2 * first` to `2 * end`; the copies of its outgoing edges happen
 //! after its last point, those of its incoming edges before its first one.
 use crate::mir::*;
+use crate::spill::Spill;
 
 pub const NONE: u32 = u32::MAX;
 
@@ -38,8 +39,14 @@ pub struct Live {
     /// By block: the smallest number of free registers at any point, for each class. Negative: too many values.
     pub room: Vec<[i32; 2]>,
     pub min_room: [i32; 2],
+    /// Calls: frequency, and integer values that live across.
+    pub calls: Vec<(f32, i32)>,
+    /// By block: the most integer registers in use at a point other than a call.
+    pub press: Vec<i32>,
     /// Sum of the frequencies of its definitions and uses.
     pub weight: Vec<f32>,
+    /// Registers never used by values.
+    pub reserved: Mask,
     stack: Vec<(u32, u32)>,
     outs: Vec<u32>,
     seen: Vec<u32>,
@@ -209,8 +216,9 @@ impl Live {
         true
     }
 
-    /// Builds the ranges backwards. `regs`: how the spiller left each block (registers live out), or `None` to use the sets.
-    pub fn build(&mut self, m: &MFunc, reserved: Mask, regs: Option<&dyn Fn(usize, &mut Vec<u32>)>) {
+    /// Builds the ranges backwards, from the sets or from what the spiller keeps in registers.
+    pub fn build(&mut self, m: &MFunc, reserved: Mask, mut spill: Option<&mut Spill>) {
+        self.reserved = reserved;
         let nv = m.vregs.len();
         self.head.clear();
         self.head.resize(nv, NONE);
@@ -224,13 +232,17 @@ impl Live {
         self.room.clear();
         self.room.resize(m.blocks.len(), [16; 2]);
         self.min_room = [16; 2];
+        self.calls.clear();
+        self.press.clear();
+        self.press.resize(m.blocks.len(), 0);
+        let kept = reserved.count_ones() as i32;
         let mut outs = std::mem::take(&mut self.outs);
         for b in (0..m.blocks.len()).rev() {
             let bl = &m.blocks[b];
             let (bs, be) = (2 * bl.first, 2 * bl.end);
             outs.clear();
-            match regs {
-                Some(f) => f(b, &mut outs),
+            match &spill {
+                Some(s) => s.live_out(m, b, &mut outs),
                 None => self.live_out(m, b, &mut outs),
             }
             // Number of live values of each class.
@@ -315,12 +327,54 @@ impl Live {
                     let r1 = 16 - cnt(f1) - after[x] - dead[x] - late[x];
                     let rt = 16 - cnt(f0 | f1) - through - late[x];
                     room[x] = room[x].min(r0).min(r1).min(rt);
+                    if x == 0 {
+                        let p = 16 - kept;
+                        self.press[b] = self.press[b].max(p - r0);
+                        if (ic & GPRS).count_ones() > 6 {
+                            self.calls.push((bl.freq, through));
+                        } else {
+                            self.press[b] = self.press[b].max(p - r1);
+                        }
+                    }
                 }
+            }
+            // A value brought here in a register that nothing reads before it is dropped need not come.
+            if let Some(s) = &mut spill {
+                s.entry.keep(b, |v| self.head[v as usize] != NONE && self.ranges[self.head[v as usize] as usize].s <= bs);
             }
             self.room[b] = room;
             self.min_room = [self.min_room[0].min(room[0]), self.min_room[1].min(room[1])];
         }
         self.outs = outs;
+    }
+
+    /// Decides how many callee-saved registers this function deserves: each one costs a push and a pop, not having it costs a store
+    /// and reloads around calls. Forbids the others.
+    pub fn budget(&mut self, m: &MFunc, reserved: Mask) {
+        const ORDER: [Mask; 6] = [1 << 3, 1 << 14, 1 << 15, 1 << 12, 1 << 13, 1 << 5];
+        let entry = m.blocks[0].freq;
+        let most = self.calls.iter().map(|c| c.1).max().unwrap_or(0);
+        if most == 0 {
+            return;
+        }
+        let mut n = 0;
+        for j in 1..=6 {
+            let calls: f32 = self.calls.iter().filter(|c| c.1 >= j).map(|c| c.0).sum();
+            let tight: f32 = m.blocks.iter().zip(&self.press).filter(|p| *p.1 >= 9 + j).map(|p| p.0.freq).sum();
+            if calls + tight < 1.5 * entry {
+                break;
+            }
+            n = j;
+        }
+        if n >= most {
+            return;
+        }
+        let extra = ORDER[n as usize..].iter().fold(0, |a, b| a | b) & !reserved;
+        self.fixed.iter_mut().for_each(|f| *f |= extra);
+        let k = extra.count_ones() as i32;
+        self.room.iter_mut().for_each(|r| r[0] -= k);
+        self.min_room[0] -= k;
+        self.reserved = reserved | extra;
     }
 
     /// Virtual registers whose value is needed at the end of a block: live into a successor, or input of its phis.

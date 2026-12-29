@@ -1,5 +1,5 @@
 //! Removes functions and variables that nothing reaches.
-use crate::calls::walk_agg;
+use crate::calls::{may_name, walk_agg};
 use zeus_ir::util::BitSet;
 use zeus_ir::*;
 
@@ -50,7 +50,7 @@ pub(crate) fn func_syms(f: &Func, mut out: impl FnMut(Sym)) {
         }
     };
     for &b in &f.layout {
-        for v in f.block_insts(b) {
+        for v in f.block_insts(b).filter(|&v| may_name(f.op(v))) {
             f.each_operand(v, |o| if f.op(o) == Op::AggConst { walk_agg(f, o, &mut |x| seen(f, x)) } else { seen(f, o) });
         }
     }

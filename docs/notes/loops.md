@@ -1,6 +1,6 @@
 # crates/loops: scalar evolution, classic loop passes
 
-**State**: being written; `scev.rs` first. This file says when each part works.
+**State**: `scev` (analysis and `expand`) is usable now. The passes and the loop form are being written.
 
 ```rust
 let mut l = LoopOpt::default();                                // scratch: one per thread, reused
@@ -10,9 +10,9 @@ l.run(&ctx, &mut f, &target, Phase::Final) -> bool;            // last before le
 ```
 Run `opt` (`Phase::Main`) between them. They leave valid SSA, no unreachable block, dead code possible.
 
-## Analysis (`zeus_loops::scev`)
+## Analysis (`zeus_loops::scev`, names re-exported at the crate root)
 ```rust
-let an = Analyses::new(&f);                     // cfg, dom, loops; `an.preheader(l)`, `an.exits(l)`
+let an = Analyses::new(&f);                     // cfg, dom, loops; `an.preheader(l)`, `an.latch(l)`, `an.exits(l)`
 let cx = Cx { ctx, f: &f, an: &an };            // Copy, passed to every call
 let mut se = Scev::default(); se.reset(&f);     // reset after any change of the function
 let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or pointer. Never fails: worst case is Unknown(v)

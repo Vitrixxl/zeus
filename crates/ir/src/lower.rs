@@ -1,6 +1,9 @@
 //! From LLVM's constructs to Zeus's flat ones: what both readers (text and bitcode) share. Nothing here knows a syntax.
 use crate::{util::Map, *};
 
+mod x86;
+pub use x86::X86;
+
 /// Where instructions go.
 #[derive(Copy, Clone, Debug)]
 pub enum At {
@@ -74,7 +77,7 @@ pub fn forward_copies(f: &mut Func) {
 pub enum Cst {
     Undef,
     Poison,
-    /// An integer, an absolute pointer, or the bits of a float.
+    /// An integer, an absolute pointer, or the bits of a float. Types over 128 bits: that number, never a negative one.
     Num(u128),
     /// `plus - minus + off`; not both `None`.
     Addr { plus: Option<Sym>, minus: Option<Sym>, off: i64 },
@@ -158,7 +161,11 @@ impl Cst {
                 let n = trunc(n as u64, ty.bits());
                 if ty.is_float() { f.fconst(ty, n) } else { f.iconst(ty, n) }
             }
-            Cst::Num(n) => f.wconst(ty, &(n & (u128::MAX >> (128 - ty.bits()))).to_le_bytes()[..ty.store_bytes() as usize]),
+            Cst::Num(n) => {
+                let mut b = (n & (u128::MAX >> (128 - ty.bits().min(128)))).to_le_bytes().to_vec();
+                b.resize(ty.store_bytes() as usize, 0);
+                f.wconst(ty, &b)
+            }
             Cst::Addr { plus: Some(s), minus: None, off } if ty.is_ptr() => f.sym_addr(s, off),
             Cst::Block { func, block } if ty.is_ptr() => f.block_addr(func, block),
             _ => return None,
@@ -436,6 +443,26 @@ fn to_i64_vec(f: &mut Func, at: At, i: Val) -> Val {
     }
 }
 
+/// `ptrtoint v to ty` (or a vector of them), where our PtrToInt only makes i64. The last instruction is not added yet.
+pub fn ptr_to_int(f: &mut Func, at: At, v: Val, ty: Ty) -> Inst {
+    let wide = ty.with_scalar(Ty::I64);
+    let i = Inst::un(Op::PtrToInt, wide, v);
+    if ty == wide {
+        return i;
+    }
+    let x = emit(f, at, i);
+    Inst::un(if ty.scalar().bits() < 64 { Op::Trunc } else { Op::ZExt }, ty, x)
+}
+/// `inttoptr v to ty`, where our IntToPtr only takes i64.
+pub fn int_to_ptr(f: &mut Func, at: At, mut v: Val, ty: Ty) -> Inst {
+    let from = f.ty(v);
+    let bits = from.scalar().bits();
+    if bits != 64 {
+        v = emit(f, at, Inst::un(if bits < 64 { Op::ZExt } else { Op::Trunc }, from.with_scalar(Ty::I64), v));
+    }
+    Inst::un(Op::IntToPtr, ty, v)
+}
+
 // ---- aggregates ----
 
 /// Type of a field behind a path of indices.
@@ -599,7 +626,7 @@ impl Data {
             Cst::Undef | Cst::Poison => {}
             Cst::Num(v) => {
                 let v = if ty.bits() < 128 { v & ((1 << ty.bits()) - 1) } else { v };
-                self.bytes(ctx, at, &v.to_le_bytes()[..n]);
+                self.bytes(ctx, at, &v.to_le_bytes()[..n.min(16)]);
             }
             Cst::Addr { plus: Some(sym), minus: None, off } if n == 8 => return reloc(sym, off, DataRelocKind::Abs64),
             Cst::Addr { plus: Some(sym), minus: None, off } if n == 4 => return reloc(sym, off, DataRelocKind::Abs32),
@@ -648,6 +675,14 @@ pub enum IntrinKind {
     /// Subvector of fixed vectors.
     VecExtract,
     VecInsert,
+    /// Number of false lanes before the first true one.
+    CttzElts,
+    /// (vector, mask, value if there is none): the last lane whose mask is true.
+    LastActive,
+    /// {fraction, integral part}
+    Modf,
+    /// An x86 instruction that ordinary operations describe.
+    X86(X86),
 }
 
 /// `None` for an intrinsic Zeus does not know: refuse it, by name, if it is called.
@@ -669,12 +704,12 @@ pub fn intrinsic_kind(name: &[u8]) -> Option<IntrinKind> {
         "llvm.fake.use",
         "llvm.clear_cache",
     ];
-    Some(if is("llvm.memcpy.inline") || is("llvm.memcpy") {
+    Some(if is("llvm.memcpy.element") || is("llvm.memmove.element") || is("llvm.memset.element") || is("llvm.memset.pattern") {
+        return None;
+    } else if is("llvm.memcpy.inline") || is("llvm.memcpy") {
         MemCpy { inline: is("llvm.memcpy.inline") }
     } else if is("llvm.memset.inline") || is("llvm.memset") {
         MemSet { inline: is("llvm.memset.inline") }
-    } else if is("llvm.memcpy.element") || is("llvm.memset.pattern") {
-        return None;
     } else if is("llvm.memmove") {
         MemMove
     } else if DROP.iter().any(|d| is(d)) {
@@ -691,6 +726,14 @@ pub fn intrinsic_kind(name: &[u8]) -> Option<IntrinKind> {
         VecExtract
     } else if is("llvm.vector.insert") {
         VecInsert
+    } else if is("llvm.experimental.cttz.elts") {
+        CttzElts
+    } else if is("llvm.experimental.vector.extract.last.active") {
+        LastActive
+    } else if is("llvm.modf") {
+        Modf
+    } else if let Some(k) = name.strip_prefix(b"llvm.x86.").and_then(|n| x86::kind(std::str::from_utf8(n).ok()?)) {
+        X86(k)
     } else {
         Known(Intrinsic::find(name)?)
     })
@@ -705,6 +748,21 @@ pub enum Lowered {
     Same(Val),
     /// Nothing left.
     None,
+}
+
+/// The lanes of a mask, or of a vector compared with 0, as the low bits of an i32 or an i64.
+fn lane_bits(f: &mut Func, at: At, mut v: Val) -> Result<Val, String> {
+    let t = f.ty(v);
+    if !t.is_vec() || t.lanes() > 64 {
+        return Err("mask of more than 64 lanes".into());
+    }
+    if t.scalar() != Ty::I1 {
+        let z = f.zero(t);
+        v = emit(f, at, Inst { ty: t.with_scalar(Ty::I1), ..Inst::icmp(IPred::Ne, v, z) });
+    }
+    let wide = if t.lanes() < 32 { Ty::I32 } else { Ty::I64 };
+    let v = emit(f, at, Inst::un(Op::BitCast, Ty::int(t.lanes()), v));
+    Ok(if t.lanes() == 64 { v } else { emit(f, at, Inst::un(Op::ZExt, wide, v)) })
 }
 
 /// Lowers a call. `align`: log2 of the "align" attributes of the first two arguments; `fast`: fast-math flags. Arguments that
@@ -773,6 +831,68 @@ pub fn intrinsic(
             let x = emit(f, at, Inst::un(Op::SExt, Ty::I64, x));
             return Ok(Lowered::Inst(Inst::gep(args[0], x, 1, 0)));
         }
+        IntrinKind::CttzElts => {
+            need(2)?;
+            let n = f.ty(args[0]).lanes();
+            let bits = lane_bits(f, at, args[0])?;
+            let wide = f.ty(bits);
+            // A bit past the last lane: what to count up to when all are false.
+            let (x, safe) = if n < wide.bits() {
+                let end = f.iconst(wide, 1 << n);
+                (emit(f, at, Inst::bin(Op::Or, wide, bits, end)), 1)
+            } else {
+                (bits, 0)
+            };
+            let safe = f.iconst(Ty::I1, safe);
+            let a = f.add_extra_vals(&[x, safe]);
+            let c = emit(f, at, Inst { sub: Intrinsic::Cttz as u16, ..Inst::new(Op::Intrin, wide, a, 2, 0) });
+            return Ok(match ret.bits().cmp(&wide.bits()) {
+                std::cmp::Ordering::Equal => Lowered::Same(c),
+                std::cmp::Ordering::Less => Lowered::Inst(Inst::un(Op::Trunc, ret, c)),
+                std::cmp::Ordering::Greater => Lowered::Inst(Inst::un(Op::ZExt, ret, c)),
+            });
+        }
+        IntrinKind::LastActive => {
+            need(3)?;
+            let bits = lane_bits(f, at, args[1])?;
+            let wide = f.ty(bits);
+            // Lane 0 when none is active: any will do, but it must exist.
+            let (zero, one, top, yes) =
+                (f.iconst(wide, 0), f.iconst(wide, 1), f.iconst(wide, wide.bits() as u64 - 1), f.iconst(Ty::I1, 1));
+            let x = emit(f, at, Inst::bin(Op::Or, wide, bits, one));
+            let a = f.add_extra_vals(&[x, yes]);
+            let c = emit(f, at, Inst { sub: Intrinsic::Ctlz as u16, ..Inst::new(Op::Intrin, wide, a, 2, 0) });
+            let lane = emit(f, at, Inst::bin(Op::Xor, wide, c, top));
+            let x = emit(f, at, Inst::new(Op::ExtractElt, ret, args[0].0, lane.0, 0));
+            let any = emit(f, at, Inst::icmp(IPred::Ne, bits, zero));
+            return Ok(Lowered::Inst(Inst::select(ret, any, x, args[2])));
+        }
+        IntrinKind::X86(k) => {
+            return Ok(match x86::lower(f, at, k, ret, args)? {
+                Some(v) => Lowered::Same(v),
+                None => Lowered::None,
+            });
+        }
+        IntrinKind::Modf => {
+            need(1)?;
+            let (x, t) = (args[0], f.ty(args[0]));
+            let call = |f: &mut Func, n: Intrinsic, args: &[Val]| {
+                let a = f.add_extra_vals(args);
+                let i = Inst::new(Op::Intrin, t, a, args.len() as u32, 0).with(fast);
+                emit(f, at, Inst { sub: n as u16, ..i })
+            };
+            let whole = call(f, Intrinsic::TruncF, &[x]);
+            let rest = emit(f, at, Inst::bin(Op::FSub, t, x, whole).with(fast));
+            // Nothing is left of an infinity; the sign is always that of x.
+            let same = Inst::bin(Op::FCmp, t.with_scalar(Ty::I1), x, whole);
+            let same = emit(f, at, Inst { sub: FPred::Oeq as u16, ..same });
+            let zero = f.zero(t);
+            let rest = emit(f, at, Inst::select(t, same, zero, rest));
+            let rest = call(f, Intrinsic::Copysign, &[rest, x]);
+            let v = f.poison(ret);
+            let v = emit(f, at, Inst::new(Op::InsertValue, ret, v.0, rest.0, 0));
+            return Ok(Lowered::Inst(Inst::new(Op::InsertValue, ret, v.0, whole.0, 1)));
+        }
         IntrinKind::VecExtract | IntrinKind::VecInsert => {
             let insert = kind == IntrinKind::VecInsert;
             need(2 + insert as usize)?;
@@ -804,6 +924,7 @@ pub fn intrinsic(
         Assume if args.first().is_some_and(|&a| f.as_iconst(a).is_some_and(|k| k != 0) || f.op(a) == Op::Undef) => {
             Lowered::None
         }
+        Expect if args.len() < 2 || f.ty(args[0]) != ret => return Err("bad call to llvm.expect".into()),
         // Before LLVM 22, the size came first.
         LifetimeStart | LifetimeEnd => {
             need(1)?;
@@ -895,6 +1016,46 @@ pub fn lower_expects(f: &mut Func) {
         }
     }
     forward_copies(f);
+}
+
+/// A switch on an integer of more than 64 bits, as a chain of comparisons. `b` ends with an instruction to replace, and the
+/// phis of the targets are complete, with an entry for `b` per edge.
+pub fn wide_switch(f: &mut Func, b: Block, on: Val, default: Block, cases: &[(Val, Block)]) {
+    let old = f.term(b);
+    f.remove(old);
+    // The blocks that now jump to each target, in order.
+    let mut edges: Vec<(Block, Block)> = Vec::new();
+    let mut cur = b;
+    for (n, &(k, to)) in cases.iter().enumerate() {
+        let c = f.push(cur, Inst::icmp(IPred::Eq, on, k));
+        let next = if n + 1 == cases.len() { default } else { f.add_block() };
+        f.push(cur, Inst::cond_br(c, to, next));
+        edges.push((to, cur));
+        if n + 1 == cases.len() {
+            edges.push((default, cur));
+        }
+        cur = next;
+    }
+    if cases.is_empty() {
+        f.push(b, Inst::br(default));
+        edges.push((default, b));
+    }
+    let mut done: Vec<Block> = Vec::new();
+    for &(to, _) in &edges {
+        if done.contains(&to) {
+            continue;
+        }
+        done.push(to);
+        let mut v = f.first(to);
+        while v.is_some() && f.op(v) == Op::Phi {
+            if let Some(x) = f.phi_from(v, b) {
+                let mut pairs: Vec<(Val, Block)> = f.phi_pairs(v).filter(|p| p.1 != b).collect();
+                pairs.extend(edges.iter().filter(|e| e.0 == to).map(|e| (x, e.1)));
+                *f.inst_mut(v) = f.phi(f.ty(v), &pairs);
+            }
+            v = f.next(v);
+        }
+    }
 }
 
 // ---- attributes ----
@@ -1011,6 +1172,8 @@ impl Attrs {
             b"nofree" => self.p.attrs.set(P::NOFREE),
             b"swiftasync" => self.refused = Some("swiftasync"),
             b"noimplicitfloat" => self.refused = Some("noimplicitfloat (code that may not use vector registers)"),
+            // Address 0 can be read there: every pass supposes the opposite.
+            b"null_pointer_is_valid" => self.refused = Some("null_pointer_is_valid (-fno-delete-null-pointer-checks)"),
             b"presplitcoroutine" => self.refused = Some("coroutines"),
             b"safestack" => self.refused = Some("safestack"),
             b"shadowcallstack" => self.refused = Some("shadowcallstack"),
@@ -1172,9 +1335,9 @@ impl AliasTable {
 
 /// An operand of a metadata node.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum MdOp {
+pub enum MdOp<'a> {
     Node(u32),
-    Str,
+    Str(&'a [u8]),
     Int(u64),
     Other,
 }
@@ -1188,7 +1351,7 @@ pub struct TbaaReader {
 
 impl TbaaReader {
     /// What [`Alias::tbaa`] holds for a `!tbaa` node; 0 if it makes no sense. `ops` gives the operands of a node.
-    pub fn tag(&mut self, ctx: &mut Ctx, node: u32, ops: &dyn Fn(u32) -> Vec<MdOp>) -> u32 {
+    pub fn tag<'a>(&mut self, ctx: &mut Ctx, node: u32, ops: &dyn Fn(u32) -> Vec<MdOp<'a>>) -> u32 {
         if let Some(&t) = self.tags.get(&node) {
             return t;
         }
@@ -1202,7 +1365,7 @@ impl TbaaReader {
                 base.zip(access).map(|(base, access)| TbaaTag { base, access, offset, constant })
             }
             // Scalar tag of old: the type itself.
-            [MdOp::Str, MdOp::Node(_), ..] => {
+            [MdOp::Str(_), MdOp::Node(_), ..] => {
                 let constant = matches!(o.get(2), Some(MdOp::Int(1)));
                 self.ty(ctx, node, ops, 0).map(|t| TbaaTag { base: t, access: t, offset: 0, constant })
             }
@@ -1215,7 +1378,7 @@ impl TbaaReader {
         self.tags.insert(node, id);
         id
     }
-    fn ty(&mut self, ctx: &mut Ctx, node: u32, ops: &dyn Fn(u32) -> Vec<MdOp>, depth: u32) -> Option<u32> {
+    fn ty<'a>(&mut self, ctx: &mut Ctx, node: u32, ops: &dyn Fn(u32) -> Vec<MdOp<'a>>, depth: u32) -> Option<u32> {
         if let Some(&t) = self.types.get(&node) {
             return Some(t);
         }
@@ -1238,7 +1401,7 @@ impl TbaaReader {
                 }
             }
             // name, then (type, offset) of each member. One without offset is at 0.
-            [MdOp::Str, ref m @ ..] => {
+            [MdOp::Str(_), ref m @ ..] => {
                 for c in m.chunks(2) {
                     match *c {
                         [MdOp::Node(t)] => members.push((0, self.ty(ctx, t, ops, depth + 1)?)),
@@ -1253,6 +1416,11 @@ impl TbaaReader {
         if !members.is_sorted_by_key(|m| m.0) {
             members.sort_by_key(|m| m.0);
         }
+        let name = match o[..] {
+            [MdOp::Str(n), ..] | [_, _, MdOp::Str(n), ..] => ctx.str(n),
+            _ => Str::default(),
+        };
+        ctx.tbaa_names.push(name);
         ctx.tbaa_types.push(TbaaType { members: members.into() });
         let id = ctx.tbaa_types.len() as u32 - 1;
         self.types.insert(node, id);

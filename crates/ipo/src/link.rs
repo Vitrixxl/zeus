@@ -31,14 +31,9 @@ impl Remap {
     }
 }
 
-/// Merges the modules, in order. For weak and linkonce definitions, the first one wins.
-pub fn link(mods: Vec<Module>, threads: usize) -> Result<Module, String> {
-    link_native(mods, threads, &|_| false)
-}
-
-/// Like [`link`], when objects made elsewhere define the symbols `native` says yes to, for good: our replaceable definitions of
-/// them are only there to be inlined (ODR ones), or go away.
-pub fn link_native(mods: Vec<Module>, threads: usize, native: &dyn Fn(&[u8]) -> bool) -> Result<Module, String> {
+/// Merges the modules, in order. For weak and linkonce definitions, the first one wins. Objects made elsewhere define the
+/// symbols `native` says yes to, for good: our replaceable definitions of them are only there to be inlined (ODR ones), or go away.
+pub fn link(mods: Vec<Module>, threads: usize, native: &dyn Fn(&[u8]) -> bool) -> Result<Module, String> {
     let mut m = merge(mods, threads)?;
     let mut gone = false;
     for i in 0..m.ctx.syms.len() {

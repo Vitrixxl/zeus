@@ -78,9 +78,14 @@ pub(crate) fn map_phi_blocks(f: &mut Func, phi: Val, mut to: impl FnMut(Block) -
 
 /// Rewrites a function without the holes that passes left: values in layout order, no unused constant. Every [`Val`] changes.
 pub fn compact(ctx: &Ctx, f: &mut Func) {
-    let old = std::mem::replace(f, Func::new(ctx, f.sym, f.sig));
+    rebuild(ctx, f, f.sig, |_, old, map| (0..old.nparams as usize).for_each(|i| map[i] = Val(i as u32)));
+}
+
+/// [`compact`], with another signature: `names` says what the old parameters become.
+pub(crate) fn rebuild(ctx: &Ctx, f: &mut Func, sig: SigId, names: impl FnOnce(&mut Func, &Func, &mut [Val])) {
+    let old = std::mem::replace(f, Func::new(ctx, f.sym, sig));
     let mut map = vec![Val::NONE; old.insts.len()];
-    (0..old.nparams as usize).for_each(|i| map[i] = Val(i as u32));
+    names(f, &old, &mut map);
     (f.attrs, f.personality, f.nscopes, f.entry_count) = (old.attrs, old.personality, old.nscopes, old.entry_count);
     // Blocks named from outside keep their number.
     let renumber = old.addr_taken.is_empty();

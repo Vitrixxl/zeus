@@ -1,0 +1,743 @@
+//! From virtual to physical registers: rewrites the instructions, adds the copies that two-address forms, cut live ranges and
+//! block edges need.
+use crate::color::{Color, NOWHERE, SLOT};
+use crate::live::{Live, NONE, edge_args};
+use crate::mir::*;
+use crate::spill::Spill;
+use zeus_obj::{Size, V};
+
+/// A block of the final code.
+#[derive(Copy, Clone, Debug)]
+pub struct FBlock {
+    pub first: u32,
+    pub end: u32,
+    pub term: Term,
+    /// Targets (final blocks) of Jmp, If, IfOeq, Invoke.
+    pub to: [u32; 2],
+    /// Probability of the first one.
+    pub prob: f32,
+    pub freq: f32,
+    pub header: bool,
+    /// Exception action if it is a landing pad.
+    pub pad: Option<u32>,
+    pub ir: u32,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Mv {
+    to: R,
+    from: R,
+    /// log2 of the bytes, and class.
+    size: u8,
+    xmm: bool,
+}
+
+/// Final code, before layout. The first blocks have the numbers of the [`MFunc`]; those made for edges follow.
+#[derive(Default)]
+pub struct Fin {
+    pub insts: Vec<MInst>,
+    pub blocks: Vec<FBlock>,
+    /// The final block each edge leads to.
+    pub edge_to: Vec<u32>,
+    /// Vregs whose slot is used.
+    pub slots: Vec<bool>,
+    /// A place to save a register for a moment.
+    pub scratch_slot: bool,
+    /// Blocks added around the frame: source, block, probability.
+    pub wrapped: Vec<(u32, u32, f32)>,
+    inline: Vec<(u32, Mv)>,
+    moves: Vec<Mv>,
+    pending: Vec<Mv>,
+}
+
+struct Cx<'a> {
+    m: &'a MFunc,
+    l: &'a Live,
+    s: Option<&'a Spill>,
+    c: &'a Color,
+}
+
+impl Cx<'_> {
+    fn reg(&self, v: usize, p: u32) -> R {
+        match self.c.at(v, p) {
+            SLOT => R::slot_of(v),
+            NOWHERE => R::NONE,
+            r => R::phys(r),
+        }
+    }
+    fn mv(&self, v: usize, to: R, from: R) -> Mv {
+        let i = self.m.vregs[v];
+        Mv { to, from, size: i.size, xmm: i.xmm }
+    }
+    /// What to do when control goes through an edge.
+    fn edge_moves(&self, n: usize, out: &mut Vec<Mv>) {
+        out.clear();
+        let e = &self.m.edges[n];
+        let (from, to) = (e.from as usize, e.to as usize);
+        let pe = 2 * self.m.blocks[from].end - 1;
+        let bs = 2 * self.m.blocks[to].first;
+        // Where a value is at the end of the source.
+        let at_end = |v: usize| {
+            if self.s.is_some_and(|s| !s.exit.of(from).contains(&(v as u32))) {
+                let rem = self.m.vregs[v].remat;
+                return if rem != 0 { R::remat(rem - 1) } else { R::slot_of(v) };
+            }
+            self.reg(v, pe)
+        };
+        if let Some(s) = self.s {
+            let a = s.edge_stores.partition_point(|x| x.0 < n as u32);
+            for &(_, v) in s.edge_stores[a..].iter().take_while(|x| x.0 == n as u32) {
+                out.push(self.mv(v as usize, R::slot_of(v as usize), at_end(v as usize)));
+            }
+            for &v in s.entry.of(to) {
+                if self.l.def_block[v as usize] != to as u32 {
+                    let (d, f) = (self.reg(v as usize, bs), at_end(v as usize));
+                    if d != f && d.is_some() {
+                        out.push(self.mv(v as usize, d, f));
+                    }
+                }
+            }
+        } else {
+            for &v in &self.c.split {
+                if self.l.is_live_in(to, v as usize) {
+                    let (d, f) = (self.reg(v as usize, bs), self.reg(v as usize, pe));
+                    if d != f && d.is_some() {
+                        out.push(self.mv(v as usize, d, f));
+                    }
+                }
+            }
+        }
+        let (p0, p1) = self.m.blocks[to].phis;
+        for (&p, &a) in self.m.phis[p0 as usize..p1 as usize].iter().zip(edge_args(self.m, e)) {
+            let in_mem = self.s.is_some_and(|s| s.mem_phi[p.v()]);
+            if a.is_none() || self.l.head[p.v()] == NONE && !in_mem {
+                continue;
+            }
+            let d = if in_mem { R::slot_of(p.v()) } else { self.reg(p.v(), bs) };
+            let f = if a.is_v() { at_end(a.v()) } else { a };
+            if d != f && d.is_some() {
+                out.push(self.mv(p.v(), d, f));
+            }
+        }
+    }
+}
+
+impl Cx<'_> {
+    /// Copies that both edges out of a branch make, when nothing prevents them from being made before it.
+    fn common(&self, b: usize, out: &mut Vec<Mv>) -> bool {
+        out.clear();
+        let bl = &self.m.blocks[b];
+        let (s0, s1) = bl.succs;
+        if !matches!(bl.term, Term::If(_) | Term::IfOeq) || s1 - s0 != 2 || self.m.edges[s0 as usize].to == self.m.edges[s0 as usize + 1].to {
+            return false;
+        }
+        self.edge_moves(s0 as usize, out);
+        if out.is_empty() {
+            return false;
+        }
+        let mut other = Vec::new();
+        self.edge_moves(s0 as usize + 1, &mut other);
+        // Only into registers, and none that a copy left on one side still reads.
+        let same = |a: &Mv, b: &Mv| a.to == b.to && a.from == b.from && a.size == b.size;
+        let keep: Vec<Mv> = out.iter().filter(|v| v.to.is_p() && other.iter().any(|o| same(v, o))).copied().collect();
+        let rest = |l: &[Mv]| l.iter().filter(|v| !keep.iter().any(|k| same(k, v))).copied().collect::<Vec<_>>();
+        let (r0, r1) = (rest(out), rest(&other));
+        let clash = r0.iter().chain(&r1).any(|v| keep.iter().any(|k| k.to == v.from));
+        *out = keep;
+        if clash {
+            out.clear();
+        }
+        !out.is_empty()
+    }
+    fn drop_common(&self, e: u32, moves: &mut Vec<Mv>) {
+        if moves.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        if self.common(self.m.edges[e as usize].from as usize, &mut done) {
+            moves.retain(|v| !done.iter().any(|d| d.to == v.to && d.from == v.from));
+        }
+    }
+}
+
+/// Load of a slot, or store.
+fn slot_load(d: R, mv: &Mv, slot: usize) -> MInst {
+    let mem = Addr::base(R::SLOT, slot as i32);
+    match (mv.xmm, mv.size) {
+        (false, 3) => MInst::new(O::LD, Size::Q).d(d).mem(mem),
+        (false, _) => MInst::new(O::LD, Size::D).d(d).mem(mem),
+        (true, 2) => MInst::new(O::v(Shape::V2, V::Movss), Size::D).d(d).mem(mem),
+        (true, 3) => MInst::new(O::v(Shape::V2, V::Movsd), Size::Q).d(d).mem(mem),
+        (true, 4) => MInst::new(O::v(Shape::V2, V::Movaps), Size::Q).d(d).mem(mem),
+        (true, _) => MInst::new(O::v(Shape::V2, V::Movups), Size::Q).d(d).mem(mem).fl(MFl::Y),
+    }
+}
+fn slot_store(a: R, mv: &Mv, slot: usize) -> MInst {
+    let mem = Addr::base(R::SLOT, slot as i32);
+    match (mv.xmm, mv.size) {
+        (false, 3) => MInst::new(O::ST, Size::Q).a(a).mem(mem),
+        (false, _) => MInst::new(O::ST, Size::D).a(a).mem(mem),
+        (true, 2) => MInst::new(O::v(Shape::Store, V::Movss), Size::D).a(a).mem(mem),
+        (true, 3) => MInst::new(O::v(Shape::Store, V::Movsd), Size::Q).a(a).mem(mem),
+        (true, 4) => MInst::new(O::v(Shape::Store, V::Movaps), Size::Q).a(a).mem(mem),
+        (true, _) => MInst::new(O::v(Shape::Store, V::Movups), Size::Q).a(a).mem(mem).fl(MFl::Y),
+    }
+}
+fn reg_copy(d: R, a: R, mv: &Mv) -> MInst {
+    if mv.xmm {
+        let c = MInst::new(O::v(Shape::V2, V::Movaps), Size::Q).d(d).b(a);
+        if mv.size == 5 { c.fl(MFl::Y) } else { c }
+    } else {
+        MInst::new(O::COPY, if mv.size == 3 { Size::Q } else { Size::D }).d(d).a(a)
+    }
+}
+
+impl Fin {
+    fn note_slot(&mut self, r: R) {
+        if let Some(v) = r.as_slot() {
+            self.slots[v] = true;
+        }
+    }
+
+    /// Emits a set of simultaneous copies. `free`: registers with nothing in them, before and after.
+    fn parallel(&mut self, m: &MFunc, moves: &mut Vec<Mv>, mut free: Mask) {
+        moves.retain(|v| v.to != v.from);
+        if moves.is_empty() {
+            return;
+        }
+        for v in moves.iter() {
+            self.note_slot(v.to);
+            self.note_slot(v.from);
+            for r in [v.to, v.from] {
+                if r.is_p() {
+                    free &= !r.bit();
+                }
+            }
+        }
+        // Registers to memory first: they need nothing and only free things.
+        for v in moves.iter() {
+            if let (Some(s), true) = (v.to.as_slot(), v.from.is_p()) {
+                self.insts.push(slot_store(v.from, v, s));
+            }
+        }
+        // Memory to memory, through a free register.
+        for v in moves.iter() {
+            let Some(s) = v.to.as_slot() else { continue };
+            if v.from.is_p() {
+                continue;
+            }
+            let class = if v.xmm { XMMS } else { GPRS };
+            let load = |f: &mut Fin, d: R| match (v.from.as_slot(), v.from.as_remat()) {
+                (Some(x), _) => f.insts.push(slot_load(d, v, x)),
+                (_, Some(n)) => f.insts.push(m.remat[n].d(d)),
+                _ => unreachable!(),
+            };
+            if free & class != 0 {
+                let t = R::phys((free & class).trailing_zeros() as u8);
+                load(self, t);
+                self.insts.push(slot_store(t, v, s));
+            } else {
+                // None: borrow one.
+                let t = if v.xmm { R::phys(31) } else { R::phys(0) };
+                let keep = Mv { to: t, from: t, size: if v.xmm { 4 } else { 3 }, xmm: v.xmm };
+                self.scratch_slot = true;
+                let scratch = m.vregs.len();
+                self.insts.push(slot_store(t, &keep, scratch));
+                load(self, t);
+                self.insts.push(slot_store(t, v, s));
+                self.insts.push(slot_load(t, &keep, scratch));
+            }
+        }
+        // Between registers: those whose target nobody still needs, then the cycles.
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.clear();
+        pending.extend(moves.iter().filter(|v| v.to.is_p() && v.from.is_p()));
+        while !pending.is_empty() {
+            let mut k = 0;
+            let mut stuck = true;
+            while k < pending.len() {
+                let v = pending[k];
+                if pending.iter().any(|o| o.from == v.to) {
+                    k += 1;
+                    continue;
+                }
+                self.insts.push(reg_copy(v.to, v.from, &v));
+                pending.swap_remove(k);
+                stuck = false;
+            }
+            if stuck {
+                // Only cycles are left: break one.
+                let v = pending[0];
+                let class = if v.xmm { XMMS } else { GPRS };
+                if free & class != 0 {
+                    let t = R::phys((free & class).trailing_zeros() as u8);
+                    let whole = Mv { size: pending.iter().filter(|o| o.xmm == v.xmm).map(|o| o.size).max().unwrap(), ..v };
+                    self.insts.push(reg_copy(t, v.from, &whole));
+                    let old = v.from;
+                    pending.iter_mut().filter(|o| o.from == old).for_each(|o| o.from = t);
+                } else if !v.xmm {
+                    // to and from exchange: whoever wanted either now finds it in the other.
+                    self.insts.push(MInst::new(O::XCHG, Size::Q).d(v.to).a(v.to).b(v.from));
+                    for o in &mut pending {
+                        if o.from == v.to {
+                            o.from = v.from;
+                        } else if o.from == v.from {
+                            o.from = v.to;
+                        }
+                    }
+                    pending.retain(|o| o.to != o.from);
+                } else {
+                    let keep = Mv { size: if m.ymm { 5 } else { 4 }, ..v };
+                    self.scratch_slot = true;
+                    let scratch = m.vregs.len();
+                    // The value of `from` waits in memory; the copies that want it load it at the end.
+                    self.insts.push(slot_store(v.from, &keep, scratch));
+                    let old = v.from;
+                    let mut late = Vec::new();
+                    pending.retain(|o| {
+                        if o.from == old {
+                            late.push(*o);
+                        }
+                        o.from != old
+                    });
+                    // The rest is no longer a cycle through `old`; finish it first.
+                    let mut rest = std::mem::take(&mut pending);
+                    while !rest.is_empty() {
+                        let k = rest.iter().position(|v| !rest.iter().any(|o| o.from == v.to));
+                        match k {
+                            Some(k) => {
+                                let v = rest.swap_remove(k);
+                                self.insts.push(reg_copy(v.to, v.from, &v));
+                            }
+                            None => break,
+                        }
+                    }
+                    for o in &late {
+                        self.insts.push(slot_load(o.to, &keep, scratch));
+                    }
+                    pending = rest;
+                }
+            }
+        }
+        self.pending = pending;
+        // Memory and constants last, once the registers they overwrite have been read.
+        for v in moves.iter() {
+            if !v.to.is_p() {
+                continue;
+            }
+            if let Some(x) = v.from.as_slot() {
+                self.insts.push(slot_load(v.to, v, x));
+            } else if let Some(n) = v.from.as_remat() {
+                self.insts.push(m.remat[n].d(v.to));
+            }
+        }
+    }
+
+    pub fn run(&mut self, m: &MFunc, l: &Live, s: Option<&Spill>, c: &Color) {
+        self.insts.clear();
+        self.blocks.clear();
+        self.slots.clear();
+        self.slots.resize(m.vregs.len() + 1, false);
+        self.scratch_slot = false;
+        self.wrapped.clear();
+        self.edge_to.clear();
+        self.edge_to.extend(m.edges.iter().map(|e| e.to));
+        let cx = Cx { m, l, s, c };
+        // Moves inside blocks, where the pieces of a cut range meet.
+        let mut inline = std::mem::take(&mut self.inline);
+        inline.clear();
+        for &v in &c.split {
+            for w in c.pieces_of(v as usize).windows(2) {
+                if w[0].e == w[1].s && w[0].reg != w[1].reg {
+                    let p = w[1].s;
+                    let b = m.blocks.partition_point(|b| 2 * b.end <= p);
+                    if 2 * m.blocks[b].first != p {
+                        let loc = |r: u8| if r == SLOT { R::slot_of(v as usize) } else { R::phys(r) };
+                        inline.push((p, cx.mv(v as usize, loc(w[1].reg), loc(w[0].reg))));
+                    }
+                }
+            }
+        }
+        inline.sort_by_key(|x| x.0);
+        let mut at = 0;
+        let mut moves = std::mem::take(&mut self.moves);
+        self.blocks.resize(
+            m.blocks.len(),
+            FBlock {
+                first: 0,
+                end: 0,
+                term: Term::End,
+                to: [0; 2],
+                prob: 1.0,
+                freq: 0.0,
+                header: false,
+                pad: None,
+                ir: NONE,
+            },
+        );
+        let mut extra: Vec<FBlock> = Vec::new();
+        for (b, bl) in m.blocks.iter().enumerate() {
+            let first = self.insts.len() as u32;
+            let preds = m.pred_edges(b);
+            if let &[e] = preds {
+                let from = m.edges[e as usize].from as usize;
+                if m.succs(from).len() > 1 {
+                    cx.edge_moves(e as usize, &mut moves);
+                    cx.drop_common(e, &mut moves);
+                    let free = !(c.occ[2 * m.blocks[from].end as usize - 1] | c.occ[2 * bl.first as usize]);
+                    self.parallel(m, &mut moves, free);
+                }
+            }
+            for n in bl.first..bl.end {
+                while at < inline.len() && inline[at].0 <= 2 * n + 1 {
+                    let p = inline[at].0;
+                    moves.clear();
+                    while at < inline.len() && inline[at].0 == p {
+                        moves.push(inline[at].1);
+                        at += 1;
+                    }
+                    let free = !(c.occ[2 * n as usize] | c.occ[2 * n as usize - 1]);
+                    self.parallel(m, &mut moves, free);
+                }
+                self.inst(&cx, n, &mut moves);
+            }
+            // Outgoing edges.
+            let (s0, s1) = bl.succs;
+            if s1 - s0 == 1 {
+                cx.edge_moves(s0 as usize, &mut moves);
+                let to = m.edges[s0 as usize].to as usize;
+                let free = !(c.occ[2 * bl.end as usize - 1] | c.occ[2 * m.blocks[to].first as usize]);
+                self.parallel(m, &mut moves, free);
+            } else {
+                // What both ways do is done once, before the branch.
+                if cx.common(b, &mut moves) {
+                    let to = |e: u32| m.blocks[m.edges[e as usize].to as usize].first as usize * 2;
+                    let free = !(c.occ[2 * bl.end as usize - 1] | c.occ[to(s0)] | c.occ[to(s0 + 1)]);
+                    self.parallel(m, &mut moves, free);
+                }
+                for e in s0..s1 {
+                    let to = m.edges[e as usize].to as usize;
+                    if m.pred_edges(to).len() == 1 {
+                        continue;
+                    }
+                    cx.edge_moves(e as usize, &mut moves);
+                    cx.drop_common(e, &mut moves);
+                    moves.retain(|v| v.to != v.from);
+                    if moves.is_empty() {
+                        continue;
+                    }
+                    if self.hoist(&cx, b, e, &mut moves) {
+                        continue;
+                    }
+                    // A block of its own. Its instructions come later.
+                    let id = (m.blocks.len() + extra.len()) as u32;
+                    self.edge_to[e as usize] = id;
+                    let t = &m.blocks[to];
+                    extra.push(FBlock {
+                        first: e,
+                        end: 0,
+                        term: Term::Jmp,
+                        to: [to as u32, NONE],
+                        prob: 1.0,
+                        freq: bl.freq * m.edges[e as usize].prob,
+                        header: false,
+                                pad: t.pad,
+                        ir: NONE,
+                    });
+                }
+            }
+            self.blocks[b] = FBlock {
+                first,
+                end: self.insts.len() as u32,
+                term: bl.term,
+                to: [NONE; 2],
+                prob: m.succs(b).first().map_or(1.0, |e| e.prob),
+                freq: bl.freq,
+                header: bl.header,
+                pad: bl.pad,
+                ir: bl.ir,
+            };
+        }
+        for mut x in extra {
+            let e = x.first as usize;
+            x.first = self.insts.len() as u32;
+            cx.edge_moves(e, &mut moves);
+            cx.drop_common(e as u32, &mut moves);
+            let (from, to) = (m.edges[e].from as usize, m.edges[e].to as usize);
+            let free = !(c.occ[2 * m.blocks[from].end as usize - 1] | c.occ[2 * m.blocks[to].first as usize]);
+            self.parallel(m, &mut moves, free);
+            x.end = self.insts.len() as u32;
+            self.blocks.push(x);
+        }
+        for (b, bl) in m.blocks.iter().enumerate() {
+            if !matches!(bl.term, Term::End) {
+                for (k, e) in (bl.succs.0..bl.succs.1).enumerate() {
+                    self.blocks[b].to[k] = self.edge_to[e as usize];
+                }
+            }
+        }
+        self.moves = moves;
+        self.inline = inline;
+    }
+
+    /// Copies for one edge out of a branch can go before the branch when they do not hurt the other way.
+    fn hoist(&mut self, cx: &Cx, b: usize, e: u32, moves: &mut Vec<Mv>) -> bool {
+        let m = cx.m;
+        let bl = &m.blocks[b];
+        if !matches!(bl.term, Term::If(_) | Term::IfOeq) || m.edges[e as usize].prob < 0.4 {
+            return false;
+        }
+        let other = if e == bl.succs.0 { e + 1 } else { e };
+        let other = if other == e { e - 1 } else { other };
+        if moves.len() > 3 || moves.iter().any(|v| !v.to.is_p()) {
+            return false;
+        }
+        let o = &m.edges[other as usize];
+        // What the other way needs: what is live there, and the sources of its own copies.
+        let mut busy = cx.c.occ[2 * m.blocks[o.to as usize].first as usize];
+        let mut theirs = Vec::new();
+        cx.edge_moves(other as usize, &mut theirs);
+        cx.drop_common(other, &mut theirs);
+        for v in &theirs {
+            if v.from.is_p() {
+                busy |= v.from.bit();
+            }
+        }
+        if m.edges[e as usize].to == o.to || moves.iter().any(|v| v.to.bit() & busy != 0) {
+            return false;
+        }
+        let to = m.edges[e as usize].to as usize;
+        let free = !(cx.c.occ[2 * bl.end as usize - 1] | cx.c.occ[2 * m.blocks[to].first as usize] | busy);
+        self.parallel(m, moves, free);
+        true
+    }
+
+    fn inst(&mut self, cx: &Cx, n: u32, moves: &mut Vec<Mv>) {
+        let m = cx.m;
+        let mut i = m.insts[n as usize];
+        let (p0, p1) = (2 * n, 2 * n + 1);
+        let get = |r: R, p: u32| if r.is_v() { cx.reg(r.v(), p) } else { r };
+        match i.op {
+            O::NOP => return,
+            O::PCOPY => {
+                moves.clear();
+                for p in m.pairs(&i).chunks_exact(2) {
+                    let (d, a) = (R(p[0]), R(p[1]));
+                    let v = if d.is_v() {
+                        d.v()
+                    } else if a.is_v() {
+                        a.v()
+                    } else if let Some(v) = a.as_slot() {
+                        v
+                    } else {
+                        let (to, from) = (d, a);
+                        moves.push(Mv { to, from, size: 3, xmm: d.0 >= 16 });
+                        continue;
+                    };
+                    let (to, from) = (get(d, p1), get(a, p0));
+                    if to.is_some() {
+                        moves.push(cx.mv(v, to, from));
+                    }
+                }
+                let free = !(cx.c.occ[p0 as usize] | cx.c.occ[p1 as usize]);
+                self.parallel(m, moves, free);
+                return;
+            }
+            O::SPILL => {
+                let v = i.disp as usize;
+                let from = get(i.a, p0);
+                if from.is_p() {
+                    self.note_slot(R::slot_of(v));
+                    self.insts.push(slot_store(from, &cx.mv(v, from, from), v));
+                }
+                return;
+            }
+            O::RELOAD => {
+                let v = i.disp as usize;
+                let d = get(i.d, p1);
+                self.note_slot(R::slot_of(v));
+                match d.as_slot() {
+                    None => self.insts.push(slot_load(d, &cx.mv(v, d, d), v)),
+                    // Cut right there: the slot holds it already.
+                    Some(s) => debug_assert_eq!(s, v),
+                }
+                return;
+            }
+            O::COPY => {
+                let (d, a) = (get(i.d, p1), get(i.a, p0));
+                if d != a {
+                    let xmm = d.is_p() && d.0 >= 16;
+                    let size = |r: R| if r.is_v() { m.vregs[r.v()].size } else { if xmm { 4 } else { 3 } };
+                    let sz = if xmm { size(i.d).max(size(i.a)) } else { size(i.d).min(size(i.a)) };
+                    self.insts.push(reg_copy(d, a, &Mv { to: d, from: a, size: sz, xmm }));
+                }
+                return;
+            }
+            _ => {}
+        }
+        i.d = get(i.d, p1);
+        i.a = get(i.a, p0);
+        i.b = get(i.b, p0);
+        i.base = get(i.base, p0);
+        i.idx = get(i.idx, p0);
+        if i.base == R::SLOT && i.has(MFl::MEM) {
+            self.slots[i.disp as usize] = true;
+        }
+        self.two_address(m, i);
+    }
+
+    /// Makes `d` and `a` one register where the instruction wants it.
+    fn two_address(&mut self, m: &MFunc, mut i: MInst) {
+        let vec = i.op.is_vec();
+        if vec && i.op.shape() == Shape::Fma {
+            return self.fma(i);
+        }
+        if !i.tied(m.vex) || i.d == i.a || i.d.is_none() {
+            self.insts.push(i);
+            return;
+        }
+        if i.op.flags().has(OFl::COMM) && i.b == i.d && !i.has(MFl::MEM) {
+            i.b = i.a;
+            i.a = i.d;
+            if i.op == O::CMOV {
+                i = i.cc(i.cond().inverse());
+            }
+            self.insts.push(i);
+            return;
+        }
+        if i.lea_able() {
+            if i.op == O::ADD {
+                let lea = MInst::new(O::LEA, i.size()).d(i.d);
+                self.insts.push(if i.has(MFl::IMM) {
+                    lea.mem(Addr::base(i.a, i.imm))
+                } else {
+                    lea.mem(Addr { base: i.a, idx: i.b, scale: 0, disp: 0 })
+                });
+                return;
+            }
+            if i.imm == 1 {
+                self.insts.push(MInst::new(O::LEA, i.size()).d(i.d).mem(Addr { base: i.a, idx: i.a, scale: 0, disp: 0 }));
+                return;
+            }
+        }
+        debug_assert!(i.b != i.d || i.a == i.b || i.has(MFl::MEM), "{} overwrites its operand", i.op.name());
+        let copy = if vec {
+            let c = MInst::new(O::v(Shape::V2, V::Movaps), Size::Q).d(i.d).b(i.a);
+            if i.has(MFl::Y) { c.fl(MFl::Y) } else { c }
+        } else {
+            MInst::new(O::COPY, i.size().max(Size::D)).d(i.d).a(i.a)
+        };
+        self.insts.push(copy);
+        if i.b == i.a && !i.has(MFl::MEM) {
+            i.b = i.d;
+        }
+        i.a = i.d;
+        self.insts.push(i);
+    }
+
+    /// d = a * b + c, c in `base` or memory; with `imm` 1, d = a * memory + b. In the final code `d` is also read, `a` is the
+    /// other register operand and `b` or the memory operand the last one.
+    fn fma(&mut self, mut i: MInst) {
+        let id = i.op.vop() as isize;
+        // In the table: four 132, then four 213, then four 231.
+        let form = |k: isize| O::v(Shape::Fma, V::ALL[(id + 4 * k) as usize]);
+        let (a, b, c) = (i.a, i.b, i.base);
+        let mem = i.has(MFl::MEM);
+        if i.d != a && i.d != b && (mem || i.d != c) {
+            self.insts.push({
+                let x = MInst::new(O::v(Shape::V2, V::Movaps), Size::Q).d(i.d).b(a);
+                if i.has(MFl::Y) { x.fl(MFl::Y) } else { x }
+            });
+        }
+        if mem && i.imm == 1 {
+            (i.op, i.a) = if i.d == b && i.d != a { (form(1), a) } else { (form(-1), b) };
+        } else if mem {
+            i.a = if i.d == b && i.d != a { a } else { b };
+        } else if i.d == c && i.d != a && i.d != b {
+            (i.op, i.a, i.b) = (form(1), a, b);
+        } else {
+            (i.a, i.b) = (if i.d == b && i.d != a { a } else { b }, c);
+        }
+        if !mem {
+            i.base = R::NONE;
+        }
+        i.imm = 0;
+        self.insts.push(i);
+    }
+
+    /// Adds the prologues and epilogues where the frame starts and ends to be needed. Returns the state of each block, the new ones
+    /// included.
+    pub fn wrap(&mut self, m: &MFunc, mut on: Vec<bool>) -> Vec<bool> {
+        let n = self.blocks.len();
+        // Edges into each block from the other side.
+        let mut preds = vec![(0u32, 0u32); n];
+        let targets = |f: &Fin, b: usize| -> Vec<u32> {
+            let bl = &f.blocks[b];
+            match bl.term {
+                Term::End if b < m.blocks.len() => (m.blocks[b].succs.0..m.blocks[b].succs.1).map(|k| f.edge_to[k as usize]).collect(),
+                Term::End => Vec::new(),
+                Term::Jmp => vec![bl.to[0]],
+                _ if bl.to[1] == NONE => vec![bl.to[0]],
+                _ => bl.to.to_vec(),
+            }
+        };
+        for b in 0..n {
+            for t in targets(self, b) {
+                let p = &mut preds[t as usize];
+                p.0 += 1;
+                p.1 += (on[b] != on[t as usize]) as u32;
+            }
+        }
+        // At the start of a block when every way in changes, on the edge otherwise.
+        let mut start: Vec<bool> = preds.iter().enumerate().map(|(b, p)| b != 0 && p.0 > 0 && p.0 == p.1).collect();
+        start.resize(n, false);
+        let mut split: Vec<(usize, usize, u32)> = Vec::new();
+        for b in 0..n {
+            for (k, t) in targets(self, b).into_iter().enumerate() {
+                if on[b] != on[t as usize] && !start[t as usize] {
+                    split.push((b, k, t));
+                }
+            }
+        }
+        let op = |on: bool| MInst::new(if on { O::ENTER } else { O::LEAVE }, Size::Q);
+        let mut insts = Vec::with_capacity(self.insts.len() + split.len() + 8);
+        for b in 0..n {
+            let bl = self.blocks[b];
+            let first = insts.len() as u32;
+            if start[b] {
+                insts.push(op(on[b]));
+            }
+            insts.extend_from_slice(&self.insts[bl.first as usize..bl.end as usize]);
+            self.blocks[b].first = first;
+            self.blocks[b].end = insts.len() as u32;
+        }
+        for (b, k, t) in split {
+            let id = self.blocks.len() as u32;
+            let first = insts.len() as u32;
+            insts.push(op(on[t as usize]));
+            let from = self.blocks[b];
+            let p = if from.term == Term::Jmp { 1.0 } else if k == 0 { from.prob } else { 1.0 - from.prob };
+            self.blocks.push(FBlock {
+                first,
+                end: insts.len() as u32,
+                term: Term::Jmp,
+                to: [t, NONE],
+                prob: 1.0,
+                freq: from.freq * p,
+                header: false,
+                pad: None,
+                ir: NONE,
+            });
+            on.push(on[t as usize]);
+            if from.term == Term::End {
+                let e = m.blocks[b].succs.0 as usize + k;
+                self.edge_to[e] = id;
+            } else {
+                self.blocks[b].to[k] = id;
+            }
+            self.wrapped.push((b as u32, id, p));
+        }
+        self.insts = insts;
+        on
+    }
+}

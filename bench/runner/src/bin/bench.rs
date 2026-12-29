@@ -18,6 +18,7 @@ usage: zeus-bench [options]
   --details           compile time and code size of each program too
   --fresh             compile again even if the result is known
   --bitcode           only build the bitcode, print where it is
+  --build             only compile, print the command that runs each program
   --compare A.json B.json   speed of B relative to A, no run
   -o FILE             JSON result (default bench/results/<date>.json, and last.json)
 Speeds are ratios of user cycles to the base: 1.10 = 10 % faster. `~` = uncertain by more than 1 %.";
@@ -58,6 +59,7 @@ fn main() {
             "--details" => o.details = true,
             "--fresh" => o.fresh = true,
             "--bitcode" => o.bitcode = true,
+            "--build" => o.build = true,
             "--list" => o.list = true,
             "-o" => o.out = val(),
             "--compare" => {
@@ -103,6 +105,21 @@ fn main() {
         Ok(b) => build::build(chosen[p], b, &configs[c], o.fresh),
         Err(e) => Err(format!("bitcode: {e}")),
     });
+    if o.build {
+        for (&(p, c), b) in tasks.iter().zip(&built) {
+            let p = chosen[p];
+            match b {
+                Ok(b) => {
+                    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                    let args: Vec<String> = p.args.iter().map(|a| quote(a)).collect();
+                    let input = p.stdin.as_ref().map_or(String::new(), |f| format!(" < {}", f.display()));
+                    println!("{}\t{}\tcd {} && {} {}{input}", p.name, configs[c].name, build::scratch(p, b.exe.parent().unwrap()).display(), b.exe.display(), args.join(" "));
+                }
+                Err(e) => println!("{}\t{}\tfalse # {}", p.name, configs[c].name, e.lines().next().unwrap_or("")),
+            }
+        }
+        return;
+    }
     let mut rows: Vec<Row> = chosen.iter().map(|p| Row { p, cells: vec![Cell::default(); configs.len()], error: String::new() }).collect();
     for (&(p, c), b) in tasks.iter().zip(built) {
         match b {
@@ -148,6 +165,7 @@ struct Opts {
     details: bool,
     fresh: bool,
     bitcode: bool,
+    build: bool,
     list: bool,
     out: String,
 }

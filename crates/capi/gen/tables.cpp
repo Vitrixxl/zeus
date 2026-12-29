@@ -78,6 +78,7 @@ int main(int argc, char **argv) {
       default: d += "k" + std::to_string((int)x.Kind - (int)D::Overloaded) + ":" + std::to_string(x.OverloadInfo); break;
       }
     }
+    if (std::get<2>(info)) d += " ...";
     unsigned na = std::get<1>(info);
     std::vector<Type *> ps(na, PointerType::get(C, 0));
     auto *FT = FunctionType::get(Type::getVoidTy(C), ps, std::get<2>(info));

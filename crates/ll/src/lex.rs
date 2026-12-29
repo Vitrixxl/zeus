@@ -36,7 +36,11 @@ pub struct Lex<'a> {
     pub k: K,
     /// The byte of a Punct, 0 for anything else.
     pub p: u8,
-    /// Range of the current token's text.
+    /// End of the previous token.
+    pub from: usize,
+    /// First byte of the current token.
+    pub start: usize,
+    /// Range of its text, without sigil nor quotes.
     pub a: usize,
     pub b: usize,
 }
@@ -101,7 +105,7 @@ pub const fn key(w: &[u8]) -> u64 {
 
 impl<'a> Lex<'a> {
     pub fn new(s: &'a [u8], at: usize) -> Lex<'a> {
-        let mut l = Lex { s, at, k: K::Eof, p: 0, a: at, b: at };
+        let mut l = Lex { s, at, k: K::Eof, p: 0, from: at, start: at, a: at, b: at };
         l.next();
         l
     }
@@ -125,6 +129,10 @@ impl<'a> Lex<'a> {
     pub fn text(&self) -> &'a [u8] {
         &self.s[self.a..self.b]
     }
+    /// Is the current token the first one of its line?
+    pub fn new_line(&self) -> bool {
+        self.s[self.from..self.start].contains(&b'\n')
+    }
     /// [`key`] of the current token.
     #[inline]
     pub fn key(&self) -> u64 {
@@ -140,17 +148,25 @@ impl<'a> Lex<'a> {
     #[inline]
     pub fn next(&mut self) {
         let mut i = self.at;
+        self.from = i;
         loop {
             while self.class(i) & SPACE != 0 {
                 i += 1;
             }
-            if self.byte(i) != b';' {
-                break;
+            match self.byte(i) {
+                b';' => i = find(self.s, i, b'\n'),
+                b'/' if self.byte(i + 1) == b'*' => {
+                    i = find(self.s, i + 2, b'/');
+                    while i < self.s.len() && self.s[i - 1] != b'*' {
+                        i = find(self.s, i + 1, b'/');
+                    }
+                    i = (i + 1).min(self.s.len());
+                }
+                _ => break,
             }
-            i = find(self.s, i, b'\n');
         }
         self.p = 0;
-        self.a = i;
+        (self.start, self.a) = (i, i);
         let c = self.byte(i);
         match c {
             b'%' => self.name(K::Local, i + 1),
@@ -344,6 +360,10 @@ impl Names {
             i = (i + 1) & mask;
         }
     }
+    /// (start, end, number) of every name, in no particular order: for messages.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, u32, u32)> {
+        self.slots.iter().filter(|s| s.era == self.era).map(|s| (s.at, s.at + s.len, s.val))
+    }
     fn grow(&mut self) {
         let old = std::mem::take(&mut self.slots);
         self.slots = vec![Slot::default(); old.len() * 2];
@@ -364,7 +384,7 @@ mod tests {
 
     #[test]
     fn tokens() {
-        let text = br#"%"a b" = add nsw i32 -5, 0x1F ; comment
+        let text = br#"%"a b" = add nsw /* no **/i32 -5, 0x1F ; comment
             $x "l": 12: foo.bar: !dbg !7 #3 c"\00" ... 1.5e+00, f0x1Fe +inf !"s" x-1"#;
         let mut l = Lex::new(text, 0);
         let mut got = Vec::new();

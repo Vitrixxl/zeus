@@ -1,0 +1,53 @@
+#!/bin/bash
+# Random testing on every machine at once, with the current binary. Failures come back into tests/fuzz/.
+# usage: bench/fuzz/start [seconds] [options of zeus-fuzz run]      default: 600 seconds
+#   HOSTS="archlinux workstation"   other machines (default: the three)      LOCAL=4   processes here, 0 for none
+#   ZEUS=path                       the binary to test
+set -u
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root" || exit 1
+seconds=600
+if [[ "${1:-}" =~ ^[0-9]+$ ]]; then seconds=$1; shift; fi
+hosts=${HOSTS-archlinux workstation workstation2}
+local_jobs=${LOCAL-4}
+far=.cache/zeus-fuzz # everything there, nothing elsewhere
+
+cargo build -q --release --manifest-path bench/runner/Cargo.toml --target-dir target/bench/runner || exit 1
+zeus=${ZEUS:-$(ls -t target/release/zeus target/fast/zeus 2>/dev/null | head -1)}
+[ -x "$zeus" ] || { echo "no zeus binary: build it or set ZEUS=path" >&2; exit 1; }
+# A frozen copy: the binary may be rebuilt while this runs.
+pack="$root/target/bench/fuzz/pack-$$"
+mkdir -p "$pack" tests/fuzz
+cp "$zeus" "$pack/zeus"
+cp target/bench/runner/release/fuzz "$pack/fuzz"
+trap 'rm -rf "$pack"' EXIT
+
+# LLVM's tools and the generators, sent once.
+L=outils/llvm/usr
+base=(outils/env.sh outils/fuzz $L/lib/clang)
+for b in clang clang-23 opt llc llvm-reduce llvm-extract llvm-dis llvm-as llvm-link llvm-stress; do base+=("$L/bin/$b"); done
+base+=($L/lib/libLLVM.so.23.1 $L/lib/libclang-cpp.so.23.1 $L/lib/libedit.so* $L/lib/libncursesw.so*)
+stamp=$( (md5sum outils/fuzz/bin/*; clang=$L/lib/libLLVM.so.23.1; stat -L -c %s "$clang") | md5sum | cut -c1-12)
+
+on() { ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 "$1" "sh -c '$2'"; }
+
+work_on() {
+  local h=$1; shift
+  on "$h" "mkdir -p ~/$far" || { echo "$h: not reachable"; return; }
+  if ! on "$h" "test -e ~/$far/base-$stamp"; then
+    echo "$h: sending LLVM's tools, once"
+    tar -c "${base[@]}" | zstd -q -T0 -6 | on "$h" "cd ~/$far && zstd -dcq | tar -x && touch base-$stamp" || { echo "$h: copy failed"; return; }
+  fi
+  tar -C "$pack" -c zeus fuzz | on "$h" "cd ~/$far && rm -rf new && mkdir new && tar -x -C new" || return
+  # One run at a time on a machine; the oldest priority, eight processes at most.
+  on "$h" "cd ~/$far && exec 9> lock && { flock -n 9 || { echo busy with another run; exit 9; }; } && mv -f new/zeus new/fuzz . && rm -rf out && mkdir out && ZEUS_ROOT=\$PWD ZEUS=\$PWD/zeus nice -n 19 ./fuzz run --time $seconds --jobs 8 --out \$PWD/out $*" 2>&1 | sed "s/^/$h | /"
+  on "$h" "cd ~/$far && [ -d out ] && tar -c -C out . && rm -rf out target/bench/fuzz" | tar -x -C tests/fuzz 2>/dev/null
+}
+
+before=$(ls tests/fuzz | wc -l)
+for h in $hosts; do work_on "$h" "$@" & done
+if [ "$local_jobs" -gt 0 ]; then
+  ZEUS_ROOT="$root" ZEUS="$pack/zeus" nice -n 19 "$pack/fuzz" run --time "$seconds" --jobs "$local_jobs" "$@" 2>&1 | sed 's/^/here | /' &
+fi
+wait
+echo "$(($(ls tests/fuzz | wc -l) - before)) new files in tests/fuzz/"

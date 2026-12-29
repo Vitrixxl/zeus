@@ -119,6 +119,10 @@ impl Libs {
         let (a, b) = (ctx.get_sig(sig), ctx.get_sig(SigId(f.inst(call).c)));
         (sig == SigId(f.inst(call).c) || a.params == b.params && a.ret == b.ret && a.vararg == b.vararg).then_some(l)
     }
+    /// The symbol of a function, when the module names it.
+    pub fn sym(&self, l: Lib) -> Option<Sym> {
+        self.of.iter().position(|&o| o == Some(l)).map(|n| Sym(n as u32))
+    }
     pub fn of_sym(&self, s: Sym) -> Option<Lib> {
         *self.of.get(s.0 as usize)?
     }
@@ -145,7 +149,8 @@ fn effects(l: Lib) -> (FnAttr, ParamAttr, &'static [ParamAttr]) {
         }
         Strcmp | Strncmp | Strspn | Strcspn | Memcmp | Bcmp => (read, NO, &[RO, RO]),
         // The result points into the first argument.
-        Strchr | Strrchr | Memchr | Memrchr | Strstr | Strpbrk => (read, NO, &[ParamAttr::READONLY, RO]),
+        Strchr | Strrchr | Memchr | Memrchr => (read, NO, &[ParamAttr::READONLY]),
+        Strstr | Strpbrk => (read, NO, &[ParamAttr::READONLY, RO]),
         Strcpy | Strncpy | Memcpy | Memmove | MemcpyChk | MemmoveChk | StrcpyChk => (args, NO, &[DST, RO]),
         Strcat | Strncat | StrcatChk => (args, NO, &[ParamAttr(NC.0 | ParamAttr::RETURNED.0), RO]),
         Stpcpy | Mempcpy => (args, NO, &[ParamAttr::WRITEONLY, RO]),

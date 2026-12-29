@@ -9,6 +9,10 @@ pub struct Summary {
     pub never: Option<&'static str>,
     /// Cost of its whole body, in the units of [`cost`].
     pub size: u32,
+    /// What unrolling its short loops will add to that.
+    pub unrolled: u32,
+    /// Cost of what one call runs of it: more than `size` with loops, less with branches.
+    pub work: f32,
     /// Parameters that make it cheaper when something is known of them.
     pub(crate) useful: cost::Useful,
     /// Bytes of its static allocas.
@@ -32,10 +36,16 @@ pub struct Summary {
 
 /// An origin that is neither a parameter nor an object made by the function itself.
 pub(crate) const UNKNOWN: u64 = 1 << 63;
-/// A global, a stack slot, fresh memory.
-pub(crate) const LOCAL: u64 = 1 << 62;
+/// A variable of the program, memory allocated by the function, one of its stack slots (or a byval copy).
+pub(crate) const GLOBAL: u64 = 1 << 62;
+pub(crate) const FRESH: u64 = 1 << 61;
+pub(crate) const STACK: u64 = 1 << 60;
 /// Parameters followed one by one.
-pub(crate) const TRACKED: u32 = 62;
+pub(crate) const TRACKED: u32 = 60;
+pub(crate) const PARAMS: u64 = STACK - 1;
+
+/// The one reason that is only a wish: the body can still be copied.
+pub(crate) const NOINLINE: &str = "marked noinline";
 
 impl Summary {
     pub fn new(ctx: &Ctx, f: &Func) -> Summary {
@@ -86,17 +96,18 @@ impl Summary {
                 }
             }
         }
-        if s.never.is_some() {
+        if s.never.is_some_and(|n| n != NOINLINE) {
             return s;
         }
         s.freq = Freq::new(ctx, f, cfg, loops).block;
         s.rpo.clone_from(&cfg.rpo);
-        (s.size, s.useful) = cost::body(ctx, f, &cfg.rpo);
+        (s.size, s.work, s.useful) = cost::body(ctx, f, &cfg.rpo, &s.freq);
+        s.unrolled = cost::unrolled(ctx, f, &cfg.rpo, loops, s.size) - s.size;
         let noalias = |p: &Param| p.attrs.has(ParamAttr::NOALIAS) && !p.attrs.any(ParamAttr::BYVAL);
         if sig.param_attrs.iter().filter(|p| noalias(p)).count() > 0 && s.size < cost::HUGE {
             let mut o = Origins::default();
             o.run(ctx, f, &cfg.rpo);
-            s.captured = o.captured;
+            s.captured = o.captured | o.returned;
             for v in 0..f.insts.len() as u32 {
                 let i = f.inst(Val(v));
                 let p = match i.op {
@@ -125,7 +136,7 @@ fn local_labels(t: &[u8]) -> bool {
 fn never(ctx: &Ctx, f: &Func, sig: &Sig) -> Option<&'static str> {
     let sym = ctx.sym(f.sym);
     if f.attrs.any(FnAttr::NOINLINE | FnAttr::OPTNONE | FnAttr::NAKED) {
-        Some("marked noinline")
+        Some(NOINLINE)
     } else if sym.linkage.is_interposable() {
         Some("may be replaced")
     } else if !f.addr_taken.is_empty() {
@@ -141,89 +152,90 @@ fn never(ctx: &Ctx, f: &Func, sig: &Sig) -> Option<&'static str> {
     }
 }
 
-/// Where the pointers of a function come from: a set of parameters, [`LOCAL`] and [`UNKNOWN`].
+/// Where the pointers of a function come from: a set of parameters, [`GLOBAL`], [`FRESH`], [`STACK`] and [`UNKNOWN`].
 #[derive(Default)]
 pub(crate) struct Origins {
+    /// By value.
     pub of: Vec<u64>,
-    /// Origins that are stored, passed or returned: their address may be read back from somewhere.
+    /// What may be found in memory, or known to another function, from some point on.
     pub captured: u64,
+    /// What the function may return.
+    pub returned: u64,
+    phis: Vec<Val>,
 }
 
 impl Origins {
     pub fn run(&mut self, ctx: &Ctx, f: &Func, rpo: &[Block]) {
+        self.run_with(ctx, f, rpo, &mut |v, k| ctx.get_sig(SigId(f.inst(v).c)).attr(k).attrs);
+    }
+    /// `param` gives the attributes of an argument of a call: the caller may know more than what is written on it.
+    pub fn run_with(&mut self, ctx: &Ctx, f: &Func, rpo: &[Block], param: &mut impl FnMut(Val, usize) -> ParamAttr) {
+        let sig = ctx.get_sig(f.sig);
         self.of.clear();
         self.of.resize(f.insts.len(), 0);
-        self.captured = 0;
         for (n, i) in f.insts.iter().enumerate() {
             self.of[n] = match i.op {
+                Op::Param if sig.attr(i.a as usize).attrs.has(ParamAttr::BYVAL) => STACK,
                 Op::Param if i.a < TRACKED => 1 << i.a,
                 Op::Param => UNKNOWN,
-                Op::SymAddr => LOCAL,
+                Op::SymAddr => GLOBAL,
                 Op::BlockAddr | Op::AggConst => UNKNOWN,
                 _ => 0,
             };
         }
-        // Loops may need a few rounds; sets only grow.
-        let mut round = 0;
-        loop {
+        // In reverse postorder, only phis meet values that come later. Sets only grow: start again as long as one of them does.
+        let mut phis = std::mem::take(&mut self.phis);
+        phis.clear();
+        for round in 0.. {
             let mut changed = false;
             for &b in rpo {
                 for v in f.block_insts(b) {
                     let i = f.inst(v);
-                    let o = match i.op {
-                        Op::Alloca => LOCAL,
-                        Op::Phi | Op::Select | Op::Gep | Op::Freeze | Op::PtrToInt | Op::IntToPtr | Op::BitCast | Op::Add | Op::Sub
-                        | Op::And | Op::Or | Op::Trunc | Op::ZExt | Op::SExt | Op::InsertValue | Op::ExtractValue | Op::InsertElt
-                        | Op::ExtractElt | Op::Shuffle | Op::Xor | Op::Mul | Op::Shl | Op::LShr | Op::AShr => {
-                            let mut o = 0;
-                            f.each_operand(v, |x| o |= self.of[x.ix()]);
-                            if i.op == Op::Gep {
-                                // The index of a pointer is not where it points from.
-                                o = self.of[i.va().ix()];
-                            }
-                            if i.op == Op::IntToPtr && o == 0 { UNKNOWN } else { o }
-                        }
-                        Op::Call | Op::Invoke => {
-                            let fresh = i.call_attrs().has(FnAttr::ALLOC)
-                                || ctx.get_sig(SigId(i.c)).ret_attr.attrs.has(ParamAttr::NOALIAS);
-                            if fresh { LOCAL } else { UNKNOWN }
-                        }
-                        Op::ICmp | Op::FCmp => 0,
-                        _ if i.ty.is_void() => 0,
-                        _ => UNKNOWN,
-                    };
+                    if round == 0 && i.op == Op::Phi && !i.ty.is_float() {
+                        phis.push(v);
+                    }
+                    let o = self.origin(ctx, f, v, param);
                     if o & !self.of[v.ix()] != 0 {
                         self.of[v.ix()] |= o;
                         changed = true;
                     }
                 }
             }
-            round += 1;
-            if !changed {
+            if !changed || !phis.iter().any(|&v| self.origin(ctx, f, v, param) & !self.of[v.ix()] != 0) {
                 break;
             }
             if round == 8 {
                 self.of.iter_mut().for_each(|o| *o |= UNKNOWN);
-                self.captured = !0;
+                (self.captured, self.returned) = (!0, !0);
+                self.phis = phis;
                 return;
             }
         }
-        // Captures need the final sets.
-        self.captured = 0;
+        self.phis = phis;
+        (self.captured, self.returned) = (0, 0);
         for &b in rpo {
             for v in f.block_insts(b) {
                 let i = f.inst(v);
                 match i.op {
                     Op::Store => self.captured |= self.of[i.va().ix()],
-                    Op::Ret if i.va().is_some() => self.captured |= self.of[i.va().ix()],
+                    Op::Ret if i.va().is_some() => self.returned |= self.of[i.va().ix()],
                     Op::CmpXchg => self.captured |= self.of[i.vc().ix()],
                     Op::AtomicRmw => self.captured |= self.of[i.vb().ix()],
-                    Op::Call | Op::Invoke => self.call(ctx, f, v),
+                    Op::Call | Op::Invoke => {
+                        for (k, a) in f.args(v).iter().enumerate() {
+                            let o = self.of[a.ix()];
+                            if o != 0 && !param(v, k).any(ParamAttr::NOCAPTURE | ParamAttr::BYVAL | ParamAttr::RETURNED) {
+                                self.captured |= o;
+                            }
+                        }
+                    }
                     Op::Asm => f.args(v).iter().for_each(|a| self.captured |= self.of[a.ix()]),
+                    Op::Resume => self.captured |= self.of[i.va().ix()],
                     Op::Intrin if !Intrinsic::from(i.sub).is_pure() => {
+                        use Intrinsic::*;
                         if !matches!(
                             Intrinsic::from(i.sub),
-                            Intrinsic::LifetimeStart | Intrinsic::LifetimeEnd | Intrinsic::Assume | Intrinsic::Prefetch | Intrinsic::MaskedLoad
+                            LifetimeStart | LifetimeEnd | Assume | Prefetch | MaskedLoad | VaStart | VaEnd | VaCopy
                         ) {
                             f.args(v).iter().for_each(|a| self.captured |= self.of[a.ix()]);
                         }
@@ -233,12 +245,32 @@ impl Origins {
             }
         }
     }
-    fn call(&mut self, ctx: &Ctx, f: &Func, v: Val) {
-        let sig = ctx.get_sig(SigId(f.inst(v).c));
-        for (k, a) in f.args(v).iter().enumerate() {
-            if !sig.attr(k).attrs.any(ParamAttr::NOCAPTURE | ParamAttr::BYVAL) {
-                self.captured |= self.of[a.ix()];
+    fn origin(&self, ctx: &Ctx, f: &Func, v: Val, param: &mut impl FnMut(Val, usize) -> ParamAttr) -> u64 {
+        let i = f.inst(v);
+        match i.op {
+            Op::Alloca => STACK,
+            // The index of a pointer is not where it points from.
+            Op::Gep => self.of[i.va().ix()],
+            Op::ICmp | Op::FCmp | Op::Nop => 0,
+            Op::Call | Op::Invoke => {
+                if i.ty.is_void() {
+                    return 0;
+                }
+                let fresh = i.call_attrs().has(FnAttr::ALLOC) || ctx.get_sig(SigId(i.c)).ret_attr.attrs.has(ParamAttr::NOALIAS);
+                if fresh {
+                    return FRESH;
+                }
+                let back = f.args(v).iter().enumerate().find(|(k, _)| param(v, *k).has(ParamAttr::RETURNED));
+                back.map_or(UNKNOWN, |(_, a)| self.of[a.ix()])
             }
+            op if op == Op::Phi || op == Op::Select || op.is_pure() => {
+                let mut o = 0;
+                f.each_operand(v, |x| o |= self.of[x.ix()]);
+                // An address out of nowhere.
+                if i.op == Op::IntToPtr { o | UNKNOWN } else { o }
+            }
+            _ if i.ty.is_void() => 0,
+            _ => UNKNOWN,
         }
     }
 }

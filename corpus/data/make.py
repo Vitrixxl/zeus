@@ -19,3 +19,8 @@ for i in range(6000):
     xml.append(f'<record id="{i}" city="{cities[r(9)]}"><name>{words[r(6)]} &amp; {words[r(6)]}</name><!-- {r(99)} --><score>{r(1000)}</score><tags>' + "".join(f"<t>{r(50)}</t>" for _ in range(r(6))) + "</tags></record>")
 open(f"{here}/records.json", "w").write("[" + ",\n".join(recs) + "]\n")
 open(f"{here}/records.xml", "w").write('<?xml version="1.0"?>\n<records>\n' + "\n".join(xml) + "\n</records>\n")
+src = os.path.join(here, "../src/mimalloc-bench/bench/espresso/largest.espresso")
+if os.path.exists(src):  # one cube out of fourteen: the whole file takes seconds
+    lines = open(src).read().split("\n")
+    head, cubes = [l for l in lines if l.startswith(".")], [l for l in lines if l and not l.startswith(".")]
+    open(f"{here}/small.espresso", "w").write("\n".join([l for l in head if l[1] in "io"] + cubes[::14] + [".e", ""]))

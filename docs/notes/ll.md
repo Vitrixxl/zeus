@@ -1,6 +1,15 @@
 # ll: text reader, printer, verifier
 
-**State**: printer and `zeus_ir::lower` usable now. Reader and verifier are being written (this file says when they work).
+**State**: works. 5 600 modules of the corpus read, verified, printed and accepted by llvm-as; c-testsuite, gcc-torture, SQLite, Lua, zlib,
+zstd and Rust programs run the same after a round trip.
+
+## Reader (`zeus_ll::read(&[u8]) -> Result<Module, String>`), verifier (`zeus_ir::{verify, verify_func}`)
+- Quick use: `cargo run -p zeus-ll --example ll -- in.ll out.ll` reads, verifies, prints. `-b in.ll` measures.
+- Refused, by name: `callbr` (asm goto), differences of block addresses in data, constant expressions on vectors, scalable vectors, operand
+  bundles (but on assume), swifterror/swiftasync/inalloca, sanitizers, coroutines, `noimplicitfloat`, prologue data, `!associated`/`!exclude`,
+  code models over small, address spaces but 0, sha/rdrand/xsave/AVX-512 intrinsics.
+- Tests: `crates/ll/tests/round-trip{,-many,-rust}.sh` (source to run, against clang), `x86.c`; `ZEUS_FUZZ=1000000 cargo test -p zeus-ll damaged`.
+- Run `verify_func(ctx, f)` after your pass in tests: links, phis against predecessors, dominance, types, ranges.
 
 ## Printer (`zeus_ir`)
 - `print(&Module) -> String`: LLVM 23 text for llvm-as/clang/opt/llc/lli. Give it to LLVM to check a pass: `clang -O1 out.ll`.
@@ -14,7 +23,8 @@
 - Initializers: `Data::begin / scalar / bytes / end -> Init`.
 - `gep(types, f, at, elem, base, idx, flags) -> Inst` (last one, not added; `copy_of(&inst)` tells when it is just its base),
   `extract_path`, `insert_path`, `load_agg`, `store_agg` (loads and stores never have an aggregate type).
-- Intrinsics: `intrinsic_kind(name)` once per declaration, `intrinsic(...) -> Lowered`, then `lower_expects(f)` once per function.
+- Intrinsics: `intrinsic_kind(name)` once per declaration, `intrinsic(...) -> Lowered`, then `lower_expects(f)` once per function. Most of
+  SSE to AVX2 that has no `Intrinsic` becomes ordinary operations there (`lower/x86.rs`). `wide_switch` for i128 and more.
 - Attributes: `Attrs::{flag, int, typed, string}` by LLVM's names; `Memory::from_bits`; `cpu_features`; `.refused` says why not.
 - `AliasTable` (scopes to bits), `TbaaReader` (both formats), `SigBuilder` (signature without allocation), `probability`.
 - A value used before it is known: `copy(ty, v)`, then `forward_copies(f)`. `finish(&mut Module)` at the very end.

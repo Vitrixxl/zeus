@@ -133,10 +133,10 @@ pub fn config(s: &str) -> Result<Config, String> {
         "max" => clang("-O3", true, true, true),
         "llc" => Kind::Command(crate::proc::words("llc -O2 -relocation-model=pic -filetype=obj {in} -o {out}")),
         "zeus" => fd("-O3", false)?,
-        "zeus-O0" | "zeus-O1" | "zeus-O2" => fd(&s[6..], false)?,
+        "zeus-O0" | "zeus-O1" | "zeus-O2" => fd(&s[4..], false)?,
         "zeus-native" => fd("-O3 -march=native", false)?,
-        "zeus-wp" => fd("-O3", true)?,
-        "zeus-wp-native" => fd("-O3 -march=native", true)?,
+        "zeus-wp" => fd("-O3 --exe", true)?,
+        "zeus-wp-native" => fd("-O3 --exe -march=native", true)?,
         _ => {
             if let Some(o) = s.strip_prefix("zeus:") {
                 fd(o, false)?
@@ -440,4 +440,29 @@ pub fn reference(p: &Program, bc: &Bitcode) -> Result<Vec<u8>, String> {
     mkdir(&work().join("ref"));
     let _ = std::fs::write(&f, &v);
     Ok(v)
+}
+
+/// Compiles bitcode files to one object, untimed. For the tools that look for wrong code.
+pub fn object(c: &Config, inputs: &[PathBuf], out: &Path, limit: u32) -> Outcome {
+    let mut a: Vec<OsString> = Vec::new();
+    match &c.kind {
+        Kind::Clang { level, native, .. } => {
+            a.extend([arg("clang"), arg(level.as_str()), arg("-w"), arg("-c")]);
+            if *native {
+                a.push(arg("-march=native"));
+            }
+            a.extend(inputs.iter().map(|i| i.into()));
+            a.extend([arg("-o"), out.into()]);
+        }
+        Kind::Command(v) => {
+            for x in v {
+                match x.as_str() {
+                    "{in}" | "{ins}" => a.extend(inputs.iter().map(|i| i.into())),
+                    "{out}" => a.push(out.into()),
+                    x => a.push(arg(x)),
+                }
+            }
+        }
+    }
+    Run::new(a).limit(limit).go()
 }

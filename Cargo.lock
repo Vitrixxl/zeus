@@ -23,6 +23,7 @@ name = "zeus-bc"
 version = "0.1.0"
 dependencies = [
  "zeus-ir",
+ "zeus-ll",
 ]
 
 [[package]]
@@ -46,6 +47,7 @@ name = "zeus-ipo"
 version = "0.1.0"
 dependencies = [
  "zeus-ir",
+ "zeus-ll",
  "zeus-opt",
 ]
 
@@ -58,6 +60,7 @@ name = "zeus-legal"
 version = "0.1.0"
 dependencies = [
  "zeus-ir",
+ "zeus-ll",
 ]
 
 [[package]]
@@ -72,6 +75,7 @@ name = "zeus-loops"
 version = "0.1.0"
 dependencies = [
  "zeus-ir",
+ "zeus-ll",
  "zeus-opt",
 ]
 
@@ -80,8 +84,7 @@ name = "zeus-nest"
 version = "0.1.0"
 dependencies = [
  "zeus-ir",
- "zeus-loops",
- "zeus-opt",
+ "zeus-ll",
 ]
 
 [[package]]
@@ -95,7 +98,9 @@ dependencies = [
 name = "zeus-opt"
 version = "0.1.0"
 dependencies = [
+ "zeus-bc",
  "zeus-ir",
+ "zeus-ll",
 ]
 
 [[package]]
@@ -107,5 +112,7 @@ name = "zeus-x64"
 version = "0.1.0"
 dependencies = [
  "zeus-ir",
+ "zeus-legal",
+ "zeus-ll",
  "zeus-obj",
 ]

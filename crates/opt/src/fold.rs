@@ -21,10 +21,6 @@ pub const fn sx(v: u128, bits: u32) -> i128 {
     ((v << (128 - bits)) as i128) >> (128 - bits)
 }
 
-fn is_plain_const(op: Op) -> bool {
-    matches!(op, Op::IConst | Op::FConst | Op::WConst | Op::Zero | Op::Undef | Op::Poison)
-}
-
 /// Lane `i` of a constant (0 for a scalar). `None` when it is not a constant, or holds an address.
 pub fn lane(f: &Func, v: Val, i: u32) -> Option<Lane> {
     let c = f.inst(v);
@@ -56,6 +52,9 @@ pub fn lane(f: &Func, v: Val, i: u32) -> Option<Lane> {
 /// The bits of a scalar constant, or of a vector whose lanes are all the same.
 pub fn splat(f: &Func, v: Val) -> Option<u128> {
     let c = f.inst(v);
+    if c.ty.is_int() && c.ty.bits() > 128 {
+        return None;
+    }
     match c.op {
         Op::IConst | Op::FConst => Some(c.imm() as u128),
         Op::Zero if !c.ty.is_agg() => Some(0),
@@ -770,8 +769,18 @@ pub fn offset(f: &mut Func, base: Val, off: i64) -> Option<Val> {
     }
 }
 
+/// Works on integers of more than 128 bits: left alone everywhere.
+#[inline]
+pub fn too_wide(f: &Func, i: &Inst) -> bool {
+    let big = |t: Ty| t.is_int() && t.bits() > 128;
+    big(i.ty) || (i.op.is_int_bin() || i.op.is_cast() || matches!(i.op, Op::ICmp | Op::Store)) && big(f.ty(i.va())) || i.op == Op::Intrin && i.b > 0 && big(f.ty(Val(f.extra[i.a as usize])))
+}
+
 /// The result of an instruction whose operands are all constants.
 pub fn inst(ctx: &Ctx, f: &mut Func, i: &Inst) -> Option<Val> {
+    if too_wide(f, i) {
+        return None;
+    }
     let konst = |f: &Func, v: Val| f.op(v).is_const();
     use Op::*;
     match i.op {

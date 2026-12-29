@@ -3,7 +3,6 @@
 use crate::{attrs::*, consts::Interner, meta::*, types::*};
 use zeus_ir::util::Map;
 use std::hash::{Hash, Hasher};
-use std::ops::{Deref, DerefMut};
 
 macro_rules! handle {
     ($(#[$m:meta])* $n:ident, $t:ty) => {
@@ -22,7 +21,7 @@ macro_rules! handle {
                 if self.0.is_null() { None } else { Some(self) }
             }
         }
-        impl Deref for $n {
+        impl std::ops::Deref for $n {
             type Target = $t;
             #[inline]
             fn deref(&self) -> &$t {
@@ -31,7 +30,7 @@ macro_rules! handle {
                 unsafe { &*self.0 }
             }
         }
-        impl DerefMut for $n {
+        impl std::ops::DerefMut for $n {
             #[inline]
             fn deref_mut(&mut self) -> &mut $t {
                 debug_assert!(!self.0.is_null());
@@ -116,6 +115,8 @@ pub mod op {
     macro_rules! ops { ($($n:ident $v:literal $s:literal),* $(,)?) => {
         $(pub const $n: u8 = $v;)*
         pub fn name(op: u8) -> &'static str { match op { $($v => $s,)* _ => "<bad>" } }
+        /// The first operation of that name: `br` is the unconditional one.
+        pub fn number(name: &[u8]) -> Option<u8> { [$(($v, $s)),*].iter().find(|o| o.1.as_bytes() == name).map(|o| o.0) }
     }; }
     ops! {
         RET 1 "ret", BR 70 "br", CONDBR 71 "br", SWITCH 3 "switch", INDIRECTBR 4 "indirectbr", INVOKE 5 "invoke",
@@ -223,6 +224,8 @@ pub enum X {
     None,
     /// Allocated type of an alloca, source element type of a GEP.
     Ty(T),
+    /// A constant GEP that says which bytes it may be used for, from its result: `inrange(a, b)`.
+    InRange(T, i64, i64),
     Call(Box<Call>),
     /// Indices of ExtractValue and InsertValue.
     Idx(Box<[u32]>),
@@ -320,9 +323,6 @@ pub struct Glob {
     pub attrs: AttrList,
     pub cc: u32,
     pub gc: Name,
-    pub personality: V,
-    pub prefix: V,
-    pub prologue: V,
     pub symtab: SymTab,
     pub intrinsic: u32,
 }
@@ -408,7 +408,8 @@ pub struct Module {
     pub layout: Name,
     /// Parsed form of `layout`.
     pub dl: Option<Box<crate::layout::DataLayout>>,
-    pub asm: Vec<u8>,
+    /// Module-level assembly: what the target was for each piece (`target_cpu: "..."`), and its lines.
+    pub asm: Vec<(Vec<u8>, Vec<u8>)>,
     pub globals: List,
     pub funcs: List,
     pub aliases: List,
@@ -420,6 +421,23 @@ pub struct Module {
     pub pending: crate::pipeline::Pending,
     /// NUL-terminated copies handed out by getters returning borrowed strings.
     pub scratch: Name,
+}
+
+impl M {
+    /// Adds module-level assembly, to the last piece when both are for the same target.
+    pub fn append_asm(mut self, target: &[u8], text: &[u8]) {
+        if text.is_empty() {
+            return;
+        }
+        if self.asm.last().is_none_or(|l| l.0 != target) {
+            self.asm.push((target.to_vec(), Vec::new()));
+        }
+        let l = &mut self.asm.last_mut().unwrap().1;
+        l.extend_from_slice(text);
+        if !l.ends_with(b"\n") {
+            l.push(b'\n');
+        }
+    }
 }
 
 handle!(
@@ -698,7 +716,7 @@ impl Value {
     /// Allocated or source element type.
     pub fn elem_ty(&self) -> T {
         match self.x {
-            X::Ty(t) => t,
+            X::Ty(t) | X::InRange(t, ..) => t,
             _ => T::NULL,
         }
     }
@@ -783,8 +801,9 @@ impl U {
         v.uses = self;
     }
     fn unlink(self) {
+        let (head, next) = (self.prev, self.next);
         // SAFETY: `prev` points to the head or to the previous use, both alive while this one is linked.
-        unsafe { *self.prev = self.next };
+        unsafe { *head = next };
         if let Some(mut n) = self.next.some() {
             n.prev = self.prev;
         }
@@ -850,7 +869,8 @@ impl V {
                     let new = U(p.add(i as usize));
                     new.0.write(Use { val: old.val, user: self, next: old.next, prev: old.prev });
                     if !old.val.is_null() {
-                        *old.prev = new;
+                        let head = old.prev;
+                        *head = new;
                         if let Some(mut n) = old.next.some() {
                             n.prev = &raw mut (*new.0).next;
                         }
@@ -1029,7 +1049,9 @@ impl V {
             let X::Md(m) = self.x else { unreachable!() };
             self.ctx().md_as_value.remove(&m);
         }
-        self.drop_ops();
+        if self.nops > 0 || self.cap > 0 {
+            self.drop_ops();
+        }
         let mut c = self.ctx();
         *self = Value::free();
         self.next = c.free;
@@ -1130,14 +1152,16 @@ pub fn rename_phi_block(b: V, old: V, new: V) {
 
 /// A new instruction, in no block.
 pub fn inst(op: u8, ty: T, ops: &[V]) -> V {
-    let mut v = ty.ctx.new_value(vk::INST, ty);
+    let mut c = ty.ctx;
+    let mut v = c.new_value(vk::INST, ty);
     v.op = op;
     v.init_ops(ops);
     v
 }
 
 pub fn new_block(mut c: C, name: &[u8]) -> V {
-    let mut b = c.new_value(vk::BLOCK, c.types.label);
+    let label = c.types.label;
+    let mut b = c.new_value(vk::BLOCK, label);
     b.x = X::Block { first: V::NULL, last: V::NULL };
     b.set_name(name);
     b

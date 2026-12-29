@@ -277,7 +277,7 @@ impl<'a> Printer<'a> {
             Linkage::Internal => "internal ",
             Linkage::Private => "private ",
         });
-        if s.dso_local {
+        if s.dso_local && (decl || !s.linkage.is_local()) {
             self.s("dso_local ");
         }
         if !s.linkage.is_local() || decl {
@@ -659,6 +659,10 @@ impl<'a> Printer<'a> {
             Op::WConst => {
                 let bytes = f.const_bytes(v).unwrap();
                 let t = i.ty.scalar();
+                if t.bits() > 128 {
+                    self.s("u0x");
+                    return bytes.iter().rev().for_each(|b| w!(self, "{b:02X}"));
+                }
                 let mask = u128::MAX >> (128 - t.bits());
                 let lane = |n: u32| {
                     let at = (n * t.bits()) as usize;
@@ -1083,10 +1087,27 @@ impl<'a> Printer<'a> {
             Op::Phi => {
                 self.s("phi ");
                 self.ty(i.ty);
-                for (n, (x, b)) in f.phi_pairs(v).enumerate() {
-                    self.s(if n > 0 { ", [ " } else { " [ " });
-                    self.val(f, x);
-                    w!(self, ", %b{} ]", b.0);
+                let (home, mut n) = (f.block_of(v), 0);
+                for (k, (x, b)) in f.phi_pairs(v).enumerate() {
+                    // LLVM wants one entry per edge, where one per block is enough for us.
+                    let mut edges = 1;
+                    if !home.is_none() && f.term(b).is_some() && !matches!(f.op(f.term(b)), Op::Br) {
+                        edges = 0;
+                        f.each_succ(f.term(b), |s| edges += (s == home) as usize);
+                        let (mut seen, mut before) = (0, 0);
+                        for (j, p) in f.phi_pairs(v).enumerate() {
+                            seen += (p.1 == b) as usize;
+                            before += (p.1 == b && j < k) as usize;
+                        }
+                        // The first of the entries for this block stands for the missing ones.
+                        edges = if before == 0 { (edges + 1).saturating_sub(seen).max(1) } else { 1 };
+                    }
+                    for _ in 0..edges {
+                        self.s(if n > 0 { ", [ " } else { " [ " });
+                        n += 1;
+                        self.val(f, x);
+                        w!(self, ", %b{} ]", b.0);
+                    }
                 }
             }
             Op::Call | Op::Invoke => {

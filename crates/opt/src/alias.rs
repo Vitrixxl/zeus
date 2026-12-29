@@ -262,7 +262,7 @@ impl Alias {
                 for (o, _) in f.phi_pairs(v) {
                     // Not reached yet: around a loop.
                     let known = !matches!(f.op(o), Op::Undef | Op::Poison) && o != v;
-                    if !known || self.addr[o.ix()].root == NONE && !f.op(o).is_global() {
+                    if !known || self.addr.get(o.ix()).is_none_or(|a| a.root == NONE) && !f.op(o).is_global() {
                         continue;
                     }
                     let r = self.of(f, o).root;
@@ -305,6 +305,16 @@ impl Alias {
         }
         // Several new instructions share a position: escape a bit before.
         self.captures(ctx, f, v, ord.saturating_sub(2));
+    }
+
+    /// Describes a pointer again, after its operands changed.
+    #[inline]
+    pub fn refresh(&mut self, ctx: &Ctx, f: &Func, v: Val) {
+        self.addr[v.ix()] = self.describe(ctx, f, v, false);
+    }
+    /// The object a phi points into is now known by another name.
+    pub fn set_root(&mut self, v: Val, root: u32) {
+        self.addr[v.ix()].root = root;
     }
 
     /// Marks what instruction `v` lets escape.
@@ -359,8 +369,10 @@ impl Alias {
         let t = f.ty(o);
         if t.is_ptr() {
             let r = self.of(f, o).root;
-            if r & GLOBAL == 0 {
-                let c = &mut self.captured[r as usize];
+            // Constants made since have no entry, and need none.
+            if r & GLOBAL == 0
+                && let Some(c) = self.captured.get_mut(r as usize)
+            {
                 *c = at.min(*c);
             }
         } else if f.op(o) == Op::AggConst {
@@ -371,7 +383,7 @@ impl Alias {
     /// Could something not based on it point to the object `root` when `at` runs?
     #[inline]
     pub fn captured_before(&self, f: &Func, root: u32, at: Val) -> bool {
-        let c = self.captured[root as usize];
+        let Some(&c) = self.captured.get(root as usize) else { return true };
         c != NONE && (c < self.ord[at.ix()] || c <= self.back[f.block_of(at).ix()])
     }
     /// Does it ever escape, other than by being returned?
@@ -514,13 +526,14 @@ impl Alias {
         use Op::*;
         match i.op {
             Load | Store => {
-                if i.mem().order > Order::Monotonic {
-                    return self.if_visible(ctx, f, l, v);
-                }
-                if self.relate(ctx, f, &self.loc(f, v), l, exact) == Rel::No {
-                    return ModRef::NONE;
-                }
-                if i.op == Load { ModRef::READ } else { ModRef::WRITE }
+                let own = if self.relate(ctx, f, &self.loc(f, v), l, exact) == Rel::No {
+                    ModRef::NONE
+                } else if i.op == Load {
+                    ModRef::READ
+                } else {
+                    ModRef::WRITE
+                };
+                self.ordered(ctx, f, v, l, own)
             }
             MemCpy | MemMove | MemSet => {
                 let n = f.as_iconst(i.vc()).unwrap_or(UNKNOWN);
@@ -532,11 +545,9 @@ impl Alias {
             }
             Fence => self.if_visible(ctx, f, l, v),
             CmpXchg | AtomicRmw => {
-                if i.mem().order > Order::Monotonic {
-                    return self.if_visible(ctx, f, l, v);
-                }
                 let n = f.ty(i.vb()).store_bytes() as u64;
-                if self.relate(ctx, f, &self.at(f, i.va(), n, v), l, exact) == Rel::No { ModRef::NONE } else { ModRef::BOTH }
+                let hit = self.relate(ctx, f, &self.at(f, i.va(), n, v), l, exact) != Rel::No;
+                self.ordered(ctx, f, v, l, if hit { ModRef::BOTH } else { ModRef::NONE })
             }
             Call | Invoke => self.call(ctx, f, v, l, exact),
             Asm => {
@@ -586,6 +597,13 @@ impl Alias {
             }
             _ => ModRef::NONE,
         }
+    }
+
+    /// What an access does to `l`: `own` through its own bytes, and, when it orders other threads' accesses, anything they
+    /// can see.
+    fn ordered(&self, ctx: &Ctx, f: &Func, v: Val, l: &Loc, own: ModRef) -> ModRef {
+        let m = f.inst(v).mem();
+        if m.order > Order::Monotonic || m.fail > Order::Monotonic { own.with(self.if_visible(ctx, f, l, v)) } else { own }
     }
 
     /// Everything, unless only this function knows the object.

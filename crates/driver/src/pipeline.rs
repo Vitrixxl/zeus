@@ -330,6 +330,9 @@ fn optimize(
 }
 
 fn emit(m: &mut Module, o: &Options, target: &Target, threads: usize, clock: &mut Clock) -> Result<Vec<u8>, String> {
+    if !m.ctx.module_asm.is_empty() {
+        return Err("module-level assembly is not supported yet".into());
+    }
     zeus_legal::libcalls(&mut m.ctx);
     let codes = zeus_ipo::map_funcs(m, threads, |ctx, f, s: &mut Scratch| {
         zeus_legal::run(ctx, f, target)
@@ -339,7 +342,7 @@ fn emit(m: &mut Module, o: &Options, target: &Target, threads: usize, clock: &mu
     let codes = codes.into_iter().collect::<Result<Vec<_>, _>>()?;
     clock.step("generate code");
     let options = zeus_obj::Options { function_sections: true, data_sections: true, ..Default::default() };
-    let object = zeus_obj::write_object(&m.ctx, target, &options, &codes)?;
+    let object = zeus_obj::write_object(&m.ctx, target, &options, &codes, &[])?;
     clock.step("write object");
     if clock.on {
         eprintln!("{:>9.2} ms  total", clock.start.elapsed().as_secs_f64() * 1e3);

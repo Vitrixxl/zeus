@@ -1,6 +1,6 @@
 //! The module level: symbols, tables, and where the function bodies are.
-use crate::bits::{Block, BlockInfo, Cursor, Entry, R, Rec, Sub, bad, truncated};
-use crate::init::{Global, Space, write};
+use crate::bits::{Block, BlockInfo, Cursor, Entry, R, Rec, Shape, Sub, bad, truncated};
+use crate::init::{Global, Space, Work, write};
 use crate::md::{self, Md, MdBlock};
 use crate::table::{AttrList, Attrs, Consts, TypeTable, records};
 use zeus_ir::lower::{Cst, Data};
@@ -20,12 +20,15 @@ pub enum Bundle {
 pub struct Shared<'a, 'i> {
     pub data: &'a [u8],
     pub info: &'i BlockInfo,
+    /// Abbreviations of the function blocks that are read the short way.
+    pub shapes: [Shape; 32],
     pub tys: TypeTable,
     pub attrs: Attrs,
     pub consts: Consts,
     pub globals: Vec<Global>,
     /// The intrinsics declared: how to lower them, and their names for messages.
     pub intrinsics: Vec<(Option<lower::IntrinKind>, String)>,
+    pub work: Work,
     pub md: MdBlock<'i>,
     pub kinds: Vec<md::Kind>,
     pub bundles: Vec<Bundle>,
@@ -57,8 +60,10 @@ struct Pending {
     funcs: Vec<(Sym, SigId, u64, u32, u32)>,
 }
 
-/// Total size of the initial data above which a file is refused rather than trusted.
-const MAX_DATA: usize = 1 << 30;
+/// Total size of the initial data above which a file is refused rather than trusted: a few bytes can ask for any size.
+fn max_data(file: usize) -> usize {
+    (256 << 20) + 64 * file
+}
 
 pub fn string(rec: &Rec) -> String {
     rec.iter().map(|&c| c as u8 as char).collect()
@@ -152,8 +157,23 @@ pub fn block_info(cur: &mut Cursor, sub: Sub) -> R<BlockInfo> {
     }
 }
 
+/// Function type, attribute list and calling convention of each signature.
+pub type Sigs = Map<(Ty, u64, u64), SigId>;
+
 /// Reads everything but the bodies.
 pub fn read<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo) -> R<(Ctx, Shared<'a, 'i>, Vec<Todo>)> {
+    let (mut ctx, mut sh, todo, bodies) = tables(data, sub, strtab, info, false)?;
+    let todo = finish(&mut ctx, &mut sh, todo, &bodies)?;
+    Ok((ctx, sh, todo))
+}
+/// Reads the symbols only: no initial value, no target of an alias.
+pub fn read_symbols(data: &[u8], sub: Sub, strtab: &[u8], info: &BlockInfo) -> R<Ctx> {
+    Ok(tables(data, sub, strtab, info, true)?.0)
+}
+
+type Tables<'a, 'i> = (Ctx, Shared<'a, 'i>, Pending, Vec<Sub>);
+
+fn tables<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo, light: bool) -> R<Tables<'a, 'i>> {
     if strtab.len() > 1 << 30 {
         return bad("a string table over 1 GiB is not supported");
     }
@@ -163,11 +183,13 @@ pub fn read<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo
     let mut sh = Shared {
         data,
         info,
+        shapes: Block::shapes(info.get(12)),
         tys: TypeTable::default(),
         attrs: Attrs::default(),
         consts: Consts::default(),
         globals: Vec::new(),
         intrinsics: Vec::new(),
+        work: Work::new(data.len()),
         md: MdBlock::default(),
         kinds: Vec::new(),
         bundles: Vec::new(),
@@ -177,7 +199,7 @@ pub fn read<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo
     let mut todo = Pending::default();
     let mut bodies: Vec<Sub> = Vec::new();
     let mut sections: Vec<Str> = Vec::new();
-    let mut sigs: Map<(Ty, u64, u64), SigId> = Map::default();
+    let mut sigs = Sigs::default();
     let mut version = 0;
 
     let mut cur = Cursor::new(data, 0);
@@ -191,6 +213,7 @@ pub fn read<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo
                 match s.id {
                     9 => sh.attrs.read_lists(c, s, info)?,
                     10 => sh.attrs.read_groups(c, s, info, &sh.tys, &ctx.types)?,
+                    11 | 15 if light => {}
                     11 => sh.consts.read(c, s, info, &mut rec, &sh.tys, &ctx.types)?,
                     12 => bodies.push(s),
                     15 => sh.md.index(c, s, info, &mut rec)?,
@@ -231,7 +254,11 @@ pub fn read<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo
                     ctx.module_asm.push(b'\n');
                 }
             }
-            19 => return bad("properties of module-level assembly are not supported"),
+            // Name, zero, value. These two only say what the assembler may accept, and ours takes everything it knows.
+            19 => match string(r).split('\0').next() {
+                Some("target_features" | "target_cpu" | "target-features" | "target-cpu") => {}
+                name => return bad(format!("the property {name:?} of module-level assembly is not supported")),
+            },
             5 => {
                 let s = ctx.str(&r.bytes());
                 sections.push(s);
@@ -269,8 +296,7 @@ pub fn read<'a, 'i>(data: &'a [u8], sub: Sub, strtab: &[u8], info: &'i BlockInfo
             _ => {}
         }
     }
-    let todo = finish(&mut ctx, &mut sh, todo, &bodies)?;
-    Ok((ctx, sh, todo))
+    Ok((ctx, sh, todo, bodies))
 }
 
 /// Zeus lays types out for 64-bit little-endian ELF targets.
@@ -365,7 +391,7 @@ pub fn signature(types: &Types, fty: Ty, attrs: Option<&AttrList>, cc: u64) -> R
 /// [name, length, type, cc, is declaration, linkage, attributes, align, section, visibility, gc, unnamed_addr, 1 + prologue,
 /// dll, comdat, 1 + prefix, 1 + personality, dso_local, space, partition (2), preferred align]
 fn function(
-    ctx: &mut Ctx, sh: &mut Shared, todo: &mut Pending, name: Str, r: &Rec, sections: &[Str], sigs: &mut Map<(Ty, u64, u64), SigId>,
+    ctx: &mut Ctx, sh: &mut Shared, todo: &mut Pending, name: Str, r: &Rec, sections: &[Str], sigs: &mut Sigs,
 ) -> R<()> {
     let is_decl = r[4] != 0;
     let text = ctx.bytes(name);
@@ -442,7 +468,7 @@ fn finish(ctx: &mut Ctx, sh: &mut Shared, todo: Pending, bodies: &[Sub]) -> R<Ve
     let none = Consts::default();
     // Out of the context meanwhile, as constants refer to its types.
     let types = std::mem::take(&mut ctx.types);
-    let space = Space { types: &types, globals: &sh.globals, module: &sh.consts, first: u32::MAX, local: &none };
+    let space = Space { work: &sh.work, types: &types, globals: &sh.globals, module: &sh.consts, first: u32::MAX, local: &none };
     let address = |id: u32| -> R<(Sym, i64)> {
         match space.eval(id)? {
             Some(Cst::Addr { plus: Some(sym), minus: None, off }) => Ok((sym, off)),
@@ -458,8 +484,8 @@ fn finish(ctx: &mut Ctx, sh: &mut Shared, todo: Pending, bodies: &[Sub]) -> R<Ve
         if size == 0 || space.is_null(init) {
             continue;
         }
-        if size > (MAX_DATA.saturating_sub(ctx.data.len())) as u64 {
-            return bad("more than 1 GiB of initialized data is not supported");
+        if size > max_data(sh.data.len()).saturating_sub(ctx.data.len()) as u64 {
+            return bad("that much initialized data (over 256 MiB in a small file) is not supported");
         }
         let data = Data::begin(ctx, size)?;
         if let Err(e) = write(&space, ctx, &data, sym, init, ty, 0) {

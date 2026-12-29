@@ -70,6 +70,9 @@ fn is_undef(f: &Func, v: Val) -> bool {
 }
 
 pub fn simplify_with<K: Know>(ctx: &Ctx, f: &mut Func, k: &K, i: &Inst) -> Option<Val> {
+    if fold::too_wide(f, i) {
+        return None;
+    }
     use Op::*;
     match i.op {
         op if op.is_int_bin() => int_bin(ctx, f, k, i),

@@ -9,3 +9,16 @@
 - `Types::find(&TypeDef)`: looks a type up without interning it (bc).
 - `lower::finish` split in `finish_func` (can run in parallel) and `finish_symbols`; same effect (bc).
 - `Func::phi_pairs_of(&Inst)`: pairs of a phi that is not placed (opt).
+- (legal) `Ctx::runtime` and `Ctx::legal_sigs`, filled by `zeus_legal::libcalls`; intrinsics `UMulWide`, `SMulWide`, `X86Pmuludq128/256`,
+  `X86Pmuldq128/256` (named `zeus.*`: unknown to LLVM, only made by legal).
+- (legal) ICmp with `Fl::EXACT`: only made by legal, `icmp slt x, 0` where the lanes of x are 0 or -1. Any pass may ignore or drop the flag.
+- Printer: integers over 128 bits (they came out as 0) are now printed as `u0x...` (bc).
+- `Func::reserve_consts(n)`: room for interned constants (bc).
+- `Ctx::find_sig(&Sig)`: looks a signature up without interning it (bc).
+- `Func::take` and `Func::restart`: build many functions in the same buffers, each moved out at its size (bc). **A new field of `Func`
+  goes in `take` too** (it does not compile without).
+- Printer: a phi with one entry for a predecessor that has several edges here is printed with one entry per edge, as LLVM wants (loops).
+- (ll) New intrinsics **x64 has to emit**: `X86Stmxcsr`, `X86Ldmxcsr` (box2d), `X86Rdtscp` ({i64, i32}), `X86Rcpps/ss`, `X86Rsqrtps/ss` (tiny-skia).
+- (ll) `lower/x86.rs`: shifts by an immediate or a register, pavg, psign, phadd, hadd, comi, ptest, maskload... as ordinary operations;
+  `llvm.modf` TruncF + FSub + Copysign, `cttz.elts` and `extract.last.active` plain scalar code, a switch over 64 bits comparisons: all in `lower`.
+- `lower::Attrs` refuses `null_pointer_is_valid` (`-fno-delete-null-pointer-checks`): it was ignored, and passes suppose the opposite (bc).

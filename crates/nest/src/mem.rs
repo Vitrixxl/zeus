@@ -148,6 +148,10 @@ impl Mem {
             _ => false,
         }
     }
+    /// Memory made by this function that nothing else can reach.
+    pub fn is_private(&mut self, f: &Func, r: Val) -> bool {
+        matches!(f.op(r), Op::Alloca) && self.private(f, r)
+    }
     /// A local nobody else can reach. (Values made after the last count are not known: say no.)
     fn private(&mut self, f: &Func, r: Val) -> bool {
         if !self.ready {

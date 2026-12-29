@@ -1,5 +1,6 @@
 //! The module's tables: types, attributes and constants, as compact arrays indexed by the ids of the file.
-use crate::bits::{Block, BlockInfo, Cursor, Entry, R, Rec, Sub, bad, signed, truncated};
+use crate::bits::{Block, BlockInfo, Cursor, Entry, R, Rec, Sub, bad, signed};
+use zeus_ir::util::Map;
 use zeus_ir::*;
 
 /// Reads every record of a block, skipping the blocks inside.
@@ -20,7 +21,7 @@ pub fn records(cur: &mut Cursor, sub: Sub, info: &BlockInfo, rec: &mut Rec, mut 
 const fn unknown(why: u32) -> Ty {
     Ty(why << 3 | 7)
 }
-const WHY: [&str; 9] = [
+const WHY: [&str; 10] = [
     "scalable vector types",
     "address spaces other than 0",
     "target extension types",
@@ -30,11 +31,23 @@ const WHY: [&str; 9] = [
     "types this large or this deeply nested",
     "typed pointers (LLVM 16 and older)",
     "aggregates of types without a size",
+    "loads of types without a size",
 ];
 
 #[derive(Default)]
 pub struct TypeTable {
     tys: Vec<Ty>,
+    /// The same, without the types no value in memory has.
+    data: Vec<Ty>,
+}
+
+/// A value of this type can be loaded, stored, chosen.
+pub fn is_data(types: &Types, ty: Ty) -> bool {
+    match ty.kind() {
+        Kind::Void | Kind::Label | Kind::Metadata | Kind::Token => false,
+        Kind::Agg(_) => !matches!(types.def(ty), TypeDef::Func { .. } | TypeDef::Opaque),
+        _ => true,
+    }
 }
 
 /// Bytes above which a type is refused, so that sizes never overflow.
@@ -49,21 +62,24 @@ impl TypeTable {
             t => refuse(t),
         }
     }
+    /// The same for a type that must have a size.
+    #[inline(always)]
+    pub fn data(&self, id: u64) -> R<Ty> {
+        match self.data.get(id as usize) {
+            Some(&t) if t.0 & 7 != 7 => Ok(t),
+            t => refuse(t),
+        }
+    }
     pub fn read(cur: &mut Cursor, sub: Sub, info: &BlockInfo, types: &mut Types) -> R<TypeTable> {
         let mut tys: Vec<Ty> = Vec::new();
         // How deep aggregates nest: what walks them is recursive.
         let mut depth: Vec<u32> = Vec::new();
         records(cur, sub, info, &mut Rec::default(), |code, r| {
-            let has_size = |t: Ty| match t.kind() {
-                Kind::Void | Kind::Label | Kind::Metadata | Kind::Token => false,
-                Kind::Agg(_) => !matches!(types.def(t), TypeDef::Func { .. } | TypeDef::Opaque),
-                _ => true,
-            };
             let is_func = matches!(code, 9 | 21);
             let first_bad = |ids: &[u64]| -> R<Option<Ty>> {
                 for &i in ids {
                     match tys.get(i as usize) {
-                        Some(&t) if t.0 & 7 != 7 && !is_func && !has_size(t) => return Ok(Some(unknown(8))),
+                        Some(&t) if t.0 & 7 != 7 && !is_func && !is_data(types, t) => return Ok(Some(unknown(8))),
                         Some(&t) if t.0 & 7 != 7 => {}
                         Some(&t) => return Ok(Some(t)),
                         None => return bad("bitcode: recursive or missing type"),
@@ -153,7 +169,8 @@ impl TypeTable {
             depth.push(deep);
             Ok(())
         })?;
-        Ok(TypeTable { tys })
+        let data = tys.iter().map(|&t| if t.0 & 7 == 7 || is_data(types, t) { t } else { unknown(9) }).collect();
+        Ok(TypeTable { tys, data })
     }
 }
 
@@ -202,7 +219,6 @@ pub struct AttrList {
 }
 
 struct Group {
-    id: u32,
     /// 0 for the returned value, 1 and up for parameters, `u32::MAX` for the function.
     index: u32,
     attrs: lower::Attrs,
@@ -210,7 +226,7 @@ struct Group {
 
 #[derive(Default)]
 pub struct Attrs {
-    groups: Vec<Group>,
+    groups: Map<u64, Group>,
     lists: Vec<AttrList>,
 }
 
@@ -235,7 +251,7 @@ impl Attrs {
             if r.len() < 2 {
                 return bad("bitcode: invalid attribute group");
             }
-            let mut g = Group { id: r[0] as u32, index: r[1] as u32, attrs: lower::Attrs::default() };
+            let mut g = Group { index: r[1] as u32, attrs: lower::Attrs::default() };
             let mut i = 2;
             while i < r.len() {
                 let form = r[i];
@@ -286,18 +302,13 @@ impl Attrs {
                     _ => return bad("bitcode: invalid attribute group"),
                 }
             }
-            self.groups.push(g);
+            self.groups.insert(r[0], g);
             Ok(())
         })
     }
 
     pub fn read_lists(&mut self, cur: &mut Cursor, sub: Sub, info: &BlockInfo) -> R<()> {
-        // Ids are given in order from 1: the group is nearly always at its own place.
         let groups = &self.groups;
-        let find = |id: u64| {
-            let near = groups.get((id as usize).wrapping_sub(1)).filter(|g| g.id as u64 == id);
-            near.or_else(|| groups.iter().find(|g| g.id as u64 == id))
-        };
         let lists = &mut self.lists;
         records(cur, sub, info, &mut Rec::default(), |code, r| {
             let mut l = AttrList::default();
@@ -306,7 +317,7 @@ impl Attrs {
                 return bad("bitcode: attributes of LLVM 3.2 or older");
             }
             for &id in r.iter() {
-                let Some(g) = find(id) else { return bad("bitcode: invalid attribute group") };
+                let Some(g) = groups.get(&id) else { return bad("bitcode: invalid attribute group") };
                 l.refused = l.refused.or(g.attrs.refused);
                 match g.index {
                     u32::MAX => l.func = g.attrs.clone(),
@@ -776,9 +787,4 @@ impl Const {
     pub fn bits(ty: Ty, v: u64) -> Const {
         Const { a: v as u32, b: (v >> 32) as u32, ..Const::new(CstKind::Bits, ty) }
     }
-}
-
-/// Lengths are checked against what is left of the file before anything is allocated.
-pub fn plausible(n: u64, cur: &Cursor) -> R<usize> {
-    if n > (cur.data.len() * 8) as u64 { truncated() } else { Ok(n as usize) }
 }

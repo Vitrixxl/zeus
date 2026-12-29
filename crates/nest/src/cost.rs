@@ -98,6 +98,10 @@ impl Cost {
         match op {
             Op::Add | Op::Sub => 2 * regs,
             Op::And | Op::Or | Op::Xor => 2 * regs,
+            // Two shifts and an addition at most.
+            Op::Mul if bits >= 32 && matches!(arg, Arg::Splat(c) if c.count_ones() <= 2 || (c + 1).is_power_of_two()) => {
+                regs * if matches!(arg, Arg::Splat(c) if c.is_power_of_two()) { 2 } else { 4 }
+            }
             Op::Mul => {
                 regs * match bits {
                     8 => 10,

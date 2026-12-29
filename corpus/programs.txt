@@ -1,3 +1,11 @@
+# Programs of the corpus. Fixed on 2026-12-29, before Zeus compiled any of them: chosen for variety and running time only.
+# [name] family [default]      families: int float vec cpp rust; default = part of the short run
+#   dir     where the sources are, under corpus/           src, not   sources and exceptions, * allowed
+#   cflags  ldflags                                        crate      a program of corpus/rust instead of src
+#   run     arguments   train  other ones for the profile  stdin, files   input, data linked where it runs
+#   drop    lines holding this text are not compared       tol        tolerance on numbers (default: exact)
+# [*prefix] gives lines to every entry whose name starts with prefix. {dir} {corpus} {name} are replaced.
+
 # ---- PolyBench/C 4.2.1: sizes chosen for about 0.1 s with clang -O3; output = weighted sums of every live-out array
 
 [*poly-]
@@ -6,155 +14,155 @@
   ldflags -lm
   tol    1e-7
 
-[poly-correlation] float
+[poly-correlation] float default
   dir    src/polybench-c-4.2.1/datamining/correlation
   src    correlation.c
-  cflags -DLARGE_DATASET
+  cflags -DM=450 -DN=520
 
 [poly-covariance] float
   dir    src/polybench-c-4.2.1/datamining/covariance
   src    covariance.c
-  cflags -DLARGE_DATASET
+  cflags -DM=450 -DN=520
 
 [poly-2mm] float
   dir    src/polybench-c-4.2.1/linear-algebra/kernels/2mm
   src    2mm.c
-  cflags -DLARGE_DATASET
+  cflags -DNI=400 -DNJ=450 -DNK=550 -DNL=600
 
 [poly-3mm] float
   dir    src/polybench-c-4.2.1/linear-algebra/kernels/3mm
   src    3mm.c
-  cflags -DLARGE_DATASET
+  cflags -DNI=320 -DNJ=360 -DNK=400 -DNL=440 -DNM=480
 
 [poly-atax] float
   dir    src/polybench-c-4.2.1/linear-algebra/kernels/atax
   src    atax.c
-  cflags -DLARGE_DATASET
+  cflags -DM=3800 -DN=4200
 
 [poly-bicg] float
   dir    src/polybench-c-4.2.1/linear-algebra/kernels/bicg
   src    bicg.c
-  cflags -DLARGE_DATASET
+  cflags -DM=3800 -DN=4200
 
 [poly-doitgen] float
   dir    src/polybench-c-4.2.1/linear-algebra/kernels/doitgen
   src    doitgen.c
-  cflags -DLARGE_DATASET
+  cflags -DNQ=100 -DNR=100 -DNP=120
 
 [poly-mvt] float
   dir    src/polybench-c-4.2.1/linear-algebra/kernels/mvt
   src    mvt.c
-  cflags -DLARGE_DATASET
+  cflags -DN=4000
 
-[poly-gemm] float
+[poly-gemm] float default
   dir    src/polybench-c-4.2.1/linear-algebra/blas/gemm
   src    gemm.c
-  cflags -DLARGE_DATASET
+  cflags -DNI=650 -DNJ=715 -DNK=780
 
-[poly-gemver] float
+[poly-gemver] float default
   dir    src/polybench-c-4.2.1/linear-algebra/blas/gemver
   src    gemver.c
-  cflags -DLARGE_DATASET
+  cflags -DN=4000
 
 [poly-gesummv] float
   dir    src/polybench-c-4.2.1/linear-algebra/blas/gesummv
   src    gesummv.c
-  cflags -DLARGE_DATASET
+  cflags -DN=2800
 
 [poly-symm] float
   dir    src/polybench-c-4.2.1/linear-algebra/blas/symm
   src    symm.c
-  cflags -DLARGE_DATASET
+  cflags -DM=450 -DN=540
 
 [poly-syr2k] float
   dir    src/polybench-c-4.2.1/linear-algebra/blas/syr2k
   src    syr2k.c
-  cflags -DLARGE_DATASET
+  cflags -DM=450 -DN=540
 
 [poly-syrk] float
   dir    src/polybench-c-4.2.1/linear-algebra/blas/syrk
   src    syrk.c
-  cflags -DLARGE_DATASET
+  cflags -DM=600 -DN=720
 
 [poly-trmm] float
   dir    src/polybench-c-4.2.1/linear-algebra/blas/trmm
   src    trmm.c
-  cflags -DLARGE_DATASET
+  cflags -DM=420 -DN=500
 
 [poly-cholesky] float
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/cholesky
   src    cholesky.c
-  cflags -DLARGE_DATASET
+  cflags -DN=500
 
 [poly-durbin] float
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/durbin
   src    durbin.c
-  cflags -DLARGE_DATASET
+  cflags -DN=8000
 
 [poly-gramschmidt] float
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/gramschmidt
   src    gramschmidt.c
-  cflags -DLARGE_DATASET
+  cflags -DM=440 -DN=530
 
-[poly-lu] float
+[poly-lu] float default
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/lu
   src    lu.c
-  cflags -DLARGE_DATASET
+  cflags -DN=500
 
 [poly-ludcmp] float
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/ludcmp
   src    ludcmp.c
-  cflags -DLARGE_DATASET
+  cflags -DN=500
 
 [poly-trisolv] float
   dir    src/polybench-c-4.2.1/linear-algebra/solvers/trisolv
   src    trisolv.c
-  cflags -DLARGE_DATASET
+  cflags -DN=4000
 
 [poly-deriche] float
   dir    src/polybench-c-4.2.1/medley/deriche
   src    deriche.c
-  cflags -DLARGE_DATASET
+  cflags -DW=2000 -DH=1080
 
 [poly-floyd-warshall] float
   dir    src/polybench-c-4.2.1/medley/floyd-warshall
   src    floyd-warshall.c
-  cflags -DLARGE_DATASET
+  cflags -DN=500
 
-[poly-nussinov] float
+[poly-nussinov] float default
   dir    src/polybench-c-4.2.1/medley/nussinov
   src    nussinov.c
-  cflags -DLARGE_DATASET
+  cflags -DN=850
 
-[poly-adi] float
+[poly-adi] float default
   dir    src/polybench-c-4.2.1/stencils/adi
   src    adi.c
-  cflags -DLARGE_DATASET
+  cflags -DTSTEPS=20 -DN=500
 
-[poly-fdtd-2d] float
+[poly-fdtd-2d] float default
   dir    src/polybench-c-4.2.1/stencils/fdtd-2d
   src    fdtd-2d.c
-  cflags -DLARGE_DATASET
+  cflags -DTMAX=50 -DNX=500 -DNY=600
 
 [poly-heat-3d] float
   dir    src/polybench-c-4.2.1/stencils/heat-3d
   src    heat-3d.c
-  cflags -DLARGE_DATASET
+  cflags -DTSTEPS=50 -DN=80
 
 [poly-jacobi-1d] float
   dir    src/polybench-c-4.2.1/stencils/jacobi-1d
   src    jacobi-1d.c
-  cflags -DLARGE_DATASET
+  cflags -DTSTEPS=4000 -DN=16000
 
-[poly-jacobi-2d] float
+[poly-jacobi-2d] float default
   dir    src/polybench-c-4.2.1/stencils/jacobi-2d
   src    jacobi-2d.c
-  cflags -DLARGE_DATASET
+  cflags -DTSTEPS=50 -DN=800
 
 [poly-seidel-2d] float
   dir    src/polybench-c-4.2.1/stencils/seidel-2d
   src    seidel-2d.c
-  cflags -DLARGE_DATASET
+  cflags -DTSTEPS=20 -DN=1000
 
 # ---- LLVM test-suite, SingleSource
 
@@ -162,17 +170,15 @@
   ldflags -lm
   tol 1e-6
 
-[ss-bg-fannkuch] int
-  dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/BenchmarkGame
-  src    fannkuch.c
-
 [ss-bg-n-body] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/BenchmarkGame
   src    n-body.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-bg-nsieve-bits] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/BenchmarkGame
   src    nsieve-bits.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-bg-partialsums] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/BenchmarkGame
@@ -193,26 +199,32 @@
 [ss-bg-fasta] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/BenchmarkGame
   src    Large/fasta.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-almabench] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/CoyoteBench
   src    almabench.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-fftbench] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/CoyoteBench
   src    fftbench.cpp
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-huffbench] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/CoyoteBench
   src    huffbench.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-lpbench] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/CoyoteBench
   src    lpbench.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-linpack-pc] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Linpack
   src    linpack-pc.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-dry] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Dhrystone
@@ -221,6 +233,7 @@
 [ss-chomp] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/McGill
   src    chomp.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-exptree] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/McGill
@@ -233,14 +246,12 @@
 [ss-queens] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/McGill
   src    queens.c
-
-[ss-smallpt] cpp
-  dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/SmallPT
-  src    smallpt.cpp
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-reedsolomon] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    ReedSolomon.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-dt] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
@@ -249,24 +260,23 @@
 [ss-evalloop] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    evalloop.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-fbench] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    fbench.c
+  cflags -DITERATIONS=400
 
 [ss-ffbench] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    ffbench.c
 
-[ss-flops] float
-  dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
-  src    flops.c
-
 [ss-fp-convert] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    fp-convert.c
+  cflags -DSMALL_PROBLEM_SIZE
 
-[ss-himenobmtxpa] float
+[ss-himenobmtxpa] float default
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    himenobmtxpa.c
 
@@ -278,10 +288,6 @@
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    mandel.c
 
-[ss-mandel-2] float
-  dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
-  src    mandel-2.c
-
 [ss-matmul_f64_4x4] vec
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    matmul_f64_4x4.c
@@ -289,10 +295,12 @@
 [ss-oourafft] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    oourafft.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-perlin] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    perlin.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-pi] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
@@ -302,17 +310,20 @@
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    revertBits.c
 
-[ss-richards_benchmark] int
+[ss-richards_benchmark] int default
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    richards_benchmark.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-salsa20] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    salsa20.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-whetstone] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc
   src    whetstone.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-bigfib] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
@@ -321,30 +332,31 @@
 [ss-mandel-text] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
   src    mandel-text.cpp
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-oopack_v1p8] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
   src    oopack_v1p8.cpp
 
-[ss-stepanov_container] cpp
-  dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
-  src    stepanov_container.cpp
-
 [ss-stepanov_v1p2] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
   src    stepanov_v1p2.cpp
+  run    10000
 
 [ss-ray] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
   src    Large/ray.cpp
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-sphereflake] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++
   src    Large/sphereflake.cpp
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-spirit] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Misc-C++-EH
   src    spirit.cpp
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-sh-ackermann] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
@@ -353,26 +365,32 @@
 [ss-sh-ary3] vec
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    ary3.c
+  run    180000
 
 [ss-sh-hash] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    hash.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-sh-heapsort] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    heapsort.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-sh-lists] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    lists.c
+  run    150000
 
 [ss-sh-matrix] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    matrix.c
+  run    900000
 
 [ss-sh-methcall] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    methcall.c
+  run    40000000
 
 [ss-sh-nestedloop] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
@@ -385,10 +403,12 @@
 [ss-sh-random] float
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    random.c
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ss-sh-sieve] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
   src    sieve.c
+  run    20000
 
 [ss-sh-strcat] int
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout
@@ -405,14 +425,17 @@
 [ss-shpp-hash2] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
   src    hash2.cpp
+  run    250
 
 [ss-shpp-heapsort] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
   src    heapsort.cpp
+  run    700000
 
 [ss-shpp-lists] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
   src    lists.cpp
+  run    300
 
 [ss-shpp-lists1] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
@@ -421,10 +444,12 @@
 [ss-shpp-matrix] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
   src    matrix.cpp
+  run    25000
 
 [ss-shpp-methcall] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
   src    methcall.cpp
+  run    60000000
 
 [ss-shpp-moments] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Shootout-C++
@@ -489,26 +514,32 @@
 [ss-adobe-functionobjects] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Adobe-C++
   src    functionobjects.cpp
+  run    20
 
 [ss-adobe-loop_unroll] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Adobe-C++
   src    loop_unroll.cpp
+  run    500
 
 [ss-adobe-simple_types_constant_folding] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Adobe-C++
   src    simple_types_constant_folding.cpp
+  run    1500
 
 [ss-adobe-simple_types_loop_invariant] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Adobe-C++
   src    simple_types_loop_invariant.cpp
+  run    200
 
 [ss-adobe-stepanov_abstraction] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Adobe-C++
   src    stepanov_abstraction.cpp
+  run    20000
 
 [ss-adobe-stepanov_vector] cpp
   dir    src/llvm-test-suite-23.1.7/SingleSource/Benchmarks/Adobe-C++
   src    stepanov_vector.cpp
+  run    9000
 
 # ---- TSVC: loops a vectorizer should handle; TESTS = loops counted
 
@@ -520,182 +551,182 @@
 [tsvc-controlflow-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/ControlFlow-dbl
   src    *.c
-  run    2325 14
+  run    256 14
 
-[tsvc-controlflow-flt] vec
+[tsvc-controlflow-flt] vec default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/ControlFlow-flt
   src    *.c
-  run    2325 5
+  run    298 5
 
 [tsvc-controlloops-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/ControlLoops-dbl
   src    *.c
-  run    1640 14
+  run    256 14
 
 [tsvc-controlloops-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/ControlLoops-flt
   src    *.c
-  run    1640 5
+  run    256 5
 
 [tsvc-crossingthresholds-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/CrossingThresholds-dbl
   src    *.c
-  run    5880 14
+  run    362 14
 
 [tsvc-crossingthresholds-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/CrossingThresholds-flt
   src    *.c
-  run    5880 5
+  run    733 5
 
 [tsvc-equivalencing-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Equivalencing-dbl
   src    *.c
-  run    3125 14
+  run    651 14
 
 [tsvc-equivalencing-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Equivalencing-flt
   src    *.c
-  run    3125 5
+  run    874 5
 
-[tsvc-expansion-dbl] vec
+[tsvc-expansion-dbl] vec default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Expansion-dbl
   src    *.c
-  run    4160 14
+  run    383 14
 
 [tsvc-expansion-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Expansion-flt
   src    *.c
-  run    4160 5
+  run    570 5
 
 [tsvc-globaldataflow-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/GlobalDataFlow-dbl
   src    *.c
-  run    3450 14
+  run    423 14
 
 [tsvc-globaldataflow-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/GlobalDataFlow-flt
   src    *.c
-  run    3450 5
+  run    890 5
 
 [tsvc-indirectaddressing-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/IndirectAddressing-dbl
   src    *.c
-  run    12500 14
+  run    1134 14
 
 [tsvc-indirectaddressing-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/IndirectAddressing-flt
   src    *.c
-  run    12500 5
+  run    1458 5
 
 [tsvc-inductionvariable-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/InductionVariable-dbl
   src    *.c
-  run    9100 14
+  run    868 14
 
 [tsvc-inductionvariable-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/InductionVariable-flt
   src    *.c
-  run    9100 5
+  run    1243 5
 
 [tsvc-lineardependence-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/LinearDependence-dbl
   src    *.c
-  run    3570 14
+  run    426 14
 
-[tsvc-lineardependence-flt] vec
+[tsvc-lineardependence-flt] vec default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/LinearDependence-flt
   src    *.c
-  run    3570 5
+  run    753 5
 
 [tsvc-looprerolling-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/LoopRerolling-dbl
   src    *.c
-  run    5260 14
+  run    520 14
 
 [tsvc-looprerolling-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/LoopRerolling-flt
   src    *.c
-  run    5260 5
+  run    549 5
 
-[tsvc-looprestructuring-dbl] vec
+[tsvc-looprestructuring-dbl] vec default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/LoopRestructuring-dbl
   src    *.c
-  run    4350 14
+  run    283 14
 
 [tsvc-looprestructuring-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/LoopRestructuring-flt
   src    *.c
-  run    4350 5
+  run    294 5
 
 [tsvc-nodesplitting-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/NodeSplitting-dbl
   src    *.c
-  run    10000 14
+  run    912 14
 
 [tsvc-nodesplitting-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/NodeSplitting-flt
   src    *.c
-  run    10000 5
+  run    1109 5
 
 [tsvc-packing-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Packing-dbl
   src    *.c
-  run    50000 14
+  run    4994 14
 
-[tsvc-packing-flt] vec
+[tsvc-packing-flt] vec default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Packing-flt
   src    *.c
-  run    50000 5
+  run    5392 5
 
 [tsvc-recurrences-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Recurrences-dbl
   src    *.c
-  run    20000 14
+  run    1433 14
 
 [tsvc-recurrences-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Recurrences-flt
   src    *.c
-  run    20000 5
+  run    1427 5
 
 [tsvc-reductions-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Reductions-dbl
   src    *.c
-  run    1670 14
+  run    256 14
 
-[tsvc-reductions-flt] vec
+[tsvc-reductions-flt] vec default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Reductions-flt
   src    *.c
-  run    1670 5
+  run    256 5
 
 [tsvc-searching-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Searching-dbl
   src    *.c
-  run    80000 14
+  run    12588 14
 
 [tsvc-searching-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Searching-flt
   src    *.c
-  run    80000 5
+  run    22722 5
 
 [tsvc-statementreordering-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/StatementReordering-dbl
   src    *.c
-  run    20000 14
+  run    1293 14
 
 [tsvc-statementreordering-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/StatementReordering-flt
   src    *.c
-  run    20000 5
+  run    2022 5
 
 [tsvc-symbolics-dbl] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Symbolics-dbl
   src    *.c
-  run    9090 14
+  run    1022 14
 
 [tsvc-symbolics-flt] vec
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/TSVC/Symbolics-flt
   src    *.c
-  run    9090 5
+  run    1937 5
 
 # ---- LLVM test-suite, MultiSource
 
@@ -707,21 +738,21 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/bh
   src    *.c
   cflags -fcommon -DTORONTO -std=gnu17
-  run    20000 20
+  run    4000 10
 
 [ms-bisort] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/bisort
   src    *.c
   cflags -DTORONTO -std=gnu17
-  run    700000
+  run    200000
 
 [ms-em3d] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/em3d
   src    *.c
   cflags -DTORONTO -std=gnu17
-  run    1024 1000 125
+  run    512 500 60
 
-[ms-health] int
+[ms-health] int default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/health
   src    *.c
   cflags -DTORONTO -std=gnu17
@@ -743,24 +774,25 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/power
   src    *.c
   cflags -DTORONTO -std=gnu17
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ms-treeadd] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/treeadd
   src    *.c
   cflags -DTORONTO -std=gnu17
-  run    22
+  run    21
 
 [ms-tsp] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/tsp
   src    *.c
   cflags -DTORONTO -std=gnu17
-  run    1024000
+  run    200000
 
 [ms-voronoi] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Olden/voronoi
   src    *.c
   cflags -DTORONTO -std=gnu17
-  run    100000 20 32 7
+  run    60000 20 32 7
 
 [ms-anagram] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Ptrdist/anagram
@@ -779,9 +811,9 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Ptrdist/ft
   src    *.c
   cflags -std=gnu89
-  run    1500 100000
+  run    1000 30000
 
-[ms-ks] int
+[ms-ks] int default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Ptrdist/ks
   src    *.c
   cflags -std=gnu89
@@ -899,12 +931,6 @@
   cflags '-DVERSION="1.00"' '-DCOMPDATE="today"' '-DCFLAGS=""' '-DHOSTNAME="thishost"' -std=gnu89
   run    {dir}/test.in
 
-[ms-fourinarow] int
-  dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/FreeBench/fourinarow
-  src    *.c
-  cflags '-DVERSION="1.00"' '-DCOMPDATE="today"' '-DCFLAGS=""' '-DHOSTNAME="thishost"' -std=gnu89
-  run    {dir}/test.in
-
 [ms-mason] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/FreeBench/mason
   src    *.c
@@ -962,55 +988,55 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Trimaran/enc-3des
   src    *.c
   cflags -std=gnu89
-  run    100
+  run    15
 
 [ms-enc-md5] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Trimaran/enc-md5
   src    *.c
   cflags -std=gnu89
-  run    10
+  run    1
 
 [ms-enc-pc1] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Trimaran/enc-pc1
   src    *.c
   cflags -std=gnu89
-  run    5000000
+  run    1500000
 
 [ms-enc-rc4] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Trimaran/enc-rc4
   src    *.c
   cflags -std=gnu89
-  run    200000
+  run    40000
 
 [ms-netbench-crc] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Trimaran/netbench-crc
   src    *.c
   cflags -std=gnu89
-  run    12000
+  run    3000
 
 [ms-netbench-url] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Trimaran/netbench-url
   src    *.c
   cflags -std=gnu89
-  run    {dir}/medium_inputs 900
+  run    {dir}/medium_inputs 50
 
 [ms-8b10b] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/VersaBench/8b10b
   src    *.c
   cflags -std=gnu89
-  run    {dir}/input.txt 20000
+  run    {dir}/input.txt 600
 
 [ms-beamformer] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/VersaBench/beamformer
   src    *.c
   cflags -DFP_ABSTOLERANCE=1e-5 -std=gnu89
-  run    -i 140
+  run    -i 50
 
 [ms-bmm] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/VersaBench/bmm
   src    *.c
   cflags -std=gnu89
-  run    1024 64
+  run    512 64
 
 [ms-dbms] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/VersaBench/dbms
@@ -1022,19 +1048,14 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/VersaBench/ecbdes
   src    *.c
   cflags -std=gnu89
-  run    16
-
-[ms-scimark2-c] float
-  dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/SciMark2-C
-  src    *.c
-  cflags -std=gnu89
-  run    -large
+  run    1
 
 [ms-nbench] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/nbench
   src    *.c
   cflags -DBASE_ITERATIONS=25 -std=gnu89
   files  NNET.DAT
+  cflags -UBASE_ITERATIONS -DBASE_ITERATIONS=4
 
 [ms-sim] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/sim
@@ -1042,20 +1063,13 @@
   cflags -DUNIX -std=gnu89
   run    8 {dir}/tob.38-44 {dir}/liv.42-48
 
-[ms-mafft] int
-  dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/mafft
-  src    *.c
-  cflags -DLLVM -std=gnu17 -include stdio.h
-  run    -b 62 -g 0.100 -f 2.00 -h 0.100 -L
-  stdin  pyruvate_decarboxylase.fasta
-
 [ms-llubenchmark] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/llubenchmark
   src    *.c
   cflags -std=gnu89
-  run    -i 3000
+  run    -i 60
 
-[ms-fhourstones] int
+[ms-fhourstones] int default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Fhourstones
   src    *.c
   cflags -DUNIX -DTRANSIZE=1050011 -DPROBES=8 -DREPORTPLY=8 -std=gnu89
@@ -1065,35 +1079,38 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/ASC_Sequoia/AMGmk
   src    *.c
   cflags -std=gnu89
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ms-crystalmk] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/ASC_Sequoia/CrystalMk
   src    *.c
   cflags -std=gnu89
+  cflags -DSMALL_PROBLEM_SIZE
 
 [ms-irsmk] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/ASC_Sequoia/IRSmk
   src    *.c
   cflags -fcommon -std=gnu89
   run    {dir}/irsmk_input
+  cflags -DSMALL_PROBLEM_SIZE
 
-[ms-comd] float
+[ms-comd] float default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/CoMD
   src    *.c
   cflags -std=gnu99 -DDOUBLE
-  run    -e -x 10 -y 10 -z 10 --potDir {dir}
+  run    -e -x 10 -y 10 -z 10 -N 20 --potDir {dir}
 
 [ms-miniamr] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/miniAMR
   src    *.c
   cflags -fcommon -I. -std=gnu17
-  run    --nx 8 --ny 8 --nz 8 --num_tsteps 100
+  run    --nx 8 --ny 8 --nz 8 --num_tsteps 50
 
 [ms-minigmg] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/miniGMG
   src    *.c
   cflags -D__PRINT_NORM -std=gnu99
-  run    5 2 2 2 1 1 1
+  run    4 2 2 2 1 1 1
 
 [ms-pathfinder] int
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/Pathfinder
@@ -1105,7 +1122,7 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/RSBench
   src    *.c
   cflags -std=gnu99
-  run    -s small -l 100000 -p 1000 -w 1000
+  run    -s small -l 60000 -p 1000 -w 1000
 
 [ms-simplemoc] float
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/SimpleMOC
@@ -1117,19 +1134,19 @@
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C/XSBench
   src    *.c
   cflags -DVERIFICATION -std=gnu99
-  run    -s small -g 1250 -l 1000000
+  run    -s small -g 1250 -l 60000
 
 [ms-hpccg] cpp
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C++/HPCCG
   src    *.cpp
   cflags -DREDSTORM
-  run    50 50 50
+  run    28 28 28
 
 [ms-minife] cpp
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C++/miniFE
   src    *.cpp
   cflags -I. -DMINIFE_SCALAR=double -DMINIFE_LOCAL_ORDINAL=int -DMINIFE_GLOBAL_ORDINAL=int -DMINIFE_CSR_MATRIX -DREDSTORM -D_XOPEN_SOURCE=700 -DUseTimes
-  run    -nx 64 -ny 64 -nz 64
+  run    -nx 20 -ny 20 -nz 20
 
 [ms-pennant] cpp
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/DOE-ProxyApps-C++/PENNANT
@@ -1138,11 +1155,12 @@
 
 [ms-bullet] cpp
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/Bullet
-  src    *.cpp
-  cflags -I./include -DNO_TIME -std=gnu++98
+  src    bt*.cpp gim*.cpp Sphere*.cpp BenchmarkDemo.cpp {corpus}/drivers/bullet_main.cpp
+  cflags -I. -I./include -DNO_TIME -std=gnu++98
+  run    8
   files  *.mdl
 
-[ms-tramp3d-v4] cpp
+[ms-tramp3d-v4] cpp default
   dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/tramp3d-v4
   src    *.cpp
   cflags -std=gnu++14 -fno-exceptions
@@ -1161,9 +1179,17 @@
   cflags -std=gnu89
   run    -b {dir}/../data/mei16v2.m2v -r -f -o0 tmp%d
 
+[scimark] float default
+  dir    src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/SciMark2-C
+  src    FFT.c LU.c MonteCarlo.c Random.c SOR.c SparseCompRow.c array.c Stopwatch.c {corpus}/drivers/scimark.c
+  cflags -std=gnu17 -I {dir}
+  ldflags -lm
+  run    24
+  tol    1e-6
+
 # ---- Libraries and applications, driven by corpus/drivers/
 
-[sqlite] int
+[sqlite] int default
   src    sqlite-amalgamation-3500400/sqlite3.c src/sqlite-test-3.50.4/test/speedtest1.c
   cflags -I {corpus}/sqlite-amalgamation-3500400 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DNDEBUG
   run    --memdb --size 8 --testset main
@@ -1171,7 +1197,7 @@
   drop   ...
   drop   TOTAL
 
-[lua-richards] int
+[lua-richards] int default
   src    lua-5.4.8/src/*.c
   not    lua-5.4.8/src/luac.c
   cflags -DLUA_USE_POSIX
@@ -1184,23 +1210,15 @@
   not    lua-5.4.8/src/luac.c
   cflags -DLUA_USE_POSIX
   ldflags -lm
-  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua DeltaBlue 1 600
+  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua DeltaBlue 1 3000
   drop   us
 
-[lua-json] int
+[lua-json] int default
   src    lua-5.4.8/src/*.c
   not    lua-5.4.8/src/luac.c
   cflags -DLUA_USE_POSIX
   ldflags -lm
-  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua Json 1 6
-  drop   us
-
-[lua-havlak] int
-  src    lua-5.4.8/src/*.c
-  not    lua-5.4.8/src/luac.c
-  cflags -DLUA_USE_POSIX
-  ldflags -lm
-  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua Havlak 1 1
+  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua Json 1 15
   drop   us
 
 [lua-nbody] int
@@ -1216,7 +1234,7 @@
   not    lua-5.4.8/src/luac.c
   cflags -DLUA_USE_POSIX
   ldflags -lm
-  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua CD 1 20
+  run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua CD 1 10
   drop   us
 
 [lua-storage] int
@@ -1235,7 +1253,7 @@
   run    -e "package.path='{corpus}/src/are-we-fast-yet/benchmarks/Lua/?.lua'" {corpus}/src/are-we-fast-yet/benchmarks/Lua/harness.lua Sieve 1 300
   drop   us
 
-[js-richards] int
+[js-richards] int default
   src    src/quickjs-ng-0.19.0/quickjs.c src/quickjs-ng-0.19.0/quickjs-libc.c src/quickjs-ng-0.19.0/qjs.c src/quickjs-ng-0.19.0/dtoa.c src/quickjs-ng-0.19.0/libregexp.c src/quickjs-ng-0.19.0/libunicode.c src/quickjs-ng-0.19.0/gen/repl.c src/quickjs-ng-0.19.0/gen/standalone.c
   cflags -D_GNU_SOURCE -DQUICKJS_NG_BUILD -funsigned-char
   ldflags -lm -lpthread -ldl
@@ -1245,19 +1263,19 @@
   src    src/quickjs-ng-0.19.0/quickjs.c src/quickjs-ng-0.19.0/quickjs-libc.c src/quickjs-ng-0.19.0/qjs.c src/quickjs-ng-0.19.0/dtoa.c src/quickjs-ng-0.19.0/libregexp.c src/quickjs-ng-0.19.0/libunicode.c src/quickjs-ng-0.19.0/gen/repl.c src/quickjs-ng-0.19.0/gen/standalone.c
   cflags -D_GNU_SOURCE -DQUICKJS_NG_BUILD -funsigned-char
   ldflags -lm -lpthread -ldl
-  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript deltablue 400
+  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript deltablue 1500
 
 [js-json] int
   src    src/quickjs-ng-0.19.0/quickjs.c src/quickjs-ng-0.19.0/quickjs-libc.c src/quickjs-ng-0.19.0/qjs.c src/quickjs-ng-0.19.0/dtoa.c src/quickjs-ng-0.19.0/libregexp.c src/quickjs-ng-0.19.0/libunicode.c src/quickjs-ng-0.19.0/gen/repl.c src/quickjs-ng-0.19.0/gen/standalone.c
   cflags -D_GNU_SOURCE -DQUICKJS_NG_BUILD -funsigned-char
   ldflags -lm -lpthread -ldl
-  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript json 4
+  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript json 12
 
-[js-havlak] int
+[js-storage] int
   src    src/quickjs-ng-0.19.0/quickjs.c src/quickjs-ng-0.19.0/quickjs-libc.c src/quickjs-ng-0.19.0/qjs.c src/quickjs-ng-0.19.0/dtoa.c src/quickjs-ng-0.19.0/libregexp.c src/quickjs-ng-0.19.0/libunicode.c src/quickjs-ng-0.19.0/gen/repl.c src/quickjs-ng-0.19.0/gen/standalone.c
   cflags -D_GNU_SOURCE -DQUICKJS_NG_BUILD -funsigned-char
   ldflags -lm -lpthread -ldl
-  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript havlak 1
+  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript storage 80
 
 [js-nbody] int
   src    src/quickjs-ng-0.19.0/quickjs.c src/quickjs-ng-0.19.0/quickjs-libc.c src/quickjs-ng-0.19.0/qjs.c src/quickjs-ng-0.19.0/dtoa.c src/quickjs-ng-0.19.0/libregexp.c src/quickjs-ng-0.19.0/libunicode.c src/quickjs-ng-0.19.0/gen/repl.c src/quickjs-ng-0.19.0/gen/standalone.c
@@ -1265,33 +1283,27 @@
   ldflags -lm -lpthread -ldl
   run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript nbody 40000
 
-[js-cd] int
-  src    src/quickjs-ng-0.19.0/quickjs.c src/quickjs-ng-0.19.0/quickjs-libc.c src/quickjs-ng-0.19.0/qjs.c src/quickjs-ng-0.19.0/dtoa.c src/quickjs-ng-0.19.0/libregexp.c src/quickjs-ng-0.19.0/libunicode.c src/quickjs-ng-0.19.0/gen/repl.c src/quickjs-ng-0.19.0/gen/standalone.c
-  cflags -D_GNU_SOURCE -DQUICKJS_NG_BUILD -funsigned-char
-  ldflags -lm -lpthread -ldl
-  run    {corpus}/drivers/qjs_harness.js {corpus}/src/are-we-fast-yet/benchmarks/JavaScript cd 15
-
 [wasm3-coremark] int
   src    src/wasm3-0.5.0/source/*.c drivers/wasm3_bench.c
   cflags -I {corpus}/src/wasm3-0.5.0/source
   ldflags -lm
-  run    3000 {corpus}/src/wasm3-0.5.0/test/wasi/coremark/coremark-minimal.wasm
+  run    1000 {corpus}/src/wasm3-0.5.0/test/wasi/coremark/coremark-minimal.wasm
 
-[coremark] int
-  src    src/coremark-1.01/core_list_join.c src/coremark-1.01/core_main.c src/coremark-1.01/core_matrix.c src/coremark-1.01/core_state.c src/coremark-1.01/core_util.c src/coremark-1.01/linux/core_portme.c
-  cflags -I {corpus}/src/coremark-1.01 -I {corpus}/src/coremark-1.01/linux -DPERFORMANCE_RUN=1 '-DFLAGS_STR=""' -DVALIDATION_RUN=0
+[coremark] int default
+  src    src/coremark-1.01/core_list_join.c src/coremark-1.01/core_main.c src/coremark-1.01/core_matrix.c src/coremark-1.01/core_state.c src/coremark-1.01/core_util.c src/coremark-1.01/linux64/core_portme.c
+  cflags -I {corpus}/src/coremark-1.01 -I {corpus}/src/coremark-1.01/linux64 -DPERFORMANCE_RUN=1 '-DFLAGS_STR=""' -DVALIDATION_RUN=0
   ldflags -lrt
   run    0 0 0x66 5000 7 1 2000
   drop   Total
   drop   Iterations/Sec
   drop   ERROR! Must
 
-[zlib] int
+[zlib] int default
   src    zlib-1.3.1/*.c drivers/codec.c
   cflags -DZLIB -DHAVE_UNISTD_H -I {corpus}/zlib-1.3.1
   run    6 2 30 {corpus}/lua-5.4.8/doc/manual.html {corpus}/src/md4c-0.5.3/test/spec.txt {corpus}/data/records.json
 
-[zstd-3] int
+[zstd-3] int default
   src    zstd-1.5.7/lib/common/*.c zstd-1.5.7/lib/compress/*.c zstd-1.5.7/lib/decompress/*.c drivers/codec.c
   cflags -DZSTD -DZSTD_DISABLE_ASM -I {corpus}/zstd-1.5.7/lib
   run    3 12 60 {corpus}/lua-5.4.8/doc/manual.html {corpus}/src/md4c-0.5.3/test/spec.txt {corpus}/data/records.json
@@ -1299,7 +1311,7 @@
 [zstd-19] int
   src    zstd-1.5.7/lib/common/*.c zstd-1.5.7/lib/compress/*.c zstd-1.5.7/lib/decompress/*.c drivers/codec.c
   cflags -DZSTD -DZSTD_DISABLE_ASM -I {corpus}/zstd-1.5.7/lib
-  run    17 1 0 {corpus}/src/md4c-0.5.3/test/spec.txt
+  run    17 1 0 {corpus}/data/records.json
 
 [lz4] int
   src    src/lz4-1.10.0/lib/*.c drivers/codec.c
@@ -1312,43 +1324,43 @@
   run    5 1 10 {corpus}/lua-5.4.8/doc/manual.html {corpus}/src/md4c-0.5.3/test/spec.txt {corpus}/data/records.json
   ldflags -lm
 
-[md4c] int
+[md4c] int default
   src    src/md4c-0.5.3/src/*.c drivers/md4c_bench.c
   cflags -I {corpus}/src/md4c-0.5.3/src
   run    60 {corpus}/src/md4c-0.5.3/test/spec.txt
 
-[yyjson] int
+[yyjson] int default
   src    src/yyjson-0.9.0/src/yyjson.c drivers/yyjson_bench.c
   cflags -I {corpus}/src/yyjson-0.9.0/src
   run    25 {corpus}/data/records.json
 
-[monocypher] int
+[monocypher] int default
   src    src/monocypher-4.0.3/src/monocypher.c drivers/monocypher_bench.c
   cflags -I {corpus}/src/monocypher-4.0.3/src
   run    120
 
-[blake3-portable] int
+[blake3-portable] int default
   src    src/blake3-1.8.9/c/blake3.c src/blake3-1.8.9/c/blake3_dispatch.c src/blake3-1.8.9/c/blake3_portable.c drivers/hash_bench.c
   cflags -DBLAKE3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -I {corpus}/src/blake3-1.8.9/c
   run    30 {corpus}/data/records.json
 
-[blake3-sse2] vec
+[blake3-sse2] vec default
   src    src/blake3-1.8.9/c/blake3.c src/blake3-1.8.9/c/blake3_dispatch.c src/blake3-1.8.9/c/blake3_portable.c src/blake3-1.8.9/c/blake3_sse2.c drivers/hash_bench.c
   cflags -DBLAKE3 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -I {corpus}/src/blake3-1.8.9/c
   run    60 {corpus}/data/records.json
 
-[xxhash] vec
+[xxhash] vec default
   src    drivers/hash_bench.c
   cflags -I {corpus}/src/xxhash-0.8.4
   run    120 {corpus}/data/records.json
 
-[stb-image] int
+[stb-image] int default
   src    drivers/stb_bench.c
   cflags -I {corpus}/src/stb
-  run    2 {corpus}/src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/MiBench/consumer-jpeg/input_large.jpg
+  run    12 {corpus}/src/llvm-test-suite-23.1.7/MultiSource/Benchmarks/MiBench/consumer-jpeg/input_large.jpg
   ldflags -lm
 
-[box2d-pyramid] vec
+[box2d-pyramid] vec default
   src    src/box2d-3.2.0/src/*.c src/box2d-3.2.0/shared/*.c drivers/box2d_bench.c
   cflags -std=gnu17 -ffp-contract=off -DNDEBUG -I {corpus}/src/box2d-3.2.0/include -I {corpus}/src/box2d-3.2.0/shared -I {corpus}/src/box2d-3.2.0/src
   run    pyramid 40
@@ -1357,10 +1369,10 @@
 [box2d-joints] vec
   src    src/box2d-3.2.0/src/*.c src/box2d-3.2.0/shared/*.c drivers/box2d_bench.c
   cflags -std=gnu17 -ffp-contract=off -DNDEBUG -I {corpus}/src/box2d-3.2.0/include -I {corpus}/src/box2d-3.2.0/shared -I {corpus}/src/box2d-3.2.0/src
-  run    joints 60
+  run    joints 25
   ldflags -lm -lpthread
 
-[box2d-tumbler] float
+[box2d-tumbler] float default
   src    src/box2d-3.2.0/src/*.c src/box2d-3.2.0/shared/*.c drivers/box2d_bench.c
   cflags -std=gnu17 -ffp-contract=off -DNDEBUG -I {corpus}/src/box2d-3.2.0/include -I {corpus}/src/box2d-3.2.0/shared -I {corpus}/src/box2d-3.2.0/src
   run    tumbler 150
@@ -1369,41 +1381,42 @@
 [box2d-smash] float
   src    src/box2d-3.2.0/src/*.c src/box2d-3.2.0/shared/*.c drivers/box2d_bench.c
   cflags -std=gnu17 -ffp-contract=off -DNDEBUG -I {corpus}/src/box2d-3.2.0/include -I {corpus}/src/box2d-3.2.0/shared -I {corpus}/src/box2d-3.2.0/src
-  run    smash 30
+  run    smash 80
   ldflags -lm -lpthread
 
-[cfrac] int
+[cfrac] int default
   src    src/mimalloc-bench/bench/cfrac/*.c
   cflags -std=gnu89 -DNOMEMOPT=1
-  run    17545186520507317056371138836327483792736
-  not    src/mimalloc-bench/bench/cfrac/getopt.c
+  run    327905606740421458831903
+  not    src/mimalloc-bench/bench/cfrac/getopt.c src/mimalloc-bench/bench/cfrac/pfactor.c src/mimalloc-bench/bench/cfrac/seive.c
   ldflags -lm
 
 [espresso] int
   src    src/mimalloc-bench/bench/espresso/*.c
   cflags -std=gnu89
-  run    -s {corpus}/src/mimalloc-bench/bench/espresso/largest.espresso
-  drop   Time
-  drop   time
+  run    {corpus}/data/small.espresso
+  drop   # /
+  drop   Version
+  drop   Time was
 
-[llama2] float
+[llama2] float default
   src    src/llama2.c/run.c
   cflags -ffast-math
   run    {corpus}/data/stories260K.bin -z {corpus}/data/tok512.bin -t 0.8 -s 7 -n 256
   ldflags -lm
   drop   tok/s
 
-[json-cpp] cpp
+[json-cpp] cpp default
   src    drivers/json_bench.cpp
   cflags -I {corpus}/src/json-3.12.0/single_include
   run    3 {corpus}/data/records.json
 
-[tinyxml2] cpp
+[tinyxml2] cpp default
   src    src/tinyxml2-11.0.0/tinyxml2.cpp drivers/xml_bench.cpp
   cflags -I {corpus}/src/tinyxml2-11.0.0
   run    10 {corpus}/data/records.xml
 
-[map-dense] cpp
+[map-dense] cpp default
   src    drivers/map_bench.cpp
   cflags -DDENSE -I {corpus}/src/unordered_dense-4.9.2/include
   run    400000
@@ -1412,17 +1425,17 @@
   src    drivers/map_bench.cpp
   run    150000
 
-[map-tree] cpp
+[map-tree] cpp default
   src    drivers/map_bench.cpp
   cflags -DTREE
   run    60000
 
-[sort-pdq] cpp
+[sort-pdq] cpp default
   src    drivers/sort_bench.cpp
   cflags -DPDQ -I {corpus}/src/pdqsort
   run    500000
 
-[sort-std] cpp
+[sort-std] cpp default
   src    drivers/sort_bench.cpp
   run    500000
 
@@ -1431,18 +1444,18 @@
   cflags -DSTABLE
   run    500000
 
-[eigen] cpp
+[eigen] cpp default
   src    drivers/eigen_bench.cpp
   cflags -I {corpus}/src/eigen-3.4.0
-  run    500
+  run    700
   tol    1e-4
 
 [lodepng] cpp
   src    src/lodepng/lodepng.cpp drivers/png_bench.cpp
   cflags -I {corpus}/src/lodepng
-  run    512
+  run    1000
 
-[lulesh] cpp
+[lulesh] cpp default
   src    src/lulesh/*.cc
   cflags -DUSE_MPI=0
   run    -s 20 -i 60 -q
@@ -1450,25 +1463,25 @@
   drop   time
   drop   FOM
 
-[awfy-richards] cpp
+[awfy-richards] cpp default
   src    src/are-we-fast-yet/benchmarks/C++/src/harness.cpp src/are-we-fast-yet/benchmarks/C++/src/deltablue.cpp src/are-we-fast-yet/benchmarks/C++/src/richards.cpp src/are-we-fast-yet/benchmarks/C++/src/memory/object_tracker.cpp
   cflags -ffp-contract=off -std=c++17
-  run    Richards 1 30
+  run    Richards 1 200
   drop   us
 
 [awfy-deltablue] cpp
   src    src/are-we-fast-yet/benchmarks/C++/src/harness.cpp src/are-we-fast-yet/benchmarks/C++/src/deltablue.cpp src/are-we-fast-yet/benchmarks/C++/src/richards.cpp src/are-we-fast-yet/benchmarks/C++/src/memory/object_tracker.cpp
   cflags -ffp-contract=off -std=c++17
-  run    DeltaBlue 1 8000
+  run    DeltaBlue 1 60000
   drop   us
 
 [awfy-json] cpp
   src    src/are-we-fast-yet/benchmarks/C++/src/harness.cpp src/are-we-fast-yet/benchmarks/C++/src/deltablue.cpp src/are-we-fast-yet/benchmarks/C++/src/richards.cpp src/are-we-fast-yet/benchmarks/C++/src/memory/object_tracker.cpp
   cflags -ffp-contract=off -std=c++17
-  run    Json 1 60
+  run    Json 1 400
   drop   us
 
-[awfy-havlak] cpp
+[awfy-havlak] cpp default
   src    src/are-we-fast-yet/benchmarks/C++/src/harness.cpp src/are-we-fast-yet/benchmarks/C++/src/deltablue.cpp src/are-we-fast-yet/benchmarks/C++/src/richards.cpp src/are-we-fast-yet/benchmarks/C++/src/memory/object_tracker.cpp
   cflags -ffp-contract=off -std=c++17
   run    Havlak 1 2
@@ -1477,7 +1490,7 @@
 [awfy-cd] cpp
   src    src/are-we-fast-yet/benchmarks/C++/src/harness.cpp src/are-we-fast-yet/benchmarks/C++/src/deltablue.cpp src/are-we-fast-yet/benchmarks/C++/src/richards.cpp src/are-we-fast-yet/benchmarks/C++/src/memory/object_tracker.cpp
   cflags -ffp-contract=off -std=c++17
-  run    CD 1 250
+  run    CD 1 1000
   drop   us
 
 [awfy-nbody] cpp
@@ -1497,4 +1510,414 @@
   cflags -ffp-contract=off -std=c++17
   run    Bounce 1 10000
   drop   us
+
+# ---- Rust (corpus/rust), one bitcode file per crate; the standard library itself stays as rustc ships it
+
+[rs-json] rust default
+  crate  rs-json
+  run    6 {corpus}/data/records.json
+
+[rs-regex] rust default
+  crate  rs-regex
+  run    3 {corpus}/lua-5.4.8/doc/manual.html
+
+[rs-deflate] rust default
+  crate  rs-deflate
+  run    25 {corpus}/lua-5.4.8/doc/manual.html
+
+[rs-lz4] rust
+  crate  rs-lz4
+  run    30 {corpus}/data/records.json
+
+[rs-markdown] rust default
+  crate  rs-markdown
+  run    80 {corpus}/src/md4c-0.5.3/test/spec.txt
+
+[rs-sha2] rust
+  crate  rs-sha2
+  run    10 {corpus}/data/records.json
+
+[rs-syn] rust
+  crate  rs-syn
+  run    2 {corpus}/rust/vendor/syn/src/expr.rs {corpus}/rust/vendor/syn/src/item.rs {corpus}/rust/vendor/regex-syntax/src/hir/mod.rs
+
+[rs-skia] rust default
+  crate  rs-skia
+  run    60
+  tol    1e-3
+
+[rs-wasmi] rust default
+  crate  rs-wasmi
+  run    3000 {corpus}/src/wasm3-0.5.0/test/wasi/coremark/coremark-minimal.wasm
+
+[rs-chess] rust default
+  crate  rs-chess
+  run    5
+
+[rs-collections] rust default
+  crate  rs-collections
+  run    120000
+
+[rs-sort] rust default
+  crate  rs-sort
+  run    500000
+
+[rs-nalgebra] rust
+  crate  rs-nalgebra
+  run    400
+  tol    1e-3
+
+[rs-nbody] rust default
+  crate  rs-nbody
+  run    1500000
+
+[rs-fannkuch] rust
+  crate  rs-fannkuch
+  run    9
+
+[rs-spectral] rust
+  crate  rs-spectral
+  run    1700
+
+[rs-trees] rust
+  crate  rs-trees
+  run    16
+
+# ---- PolyBench kernels transformed by hand (corpus/polytuned), only run when named: tuned = SSE2, tunedn = AVX2 and FMA
+
+[tuned-gemm] tuned
+  dir    polytuned
+  src    gemm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/gemm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNI=650 -DNJ=715 -DNK=780
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-gemm] tuned
+  dir    polytuned
+  src    gemm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/gemm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNI=650 -DNJ=715 -DNK=780 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-2mm] tuned
+  dir    polytuned
+  src    2mm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/2mm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNI=400 -DNJ=450 -DNK=550 -DNL=600
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-2mm] tuned
+  dir    polytuned
+  src    2mm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/2mm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNI=400 -DNJ=450 -DNK=550 -DNL=600 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-3mm] tuned
+  dir    polytuned
+  src    3mm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/3mm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNI=320 -DNJ=360 -DNK=400 -DNL=440 -DNM=480
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-3mm] tuned
+  dir    polytuned
+  src    3mm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/3mm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNI=320 -DNJ=360 -DNK=400 -DNL=440 -DNM=480 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-doitgen] tuned
+  dir    polytuned
+  src    doitgen.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/doitgen -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNQ=100 -DNR=100 -DNP=120
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-doitgen] tuned
+  dir    polytuned
+  src    doitgen.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/doitgen -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DNQ=100 -DNR=100 -DNP=120 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-atax] tuned
+  dir    polytuned
+  src    atax.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/atax -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=3800 -DN=4200
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-atax] tuned
+  dir    polytuned
+  src    atax.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/atax -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=3800 -DN=4200 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-bicg] tuned
+  dir    polytuned
+  src    bicg.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/bicg -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=3800 -DN=4200
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-bicg] tuned
+  dir    polytuned
+  src    bicg.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/bicg -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=3800 -DN=4200 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-mvt] tuned
+  dir    polytuned
+  src    mvt.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/mvt -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=4000
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-mvt] tuned
+  dir    polytuned
+  src    mvt.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/kernels/mvt -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=4000 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-gemver] tuned
+  dir    polytuned
+  src    gemver.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/gemver -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=4000
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-gemver] tuned
+  dir    polytuned
+  src    gemver.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/gemver -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=4000 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-trmm] tuned
+  dir    polytuned
+  src    trmm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/trmm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=420 -DN=500
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-trmm] tuned
+  dir    polytuned
+  src    trmm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/trmm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=420 -DN=500 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-symm] tuned
+  dir    polytuned
+  src    symm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/symm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=540
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-symm] tuned
+  dir    polytuned
+  src    symm.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/symm -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=540 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-syrk] tuned
+  dir    polytuned
+  src    syrk.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/syrk -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=600 -DN=720
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-syrk] tuned
+  dir    polytuned
+  src    syrk.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/syrk -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=600 -DN=720 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-syr2k] tuned
+  dir    polytuned
+  src    syr2k.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/syr2k -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=540
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-syr2k] tuned
+  dir    polytuned
+  src    syr2k.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/blas/syr2k -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=540 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-correlation] tuned
+  dir    polytuned
+  src    correlation.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/datamining/correlation -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=520
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-correlation] tuned
+  dir    polytuned
+  src    correlation.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/datamining/correlation -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=520 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-covariance] tuned
+  dir    polytuned
+  src    covariance.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/datamining/covariance -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=520
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-covariance] tuned
+  dir    polytuned
+  src    covariance.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/datamining/covariance -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=450 -DN=520 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-lu] tuned
+  dir    polytuned
+  src    lu.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/lu -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=500
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-lu] tuned
+  dir    polytuned
+  src    lu.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/lu -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=500 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-cholesky] tuned
+  dir    polytuned
+  src    cholesky.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/cholesky -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=500
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-cholesky] tuned
+  dir    polytuned
+  src    cholesky.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/cholesky -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=500 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-gramschmidt] tuned
+  dir    polytuned
+  src    gramschmidt.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/gramschmidt -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=440 -DN=530
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-gramschmidt] tuned
+  dir    polytuned
+  src    gramschmidt.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/linear-algebra/solvers/gramschmidt -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DM=440 -DN=530 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-nussinov] tuned
+  dir    polytuned
+  src    nussinov.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/medley/nussinov -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=850
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-nussinov] tuned
+  dir    polytuned
+  src    nussinov.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/medley/nussinov -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DN=850 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-jacobi-2d] tuned
+  dir    polytuned
+  src    jacobi-2d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/jacobi-2d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=50 -DN=800
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-jacobi-2d] tuned
+  dir    polytuned
+  src    jacobi-2d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/jacobi-2d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=50 -DN=800 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-heat-3d] tuned
+  dir    polytuned
+  src    heat-3d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/heat-3d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=50 -DN=80
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-heat-3d] tuned
+  dir    polytuned
+  src    heat-3d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/heat-3d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=50 -DN=80 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-fdtd-2d] tuned
+  dir    polytuned
+  src    fdtd-2d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/fdtd-2d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTMAX=50 -DNX=500 -DNY=600
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-fdtd-2d] tuned
+  dir    polytuned
+  src    fdtd-2d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/fdtd-2d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTMAX=50 -DNX=500 -DNY=600 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-seidel-2d] tuned
+  dir    polytuned
+  src    seidel-2d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/seidel-2d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=20 -DN=1000
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-seidel-2d] tuned
+  dir    polytuned
+  src    seidel-2d.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/seidel-2d -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=20 -DN=1000 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-deriche] tuned
+  dir    polytuned
+  src    deriche.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/medley/deriche -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DW=2000 -DH=1080
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-deriche] tuned
+  dir    polytuned
+  src    deriche.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/medley/deriche -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DW=2000 -DH=1080 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
+
+[tuned-adi] tuned
+  dir    polytuned
+  src    adi.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/adi -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=20 -DN=500
+  ldflags -lm
+  tol    1e-6
+
+[tunedn-adi] tuned
+  dir    polytuned
+  src    adi.c {corpus}/src/polybench-c-4.2.1/utilities/polybench.c {corpus}/drivers/poly_sum.c
+  cflags -I {corpus}/src/polybench-c-4.2.1/stencils/adi -I {corpus}/src/polybench-c-4.2.1/utilities -DPOLYBENCH_DUMP_ARRAYS -include {corpus}/drivers/poly_sum.h -DTSTEPS=20 -DN=500 -DVL=4 -march=native
+  ldflags -lm
+  tol    1e-6
 

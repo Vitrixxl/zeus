@@ -227,6 +227,15 @@ pub(crate) fn resolve(ctx: &Ctx, mut s: Sym) -> Sym {
     s
 }
 
+/// Can an operand of such an instruction be the address of a symbol? The others need no look.
+#[inline]
+pub(crate) fn may_name(op: Op) -> bool {
+    !(op.is_int_bin()
+        || op.is_float_bin()
+        || op.is_cast() && !matches!(op, Op::PtrToInt | Op::BitCast)
+        || matches!(op, Op::CondBr | Op::Br | Op::Switch | Op::Alloca | Op::FCmp | Op::FNeg | Op::Fence | Op::ExtractValue | Op::Unreachable))
+}
+
 fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
     let (mut sites, mut refs) = (Vec::new(), Vec::new());
     let body = |v: Val| {
@@ -239,6 +248,10 @@ fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
     for &b in &f.layout {
         for v in f.block_insts(b) {
             let i = *f.inst(v);
+            // A load from a function's code is nothing to know about.
+            if !may_name(i.op) || i.op == Op::Load {
+                continue;
+            }
             let mut skip = false;
             if matches!(i.op, Op::Call | Op::Invoke)
                 && let Some((sig, Some(callee), _)) = f.callee_sym(v).and_then(|s| func_kind(ctx, s))

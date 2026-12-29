@@ -1,0 +1,528 @@
+//! Copies of the body of loops: all of them for short constant counts, the first ones apart when they are special, several per turn when
+//! the overhead of the loop is what costs.
+use crate::an::{Analyses, Cx};
+use crate::copy::Copier;
+use crate::expr::Scev;
+use crate::fork::{Fork, Plan, copy_simplified, counted_exits, rarely_loops};
+use crate::form::place;
+use crate::scev::{always_goes_on, both_of};
+use crate::ssa::Repair;
+use crate::unswitch::{copy_size, escaping, fold_branches, join_exits};
+use zeus_ir::{Block, Ctx, FnAttr, Func, IPred, Inst, Intrinsic, Op, Ty, Val, util::BitSet};
+use zeus_opt::fwd::Fwd;
+
+/// How far full unrolling and peeling go: before the vectorizers, only what gives them something better to work on.
+#[derive(Copy, Clone)]
+pub struct Limits {
+    /// Iterations, and instructions left after unrolling.
+    pub turns: u64,
+    pub size: u32,
+    pub peel: u32,
+}
+
+impl Limits {
+    pub const EARLY: Limits = Limits { turns: 8, size: 64, peel: 48 };
+    pub const LATE: Limits = Limits { turns: 64, size: 200, peel: 0 };
+}
+
+/// What is known of the instructions of a loop when its counter is a constant.
+struct Weight {
+    /// Instructions left in one copy.
+    left: u32,
+}
+
+fn weigh(cx: Cx, l: u32, pre: Block) -> Weight {
+    let f = cx.f;
+    let mut fixed: Vec<Val> = Vec::new();
+    let mut blocks = cx.an.loops.loops[l as usize].blocks.clone();
+    blocks.sort_unstable_by_key(|b| cx.an.cfg.order[b.ix()]);
+    let h = cx.an.header(l);
+    let latch = cx.an.latch(l).unwrap();
+    // Phis that start from a constant and move by constants.
+    for p in f.block_insts(h).take_while(|&v| f.op(v) == Op::Phi) {
+        let (Some(s), Some(n)) = (f.phi_from(p, pre), f.phi_from(p, latch)) else { continue };
+        let i = f.inst(n);
+        if f.op(s).is_const() && (i.op.is_int_bin() || i.op == Op::Gep) && (i.va() == p || i.vb() == p) {
+            let o = if i.va() == p { i.vb() } else { i.va() };
+            if o.is_none() || f.op(o).is_const() {
+                fixed.push(p);
+            }
+        }
+    }
+    let mut left = 0;
+    for &b in &blocks {
+        for v in f.block_insts(b) {
+            let i = f.inst(v);
+            if matches!(i.op, Op::Phi | Op::Br) {
+                continue;
+            }
+            let mut known = true;
+            let mut some = false;
+            f.each_operand(v, |o| {
+                let k = fixed.contains(&o);
+                some |= k;
+                known &= k || f.op(o).is_const();
+            });
+            if known && some && (i.op.is_pure() || i.op == Op::CondBr) {
+                if fixed.len() < 64 {
+                    fixed.push(v);
+                }
+                continue;
+            }
+            // An address at a constant offset costs nothing.
+            if i.op == Op::Gep && some {
+                continue;
+            }
+            left += if i.op == Op::Call { 8 } else { 1 };
+        }
+    }
+    Weight { left }
+}
+
+/// Blocks and values made by [`full`] and [`peel`], put together at the end.
+#[derive(Default)]
+struct Work {
+    placed: Vec<(Block, Block, bool)>,
+    repair: Repair,
+    out: Option<BitSet>,
+}
+
+impl Work {
+    fn note(&mut self, f: &mut Func, blocks: &[Block], c: &Copier) {
+        let out = self.out.as_ref().unwrap();
+        for &b in blocks {
+            for v in f.block_insts(b) {
+                if v.ix() / 64 < out.words.len() && out.has(v.ix()) {
+                    self.repair.add(f, v, c.block(b), c.get(v));
+                }
+            }
+        }
+    }
+    fn finish(mut self, f: &mut Func, an: &mut Analyses, fwd: &mut Fwd) -> bool {
+        if self.placed.is_empty() {
+            return false;
+        }
+        place(f, &self.placed);
+        fold_branches(f);
+        an.update(f);
+        if crate::form::drop_unreachable(f, an) {
+            an.update(f);
+        }
+        fwd.reset();
+        self.repair.run(f, an, fwd);
+        fwd.apply(f);
+        true
+    }
+}
+
+/// Unrolls completely the short loops, peels the iterations that are not like the others. Run it again while it changes something: a
+/// loop that disappears can make the one around it short.
+pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd, lim: Limits) -> bool {
+    se.reset(f);
+    let mut w = Work::default();
+    let mut total = 0;
+    for l in 0..an.loops.loops.len() as u32 {
+        if !an.is_innermost(l) {
+            continue;
+        }
+        let (Some(pre), Some(_)) = (an.preheader(l), an.latch(l)) else { continue };
+        let cx = Cx { ctx, f, an };
+        let consts: Vec<(Block, Block, u64)> = {
+            let exits = se.trip(cx, l).exits.clone();
+            exits.iter().filter(|e| e.always).filter_map(|e| Some((e.from, e.to, se.as_const(e.count?)?))).collect()
+        };
+        let turns = consts.iter().map(|e| e.2).min().map(|n| n.saturating_add(1));
+        if let Some(n) = turns
+            && n <= lim.turns
+            && total < 4000
+            && let Some(size) = copy_size(ctx, f, an, l, 400)
+        {
+            let left = weigh(cx, l, pre).left;
+            if left * n as u32 <= lim.size.max(size) || n == 1 {
+                total += left * n as u32;
+                w.out.get_or_insert_with(|| escaping(f, an));
+                full(ctx, f, an, l, pre, n, &consts, copier, &mut w);
+                continue;
+            }
+        }
+        if lim.peel > 0 && total < 4000 && !rarely_loops(f, an, l) {
+            let k = special(cx, se, l);
+            if k > 0
+                && turns.is_none_or(|n| n > k as u64 + 1)
+                && let Some(size) = copy_size(ctx, f, an, l, lim.peel / k)
+            {
+                total += size * k;
+                w.out.get_or_insert_with(|| escaping(f, an));
+                peel(ctx, f, an, l, pre, k, copier, &mut w);
+            }
+        }
+    }
+    w.finish(f, an, fwd)
+}
+
+fn sorted(an: &Analyses, l: u32) -> Vec<Block> {
+    let mut blocks = an.loops.loops[l as usize].blocks.clone();
+    blocks.sort_unstable_by_key(|b| an.cfg.order[b.ix()]);
+    blocks
+}
+
+/// One copy of the loop, whose phis are `vals`, entered from `from` (its only successor is where the copy starts). `vals` gets what the
+/// phis become after it. Returns the header and the latch of the copy; the edge back still goes to that header.
+#[allow(clippy::too_many_arguments)]
+fn one_copy(
+    ctx: &Ctx,
+    f: &mut Func,
+    an: &Analyses,
+    l: u32,
+    blocks: &[Block],
+    phis: &[Val],
+    dropped: u64,
+    vals: &mut Vec<Val>,
+    copier: &mut Copier,
+    w: &mut Work,
+    prev: &mut Block,
+) -> (Block, Block) {
+    let latch = an.latch(l).unwrap();
+    copier.start(f, dropped);
+    for (&p, &v) in phis.iter().zip(vals.iter()) {
+        copier.set(p, v);
+    }
+    let new = copy_simplified(ctx, f, copier, blocks);
+    join_exits(f, an, l, copier);
+    w.note(f, blocks, copier);
+    vals.clear();
+    vals.extend(phis.iter().map(|&p| copier.get(f.phi_from(p, latch).unwrap())));
+    for &b in &new {
+        w.placed.push((b, *prev, true));
+        *prev = b;
+    }
+    (new[0], copier.block(latch))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn full(
+    ctx: &Ctx,
+    f: &mut Func,
+    an: &Analyses,
+    l: u32,
+    pre: Block,
+    turns: u64,
+    counts: &[(Block, Block, u64)],
+    copier: &mut Copier,
+    w: &mut Work,
+) {
+    let h = an.header(l);
+    let blocks = sorted(an, l);
+    let phis: Vec<Val> = f.block_insts(h).take_while(|&v| f.op(v) == Op::Phi).collect();
+    let mut vals: Vec<Val> = phis.iter().map(|&p| f.phi_from(p, pre).unwrap()).collect();
+    let dropped = crate::copy::scopes_declared(f, &blocks);
+    let mut prev = pre;
+    // Where the next copy hangs: a block, and the target to replace there.
+    let mut hook = (pre, h);
+    for k in 0..turns {
+        let (head, latch) = one_copy(ctx, f, an, l, &blocks, &phis, dropped, &mut vals, copier, w, &mut prev);
+        let t = f.term(hook.0);
+        f.map_succs(t, |s| if s == hook.1 { head } else { s });
+        for &(b, x, n) in counts {
+            let b = copier.block(b);
+            let t = f.term(b);
+            let i = *f.inst(t);
+            if i.op != Op::CondBr {
+                continue;
+            }
+            let on = if i.b == x.0 { Block(i.c) } else { Block(i.b) };
+            if k < n {
+                *f.inst_mut(t) = Inst::br(on);
+                f.remove_phi_pred(x, b, true);
+            } else {
+                *f.inst_mut(t) = Inst::br(x);
+                f.remove_phi_pred(on, b, true);
+            }
+        }
+        hook = (latch, head);
+    }
+    // The last copy leaves before its end.
+    let t = f.term(hook.0);
+    let mut back = false;
+    f.each_succ(t, |s| back |= s == hook.1);
+    if back {
+        if f.op(t) == Op::Br {
+            *f.inst_mut(t) = Inst::new(Op::Unreachable, Ty::VOID, 0, 0, 0);
+        } else {
+            let b = f.new_block();
+            f.push(b, Inst::new(Op::Unreachable, Ty::VOID, 0, 0, 0));
+            f.map_succs(t, |s| if s == hook.1 { b } else { s });
+            w.placed.push((b, prev, true));
+        }
+    }
+}
+
+/// How many first iterations differ from all the next ones: until a phi stops changing, or a test always gives the same answer.
+fn special(cx: Cx, se: &mut Scev, l: u32) -> u32 {
+    let f = cx.f;
+    let pre = cx.an.preheader(l).unwrap();
+    let h = cx.an.header(l);
+    let latch = cx.an.latch(l).unwrap();
+    let phis: Vec<Val> = f.block_insts(h).take_while(|&v| f.op(v) == Op::Phi).collect();
+    // A phi that receives something invariant is constant from the second iteration, one that receives it from the third…
+    let mut most = 0;
+    for &p in &phis {
+        let mut x = p;
+        for k in 1..=2 {
+            let n = f.phi_from(x, latch).unwrap();
+            if n == p {
+                break;
+            }
+            if !cx.an.defined_in(f, n, l) {
+                if f.phi_from(p, pre) != Some(n) {
+                    most = most.max(k);
+                }
+                break;
+            }
+            if !phis.contains(&n) {
+                break;
+            }
+            x = n;
+        }
+    }
+    // Tests on a counter, other than those that leave.
+    for &b in &cx.an.loops.loops[l as usize].blocks {
+        let t = f.inst(f.term(b));
+        if t.op != Op::CondBr || !cx.an.loops.contains(l, Block(t.b)) || !cx.an.loops.contains(l, Block(t.c)) {
+            continue;
+        }
+        let mut todo = vec![t.va()];
+        let mut left = 4;
+        while let Some(c) = todo.pop() {
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+            if let Some((x, y)) = both_of(f, c, true).or_else(|| both_of(f, c, false)) {
+                todo.extend([x, y]);
+                continue;
+            }
+            let i = *f.inst(c);
+            if i.op != Op::ICmp || !Scev::handles(f, i.va()) {
+                continue;
+            }
+            let at = f.block_of(c);
+            if at.is_none() {
+                continue;
+            }
+            let (mut a, mut k, mut p) = (se.at(cx, i.va(), at), se.at(cx, i.vb(), at), i.ipred());
+            if se.affine_in(a, h).is_none() {
+                (a, k, p) = (k, a, p.swapped());
+            }
+            let Some((s, step)) = se.affine_in(a, h) else { continue };
+            if !se.invariant(cx, k, l) {
+                continue;
+            }
+            let fl = se.node(a).flags;
+            let mut s = s;
+            if se.known(cx, p, a, k, at).is_some() {
+                continue;
+            }
+            for n in 1..=3 {
+                s = se.add(cx, s, step, fl);
+                let r = se.rec(cx, s, step, h, fl);
+                let (same, not) = match p {
+                    // Met once, never again: past it, and going away from it.
+                    IPred::Eq | IPred::Ne => {
+                        let gone = se.known(cx, IPred::Sgt, r, k, h) == Some(true) || se.known(cx, IPred::Ugt, r, k, h) == Some(true);
+                        (gone, gone)
+                    }
+                    p => (se.known(cx, p, r, k, h) == Some(true), se.known(cx, p.inverse(), r, k, h) == Some(true)),
+                };
+                if same || not {
+                    most = most.max(n);
+                    break;
+                }
+            }
+        }
+    }
+    most
+}
+
+#[allow(clippy::too_many_arguments)]
+fn peel(ctx: &Ctx, f: &mut Func, an: &Analyses, l: u32, pre: Block, k: u32, copier: &mut Copier, w: &mut Work) {
+    let h = an.header(l);
+    let latch = an.latch(l).unwrap();
+    let blocks = sorted(an, l);
+    let phis: Vec<Val> = f.block_insts(h).take_while(|&v| f.op(v) == Op::Phi).collect();
+    let mut vals: Vec<Val> = phis.iter().map(|&p| f.phi_from(p, pre).unwrap()).collect();
+    let dropped = crate::copy::scopes_declared(f, &blocks);
+    let mut prev = pre;
+    let mut hook = (pre, h);
+    for _ in 0..k {
+        let (head, end) = one_copy(ctx, f, an, l, &blocks, &phis, dropped, &mut vals, copier, w, &mut prev);
+        let t = f.term(hook.0);
+        f.map_succs(t, |s| if s == hook.1 { head } else { s });
+        hook = (end, head);
+    }
+    // The loop starts where the last copy ends, behind a preheader of its own.
+    let b = f.new_block();
+    f.push(b, Inst::br(h));
+    let c = f.counts.get(pre.ix()).copied().unwrap_or(0);
+    f.set_count(b, c);
+    let t = f.term(hook.0);
+    f.map_succs(t, |s| if s == hook.1 { b } else { s });
+    w.placed.push((b, prev, true));
+    for (&p, &v) in phis.iter().zip(&vals) {
+        let i = f.phi(f.ty(p), &[(v, b), (f.phi_from(p, latch).unwrap(), latch)]);
+        *f.inst_mut(p) = i;
+    }
+}
+
+// ---- several iterations per turn ----
+
+/// What one iteration costs on a recent out-of-order core: operations issued, and the longest chain from one iteration to the next.
+struct Cost {
+    ops: u32,
+    chain: u32,
+}
+
+fn latency(op: Op, ty: Ty) -> u32 {
+    match op {
+        Op::Trunc | Op::BitCast | Op::PtrToInt | Op::IntToPtr | Op::Freeze | Op::Phi => 0,
+        Op::Mul => 3,
+        Op::FAdd | Op::FSub | Op::FMul => 4,
+        Op::FDiv | Op::FRem => 13,
+        Op::UDiv | Op::SDiv | Op::URem | Op::SRem => 12,
+        Op::Load => 5,
+        Op::SiToFp | Op::UiToFp | Op::FpToSi | Op::FpToUi | Op::FpExt | Op::FpTrunc => 4,
+        _ if ty.is_float() => 1,
+        _ => 1,
+    }
+}
+
+fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
+    let blocks = sorted(an, l);
+    let h = an.header(l);
+    let latch = an.latch(l)?;
+    let mut all: Vec<Val> = Vec::new();
+    for &b in &blocks {
+        all.extend(f.block_insts(b));
+    }
+    if all.len() > 100 {
+        return None;
+    }
+    let at = |v: Val| all.iter().position(|&x| x == v);
+    // Who reads each value: an address or a comparison may be part of its reader.
+    let mut readers = vec![(0u32, 0u32); all.len()];
+    for &v in &all {
+        let i = f.inst(v);
+        f.each_operand(v, |o| {
+            if let Some(k) = at(o) {
+                let folds = matches!(i.op, Op::Load) || i.op == Op::Store && i.vb() == o || i.op == Op::CondBr;
+                if folds {
+                    readers[k].1 += 1;
+                } else {
+                    readers[k].0 += 1;
+                }
+            }
+        });
+    }
+    let mut ops = 0;
+    for (k, &v) in all.iter().enumerate() {
+        let i = f.inst(v);
+        let (plain, folded) = readers[k];
+        ops += match i.op {
+            Op::Phi | Op::Br | Op::Trunc | Op::BitCast | Op::PtrToInt | Op::IntToPtr | Op::Freeze => 0,
+            Op::Gep | Op::ICmp if plain == 0 && folded > 0 => 0,
+            Op::ZExt | Op::SExt if at(i.va()).is_some_and(|k| f.op(all[k]) == Op::Load && readers[k].0 == 1) => 0,
+            // Folds into the operation that reads it.
+            Op::Load if plain == 1 => 0,
+            Op::Call | Op::Asm | Op::Invoke | Op::MemCpy | Op::MemMove | Op::MemSet => return None,
+            Op::Switch | Op::IndirectBr => return None,
+            op if op.is_div() || matches!(op, Op::FDiv | Op::FRem) => return None,
+            Op::Intrin => {
+                let g = Intrinsic::from(i.sub);
+                if !g.is_pure() || !always_goes_on(ctx, f, v) {
+                    return None;
+                }
+                2
+            }
+            _ => 1,
+        };
+    }
+    // For each phi, how long after it its next value is ready.
+    let mut chain = 1;
+    for &p in all.iter().take_while(|&&v| f.op(v) == Op::Phi) {
+        if f.block_of(p) != h {
+            break;
+        }
+        let Some(n) = f.phi_from(p, latch).and_then(at) else { continue };
+        let mut when = vec![None::<u32>; all.len()];
+        when[at(p)?] = Some(0);
+        for (k, &v) in all.iter().enumerate() {
+            if when[k].is_some() {
+                continue;
+            }
+            let i = f.inst(v);
+            let mut t = None;
+            f.each_operand(v, |o| {
+                if let Some(x) = at(o).and_then(|j| when[j]) {
+                    t = t.max(Some(x));
+                }
+            });
+            when[k] = t.map(|t| t + latency(i.op, i.ty));
+        }
+        chain = chain.max(when[n].unwrap_or(0));
+    }
+    Some(Cost { ops, chain })
+}
+
+/// Iterations per turn worth having, 1 for none. The counter and its test cost two operations per turn, and at most one jump is taken
+/// per cycle.
+fn factor(c: &Cost, tests: u32) -> u32 {
+    // Hundredths of a cycle per iteration, five operations per cycle.
+    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 20 + (2 + tests) * 20 / u).max(c.chain * 100).max(100 / u);
+    let mut best = (1, time(1));
+    for u in [2, 4, 8] {
+        if c.ops * u > 40 {
+            break;
+        }
+        let t = time(u);
+        if t * 100 <= best.1 * 88 {
+            best = (u, t);
+        }
+    }
+    best.0
+}
+
+/// Small loops whose count is known before they start.
+pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd) -> bool {
+    if f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE | FnAttr::COLD) {
+        return false;
+    }
+    se.reset(f);
+    let mut plans = Vec::new();
+    for l in 0..an.loops.loops.len() as u32 {
+        if !an.is_innermost(l) || an.preheader(l).is_none() || an.latch(l).is_none() || rarely_loops(f, an, l) {
+            continue;
+        }
+        if f.counts.get(an.header(l).ix()) == Some(&0) || plans.len() >= 64 {
+            continue;
+        }
+        let cx = Cx { ctx, f, an };
+        let max = se.trip(cx, l).max;
+        if max.is_some_and(|m| m < 16) || copy_size(ctx, f, an, l, 100).is_none() {
+            continue;
+        }
+        let Some(c) = cost(ctx, f, an, l) else { continue };
+        let counted = counted_exits(cx, se, l);
+        if counted.is_empty() {
+            continue;
+        }
+        let by = factor(&c, counted.len() as u32 - 1);
+        if by > 1 {
+            plans.push(Plan { l, by, counted });
+        }
+    }
+    let mut fork = Fork::default();
+    for p in &plans {
+        fork.fork(ctx, f, an, se, copier, p);
+    }
+    fork.finish(f, an, fwd)
+}

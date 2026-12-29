@@ -1,0 +1,6 @@
+#!/bin/sh
+# Finds the file, pass and function that break a program. `bench/zeus-bisect --help`
+root="$(cd "$(dirname "$0")/.." && pwd)"
+export ZEUS_ROOT="$root"
+cargo build -q --release --manifest-path "$root/bench/runner/Cargo.toml" --target-dir "$root/target/bench/runner" || exit 1
+exec "$root/target/bench/runner/release/bisect" "$@"

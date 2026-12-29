@@ -1,5 +1,140 @@
 //! Loop nests and vectorization. See `docs/notes/nest.md` for the public API.
 pub mod cost;
+pub mod dep;
+pub mod emit;
+pub mod facts;
+pub mod leaf;
+pub mod lift;
 pub mod mem;
+pub mod mesh;
+pub mod narrow;
+pub mod order;
 pub mod poly;
+pub mod sched;
 pub mod slp;
+pub mod system;
+pub mod version;
+pub mod weave;
+
+pub use version::{Changed, multiversion};
+
+use cost::Cost;
+use mem::Mem;
+use poly::Polys;
+use zeus_ir::{Cfg, Ctx, Dom, Feat, Func, Loops, Target};
+
+/// Prints what is done and why not, on the standard error. For work on this crate.
+#[doc(hidden)]
+pub static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Scratch memory, reused from one function to the next.
+#[derive(Default)]
+pub struct Nest {
+    polys: Polys,
+}
+
+pub fn features(ctx: &Ctx, f: &Func, target: &Target) -> Feat {
+    target.feat | ctx.sym(f.sym).feat
+}
+
+impl Nest {
+    /// Loop nests, loop vectorizer, then straight-line code. True if something changed.
+    pub fn run(&mut self, ctx: &Ctx, f: &mut Func, target: &Target) -> bool {
+        self.loops(ctx, f, target) | self.slp(ctx, f, target)
+    }
+    pub fn slp(&mut self, ctx: &Ctx, f: &mut Func, target: &Target) -> bool {
+        slp::run(ctx, f, features(ctx, f, target))
+    }
+    pub fn loops(&mut self, ctx: &Ctx, f: &mut Func, target: &Target) -> bool {
+        let cost = Cost::new(features(ctx, f, target));
+        let mut changed = false;
+        let mut done: Vec<zeus_ir::Block> = Vec::new();
+        // One nest at a time: the graph changes under our feet.
+        loop {
+            let cfg = Cfg::new(f);
+            let dom = Dom::new(&cfg);
+            let loops = Loops::new(&cfg, &dom);
+            if loops.loops.is_empty() || loops.irreducible {
+                return changed;
+            }
+            let g = Graph { cfg, dom, loops };
+            let mut mem = Mem::default();
+            let mut again = false;
+            // Whole nests from the outside in, then what is left: innermost loops alone.
+            let holds = |l: u32| g.loops.loops.iter().any(|x| x.parent == l);
+            let n = g.loops.loops.len() as u32;
+            for l in (0..n).filter(|&l| holds(l)).chain((0..n).rev().filter(|&l| !holds(l))) {
+                let lp = &g.loops.loops[l as usize];
+                if done.contains(&lp.header) {
+                    continue;
+                }
+                done.push(lp.header);
+                if lift::hopeless(f, &lp.blocks) {
+                    continue;
+                }
+                let first = f.blocks.len();
+                let ok = if holds(l) { self.nest(ctx, f, &g, &mut mem, cost, l) } else { self.leaf(ctx, f, &g, &mut mem, cost, l) };
+                if ok {
+                    f.counts.clear();
+                    // The loops it made are done.
+                    done.extend((first..f.blocks.len()).map(|b| zeus_ir::Block(b as u32)));
+                    changed = true;
+                    again = true;
+                    break;
+                }
+            }
+            if !again {
+                return changed;
+            }
+        }
+    }
+
+    fn leaf(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
+        let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
+            leaf::why("not lifted");
+            return false;
+        };
+        let Some(plan) = leaf::Leaf { ctx, f, polys: &self.polys, mem, cost }.plan(&mut nest, 0) else { return false };
+        let before = f.clone();
+        match leaf::emit(ctx, f, &nest, &self.polys, cost.feat, &plan) {
+            Ok(()) => true,
+            Err(what) => undo(f, before, what),
+        }
+    }
+
+    fn nest(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
+        let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
+            leaf::why("nest: not lifted");
+            return false;
+        };
+        let facts = facts::Facts::at(f, &g.cfg, &g.dom, &mut self.polys, g.loops.loops[l as usize].header);
+        let Some(deps) = order::Deps::new(ctx, f, &nest, &self.polys, mem, &facts) else {
+            leaf::why("nest: too many accesses");
+            return false;
+        };
+        let calm = sched::calm(f, &nest, &self.polys, cost, &deps);
+        nest.settle(&calm);
+        let e = sched::Estimator::new(f, &nest, &self.polys, cost, &deps);
+        let Some((s, _)) = sched::choose(&e, &deps, 0) else { return false };
+        let moves = e.moves;
+        let before = f.clone();
+        match weave::emit(ctx, f, &nest, &self.polys, &moves, &deps, cost, &s) {
+            Ok(()) => true,
+            Err(what) => undo(f, before, what),
+        }
+    }
+}
+
+struct Graph {
+    cfg: Cfg,
+    dom: Dom,
+    loops: Loops,
+}
+
+/// Something could not be written after all.
+fn undo(f: &mut Func, before: Func, what: &str) -> bool {
+    leaf::why(what);
+    debug_assert!(false, "{what}");
+    *f = before;
+    false
+}

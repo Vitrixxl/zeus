@@ -669,7 +669,7 @@ pub fn not_poison(ctx: &Ctx, f: &Func, v: Val, depth: u32) -> bool {
         Param => ctx.get_sig(f.sig).attr(i.a as usize).attrs.has(ParamAttr::NOUNDEF),
         Call | Invoke => alias::ret_attrs_of(ctx, f, i).attrs.has(ParamAttr::NOUNDEF),
         _ if depth == 0 => false,
-        Phi => i.b <= 4 && f.phi_pairs(v).all(|(o, _)| o == v || not_poison(ctx, f, o, depth.min(2) - 1)),
+        Phi => i.b > 0 && i.b <= 4 && f.phi_pairs(v).all(|(o, _)| o == v || not_poison(ctx, f, o, depth.min(2) - 1)),
         op if can_make_poison(f, i) || !op.is_pure() && op != Intrin => false,
         _ => {
             let mut ok = true;

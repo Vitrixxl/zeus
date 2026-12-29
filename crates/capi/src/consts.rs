@@ -81,6 +81,7 @@ pub enum KeyData<'a> {
     Wide(&'a [u64]),
     Bytes(&'a [u8]),
     Ty(T),
+    InRange(T, i64, i64),
     Mask(&'a [i32]),
 }
 
@@ -102,6 +103,7 @@ impl Key<'_> {
                 c.remainder().iter().for_each(|&b| h = mix(h, b as u64));
             }
             KeyData::Ty(t) => h = mix(h, t.0 as u64),
+            KeyData::InRange(t, a, b) => h = mix(mix(mix(h, t.0 as u64), a as u64), b as u64),
             KeyData::Mask(m) => m.iter().for_each(|&w| h = mix(h, w as u64)),
         }
         (h ^ h >> 32) as u32
@@ -119,6 +121,7 @@ impl Key<'_> {
                 (KeyData::Wide(a), X::Wide(b)) => *a == **b,
                 (KeyData::Bytes(a), X::Data(b)) => *a == **b,
                 (KeyData::Ty(a), X::Ty(b)) => a == *b,
+                (KeyData::InRange(a, b, c), X::InRange(x, y, z)) => (a, b, c) == (*x, *y, *z),
                 (KeyData::Mask(a), X::Mask(b)) => *a == **b,
                 _ => false,
             }
@@ -140,6 +143,7 @@ impl Key<'_> {
             KeyData::Wide(b) => X::Wide(b.into()),
             KeyData::Bytes(b) => X::Data(b.into()),
             KeyData::Ty(t) => X::Ty(t),
+            KeyData::InRange(t, a, b) => X::InRange(t, a, b),
             KeyData::Mask(m) => X::Mask(m.into()),
         };
         v.init_ops(self.ops);
@@ -152,6 +156,7 @@ impl Key<'_> {
             X::Wide(b) => KeyData::Wide(b),
             X::Data(b) => KeyData::Bytes(b),
             X::Ty(t) => KeyData::Ty(*t),
+            X::InRange(t, a, b) => KeyData::InRange(*t, *a, *b),
             X::Mask(m) => KeyData::Mask(m),
             _ => KeyData::None,
         };
@@ -467,4 +472,18 @@ pub fn splat_value(v: V) -> Option<V> {
         return Some(first);
     }
     (1..v.ty.n).all(|i| element(v, i) == Some(first)).then_some(first)
+}
+/// The same constant on other operands, simplified again.
+pub fn rebuild(v: V, ops: &[V]) -> V {
+    if v.kind == vk::EXPR {
+        return Key::of(&v, ops).get();
+    }
+    match v.kind {
+        vk::ARRAY | vk::STRUCT | vk::VECTOR => aggregate(v.ty, ops),
+        _ => Key::of(&v, ops).get(),
+    }
+}
+/// Address of a block, for an indirectbr.
+pub fn block_address(f: V, b: V) -> V {
+    key(vk::BLOCKADDR, f.ty, &[f, b], KeyData::None)
 }

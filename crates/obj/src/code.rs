@@ -198,6 +198,8 @@ pub struct Code {
     pub personality: Option<Sym>,
     /// Where blocks whose address is taken ended up.
     pub blocks: Vec<(Block, u32)>,
+    /// Labels that inline assembly named: entry of `names`, offset.
+    pub labels: Vec<(u32, u32)>,
     /// Other sections and symbols that inline assembly defined.
     pub units: Vec<crate::object::AsmUnit>,
 }

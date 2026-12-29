@@ -1,6 +1,6 @@
 //! Scalar evolution: reads values as expressions of [`crate::expr`], counts how often loops run, and proves comparisons.
 use crate::an::{Cx, NO_LOOP};
-use crate::range::{Range, mask, smax_of};
+use crate::range::{Range, mask, smax_of, smin_of};
 pub use crate::expr::{Ek, Ex, Node, Nw, Scev};
 use zeus_ir::{Block, Fl, Func, IPred, Intrinsic, Op, Sym, Val, util::Map};
 
@@ -47,6 +47,8 @@ pub struct State {
     stack: Vec<Val>,
     /// Values read while a trip count was being computed: to read again after.
     log: Vec<Val>,
+    /// Blocks whose facts were read then, for the same reason.
+    fact_log: Vec<Block>,
     counting: u32,
     trips: Map<Block, Option<Trip>>,
     facts: Vec<Fact>,
@@ -65,6 +67,7 @@ impl State {
         self.memo.resize(f.insts.len(), UNSEEN);
         self.stack.clear();
         self.log.clear();
+        self.fact_log.clear();
         self.counting = 0;
         self.trips.clear();
         self.facts.clear();
@@ -99,6 +102,10 @@ impl Scev {
     pub fn handles(f: &Func, v: Val) -> bool {
         let t = f.ty(v);
         t.is_int_or_ptr() && t.bits() <= 64
+    }
+    /// What [`Scev::of`] already said of a value.
+    pub fn peek(&self, v: Val) -> Option<Ex> {
+        self.seen(v)
     }
     #[inline]
     fn seen(&self, v: Val) -> Option<Ex> {
@@ -150,7 +157,7 @@ impl Scev {
         let i = *cx.f.inst(v);
         let s = &mut self.s;
         let mut push = |o: Val| {
-            if s.memo[o.ix()] == UNSEEN && Scev::handles(cx.f, o) {
+            if o.is_some() && s.memo[o.ix()] == UNSEEN && Scev::handles(cx.f, o) {
                 s.stack.push(o);
             }
         };
@@ -229,7 +236,7 @@ impl Scev {
                     Op::Mul => self.mul(cx, a, b, wrap),
                     _ => {
                         // a - b = a + -b; that is exact unless b is the smallest number.
-                        let ok = self.node(b).range.smin() > crate::range::smin_of(bits);
+                        let ok = self.node(b).range.smin() > smin_of(bits);
                         let n = self.scale(cx, b, u64::MAX, if ok { Nw::NSW } else { Nw::NONE });
                         self.add(cx, a, n, if ok { Nw(wrap.0 & Nw::NSW.0) } else { Nw::NONE })
                     }
@@ -437,7 +444,7 @@ impl Scev {
             }
             if scale < 0 {
                 fl = fl.without(Nw::NUW);
-                if from.range.smin() == crate::range::smin_of(bits) {
+                if from.range.smin() == smin_of(bits) {
                     fl = fl.without(Nw::NSW | Nw::NW);
                 }
             }
@@ -460,7 +467,7 @@ impl Scev {
                 let fits = {
                     let (x, y) = (self.node(step).range, self.node(e2).range);
                     let (lo, hi) = (x.smin() as i128 + y.smin() as i128, x.smax() as i128 + y.smax() as i128);
-                    lo >= crate::range::smin_of(bits) as i128 && hi <= smax_of(bits) as i128
+                    lo >= smin_of(bits) as i128 && hi <= smax_of(bits) as i128
                 };
                 if !fits {
                     fl = Nw::NONE;
@@ -606,6 +613,9 @@ impl Scev {
                 }
             }
             self.s.fact_at[b.ix()] = head;
+            if self.s.counting > 0 {
+                self.s.fact_log.push(b);
+            }
         }
         head
     }
@@ -725,7 +735,27 @@ impl Scev {
             return Some(r);
         }
         let (ra, rb) = (self.range(cx, a), self.range(cx, b));
-        Range::compare(p, ra, rb).or_else(|| self.known_minmax(p, a, b))
+        Range::compare(p, ra, rb).or_else(|| self.compare_near(p, a, b, ra, rb)).or_else(|| self.known_minmax(p, a, b))
+    }
+    /// Compares `x + d` with `x` when the ranges tell that it does not wrap.
+    fn compare_near(&self, p: IPred, a: Ex, b: Ex, ra: Range, rb: Range) -> Option<bool> {
+        let bits = ra.bits;
+        let d = zeus_ir::sext(self.const_distance(a, b)?, bits as u32) as i128;
+        let (lo, hi) = if p.is_signed() { (smin_of(bits) as i128, smax_of(bits) as i128) } else { (0, mask(bits) as i128) };
+        let bound =
+            |r: Range| if p.is_signed() { (r.smin() as i128, r.smax() as i128) } else { (r.umin() as i128, r.umax() as i128) };
+        let ((al, ah), (bl, bh)) = (bound(ra), bound(rb));
+        // Either a = b + d or b = a - d is exact.
+        let exact = bl + d >= lo && bh + d <= hi || al - d >= lo && ah - d <= hi;
+        use IPred::*;
+        exact.then_some(match p {
+            Eq => d == 0,
+            Ne => d != 0,
+            Ult | Slt => d < 0,
+            Ule | Sle => d <= 0,
+            Ugt | Sgt => d > 0,
+            Uge | Sge => d >= 0,
+        })
     }
     /// umin(x, y) ≤ x, x ≤ umax(x, y), x / y ≤ x.
     fn known_minmax(&self, p: IPred, a: Ex, b: Ex) -> Option<bool> {
@@ -757,7 +787,7 @@ impl Scev {
             return false;
         }
         let (ra, rb) = (self.range_facts(cx, a, at, 2), self.range_facts(cx, b, at, 2));
-        if Range::compare(p, ra, rb) == Some(true) {
+        if Range::compare(p, ra, rb).or_else(|| self.compare_near(p, a, b, ra, rb)) == Some(true) {
             return true;
         }
         let bits = self.bits(a);
@@ -766,7 +796,7 @@ impl Scev {
             if matches!(p, Ugt | Uge | Sgt | Sge) { (p.swapped(), b, a, rb, ra) } else { (p, a, b, ra, rb) };
         let sd = |d: u64| zeus_ir::sext(d, bits as u32) as i128;
         let (lo, hi) = if p.is_signed() {
-            (crate::range::smin_of(bits) as i128, smax_of(bits) as i128)
+            (smin_of(bits) as i128, smax_of(bits) as i128)
         } else {
             (0, mask(bits) as i128)
         };
@@ -868,7 +898,7 @@ impl Scev {
                 fl |= Nw::NUW;
             }
             let (lo, hi) = ((t.smin().min(0) as i128).checked_mul(m), (t.smax().max(0) as i128).checked_mul(m));
-            if lo.is_some_and(|d| d + s.smin() as i128 >= crate::range::smin_of(bits) as i128)
+            if lo.is_some_and(|d| d + s.smin() as i128 >= smin_of(bits) as i128)
                 && hi.is_some_and(|d| d + s.smax() as i128 <= smax_of(bits) as i128)
             {
                 fl |= Nw::NSW;
@@ -906,17 +936,19 @@ impl Scev {
                 return &NOTHING;
             }
             self.s.trips.insert(head, None);
-            let from = self.s.log.len();
             self.s.counting += 1;
             let t = self.count_trips(cx, l);
             self.s.counting -= 1;
             self.s.trips.insert(head, Some(t));
             if self.s.counting == 0 {
                 // Read again what was read without knowing this loop.
-                for v in self.s.log.drain(from..) {
+                for v in self.s.log.drain(..) {
                     if self.s.memo[v.ix()] != BUSY {
                         self.s.memo[v.ix()] = UNSEEN;
                     }
+                }
+                for b in self.s.fact_log.drain(..) {
+                    self.s.fact_at[b.ix()] = UNSEEN;
                 }
             }
         }
@@ -1300,17 +1332,21 @@ pub(crate) fn no_way_out(cx: Cx, l: u32) -> bool {
     cx.an.loops.loops[l as usize].blocks.iter().all(|&b| {
         cx.f.block_insts(b).all(|v| {
             left -= 1;
-            left > 0 && always_goes_on(cx.f, v)
+            left > 0 && always_goes_on(cx.ctx, cx.f, v)
         })
     })
 }
 
-/// Does what follows this instruction always run once it did?
-pub fn always_goes_on(f: &Func, v: Val) -> bool {
+/// Does what follows this instruction always run once it did? (Branches do go on.)
+pub fn always_goes_on(ctx: &zeus_ir::Ctx, f: &Func, v: Val) -> bool {
     use zeus_ir::FnAttr;
     let i = f.inst(v);
     match i.op {
-        Op::Call | Op::Asm => i.call_attrs().has(FnAttr::NOUNWIND | FnAttr::WILLRETURN) && !i.call_attrs().any(FnAttr::NORETURN),
+        Op::Call => {
+            let a = zeus_opt::alias::call_attrs(ctx, f, v);
+            a.has(FnAttr::NOUNWIND | FnAttr::WILLRETURN) && !a.has(FnAttr::NORETURN)
+        }
+        Op::Asm => i.call_attrs().has(FnAttr::NOUNWIND | FnAttr::WILLRETURN) && !i.call_attrs().any(FnAttr::NORETURN),
         Op::Invoke | Op::Resume | Op::Unreachable | Op::Ret => false,
         Op::Load | Op::Store => !i.flags.has(Fl::VOLATILE),
         Op::Intrin => !matches!(
@@ -1388,6 +1424,8 @@ fn recurrence(cx: Cx, phi: Val) -> Option<Recurrence> {
                 x = i.va();
             }
             Op::ZExt | Op::SExt if f.ty(i.va()).bits() >= bits => x = i.va(),
+            // A copy.
+            Op::Phi if f.block_of(x) != h => x = same_input(cx, x)?,
             _ => return None,
         }
         if f.ty(x).bits() < bits {
@@ -1417,6 +1455,10 @@ fn leads_to(cx: Cx, v: Val, phi: Val, l: u32) -> bool {
                 if cx.an.defined_in(cx.f, i.va(), l) { i.va() } else { i.vb() }
             }
             Op::Sub | Op::Gep | Op::Trunc | Op::ZExt | Op::SExt => i.va(),
+            Op::Phi if cx.f.block_of(x) != cx.f.block_of(phi) => match same_input(cx, x) {
+                Some(v) => v,
+                None => return false,
+            },
             _ => return false,
         };
     }
@@ -1521,4 +1563,79 @@ pub(crate) fn leaf_facts(cx: Cx, v: Val, bits: u8) -> (Range, u8) {
         _ => full,
     };
     (r, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::an::Analyses;
+    use zeus_ir::{Ctx, Inst, Sig, Ty};
+
+    /// `if (n > 0) do { p[i * 8 + 16] ... } while (++i < n)` with a 32-bit counter, and the expressions a pass wants.
+    #[test]
+    fn rotated_loop() {
+        let mut ctx = Ctx::default();
+        let sig = ctx.sig(Sig { params: [Ty::I32, Ty::PTR].into(), ..Default::default() });
+        let mut f = Func::new(&ctx, Sym(0), sig);
+        let (n, p) = (Val(0), Val(1));
+        let (e, ph, h, x) = (f.add_block(), f.add_block(), f.add_block(), f.add_block());
+        let (zero, one) = (f.iconst(Ty::I32, 0), f.iconst(Ty::I32, 1));
+        let g = f.push(e, Inst::icmp(IPred::Sgt, n, zero));
+        f.push(e, Inst::cond_br(g, ph, x));
+        f.push(ph, Inst::br(h));
+        let i = f.phi(Ty::I32, &[(zero, ph), (zero, h)]);
+        let i = f.push(h, i);
+        let w = f.push(h, Inst::un(Op::SExt, Ty::I64, i));
+        let a = f.push(h, Inst::gep(p, w, 8, 16).with(Fl::INBOUNDS));
+        let i1 = f.push(h, Inst::bin(Op::Add, Ty::I32, i, one).with(Fl::NSW));
+        let at = f.inst(i).a as usize;
+        f.extra[at + 2] = i1.0;
+        let c = f.push(h, Inst::icmp(IPred::Slt, i1, n));
+        f.push(h, Inst::cond_br(c, h, x));
+        f.push(x, Inst::ret(Val::NONE));
+        let an = Analyses::new(&f);
+        let cx = Cx { ctx: &ctx, f: &f, an: &an };
+        let mut se = Scev::default();
+        se.reset(&f);
+        assert_eq!(an.preheader(0), Some(ph));
+        let e = se.of(cx, a);
+        assert_eq!(se.show(e), "{(16 + v1)<nuw><nw>,+,8}<b2><nuw><nw>");
+        let t = se.trip(cx, 0).clone();
+        assert_eq!(se.show(t.exact.unwrap()), "(-1 + v0)");
+        assert_eq!(t.max, Some(0x7fff_fffe));
+        let (iv, n) = (se.of(cx, i), se.of(cx, n));
+        assert_eq!(se.known_in_loop(cx, IPred::Slt, iv, n, 0), Some(true));
+        assert_eq!(se.known_in_loop(cx, IPred::Ult, iv, n, 0), Some(true));
+        let last = se.at_exit(cx, iv, 0).unwrap();
+        assert_eq!(se.show(last), "(-1 + v0)");
+        let acc = se.access(cx, a);
+        assert_eq!(se.split_base(cx, acc.base).disp, 16);
+    }
+
+    /// `for (i = 0; i != 100; i += 3)` wraps around, `x = 1; do x *= 3 while (x < 1000)` is run.
+    #[test]
+    fn odd_counts() {
+        for (step, mul, p, bound, want) in [(3, false, IPred::Ne, 99, 33), (3, false, IPred::Ne, 100, 0xaaaa_aacc), (3, true, IPred::Ult, 1000, 7)] {
+            let mut ctx = Ctx::default();
+            let sig = ctx.sig(Sig::default());
+            let mut f = Func::new(&ctx, Sym(0), sig);
+            let (e, h, l, x) = (f.add_block(), f.add_block(), f.add_block(), f.add_block());
+            let (s, k, b) = (f.iconst(Ty::I32, mul as u64), f.iconst(Ty::I32, step), f.iconst(Ty::I32, bound));
+            f.push(e, Inst::br(h));
+            let i = f.phi(Ty::I32, &[(s, e), (s, l)]);
+            let i = f.push(h, i);
+            let c = f.push(h, Inst::icmp(p, i, b));
+            f.push(h, Inst::cond_br(c, l, x));
+            let j = f.push(l, Inst::bin(if mul { Op::Mul } else { Op::Add }, Ty::I32, i, k));
+            f.push(l, Inst::br(h));
+            f.push(x, Inst::ret(Val::NONE));
+            let at = f.inst(i).a as usize;
+            f.extra[at + 2] = j.0;
+            let an = Analyses::new(&f);
+            let cx = Cx { ctx: &ctx, f: &f, an: &an };
+            let mut se = Scev::default();
+            se.reset(&f);
+            assert_eq!(se.trip(cx, 0).max, Some(want));
+        }
+    }
 }

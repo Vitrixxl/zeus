@@ -136,3 +136,41 @@ fn intrinsic_names() {
         assert!(out.contains(&format!("@{n}(")), "{n} was renamed by LLVM");
     }
 }
+
+/// Every file of tests/ll: read, verified, printed, and read again. When its first line says what it returns, lli must find the same in
+/// what we print.
+#[test]
+fn shared_files() {
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(root().join("tests/ll")).unwrap().map(|e| e.unwrap().path()).collect();
+    files.retain(|f| f.extension().is_some_and(|e| e == "ll"));
+    files.sort();
+    let mut bad = Vec::new();
+    std::thread::scope(|s| {
+        let all: Vec<_> = files.iter().map(|f| s.spawn(move || (f, check(f)))).collect();
+        bad.extend(all.into_iter().filter_map(|t| t.join().unwrap().1).collect::<Vec<_>>());
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+
+    fn check(path: &std::path::Path) -> Option<String> {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let again = |text: &str| -> Result<String, String> {
+            let m = zeus_ll::read(text.as_bytes())?;
+            verify(&m)?;
+            Ok(print(&m))
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let out = match again(&text) {
+            Ok(o) => o,
+            Err(e) => return Some(format!("{name}: {e}")),
+        };
+        if let Err(e) = again(&out) {
+            return Some(format!("{name}, printed and read again: {e}"));
+        }
+        through_llvm(&out, name)?;
+        let first = text.lines().next()?;
+        let want: i32 = first.rsplit_once("Returns ")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        let got = tool("lli")?.arg(tmp(&format!("{name}.ll"))).output().unwrap().status.code();
+        (got != Some(want & 255)).then(|| format!("{name}: returns {got:?}, not {want}"))
+    }
+}

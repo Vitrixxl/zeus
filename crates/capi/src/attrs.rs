@@ -12,6 +12,8 @@ pub enum AttrVal {
     Int(u64),
     Ty(T),
     Str(Box<[u8]>, Box<[u8]>),
+    /// What is between the parentheses, kept as it is.
+    Text(Box<[u8]>),
     /// Bits, then low and high bound.
     Range(u32, Box<[u64]>, Box<[u64]>),
 }
@@ -175,6 +177,9 @@ pub fn write(out: &mut Vec<u8>, a: A, in_group: bool, types: &mut dyn FnMut(&mut
                 out.push(b')');
             }
         }
+        AttrVal::Text(t) => {
+            let _ = write!(out, "{name}({})", String::from_utf8_lossy(t));
+        }
         AttrVal::Range(bits, lo, hi) => {
             let _ = write!(out, "{name}(i{bits} ");
             let s = |w: &[u64]| crate::big::to_signed_string(w, *bits);
@@ -197,8 +202,7 @@ pub fn write(out: &mut Vec<u8>, a: A, in_group: bool, types: &mut dyn FnMut(&mut
                     second => write!(out, "allocsize({},{second})", n >> 32),
                 },
                 "allockind" => {
-                    let names = ["alloc", "realloc", "free", "uninitialized", "zeroed", "aligned"];
-                    let list: Vec<&str> = (0..6).filter(|i| n >> i & 1 != 0).map(|i| names[i]).collect();
+                    let list: Vec<&str> = (0..6).filter(|i| n >> i & 1 != 0).map(|i| ALLOC_KINDS[i]).collect();
                     write!(out, "allockind(\"{}\")", list.join(","))
                 }
                 "memory" => write!(out, "memory({})", memory(n)),
@@ -222,9 +226,11 @@ fn memory(n: u64) -> String {
     if other != 0 || (0..3).all(|l| at(l) == other) && (4..6).all(|l| at(l) == other) {
         out.push(MODREF[other].to_string());
     }
-    for (l, name) in ["argmem", "inaccessiblemem", "errnomem", "", "target_mem0", "target_mem1"].iter().enumerate() {
-        if l != 3 && at(l as u32) != other {
-            out.push(format!("{name}: {}", MODREF[at(l as u32)]));
+    let same = at(4) == at(5);
+    let targets = if same { [(4, "target_mem"), (3, "")] } else { [(4, "target_mem0"), (5, "target_mem1")] };
+    for (l, name) in [(0, "argmem"), (1, "inaccessiblemem"), (2, "errnomem")].into_iter().chain(targets) {
+        if l != 3 && at(l) != other {
+            out.push(format!("{name}: {}", MODREF[at(l)]));
         }
     }
     out.join(", ")
@@ -240,12 +246,12 @@ fn captures(n: u64) -> String {
         }
         if c & 12 == 4 {
             v.push("read_provenance");
-        } else if c & 8 != 0 {
+        } else if c & 12 == 12 {
             v.push("provenance");
         }
-        if v.is_empty() { "none".into() } else { v.join(", ") }
+        if c == 0 { "none".into() } else { v.join(", ") }
     };
-    let (other, ret) = (n & 15, n >> 4 & 15);
+    let (other, ret) = (n >> 4 & 15, n & 15);
     let mut out = Vec::new();
     if other != 0 || ret == other {
         out.push(part(other));
@@ -260,14 +266,8 @@ pub fn fpclass(mut m: u32) -> String {
     if m == 0 {
         return "none".into();
     }
-    if m & 1023 == 1023 {
-        return "all".into();
-    }
     let mut out = Vec::new();
-    for (bits, name) in [
-        (3, "nan"), (1, "snan"), (2, "qnan"), (516, "inf"), (4, "ninf"), (512, "pinf"), (96, "zero"), (32, "nzero"),
-        (64, "pzero"), (144, "sub"), (16, "nsub"), (128, "psub"), (264, "norm"), (8, "nnorm"), (256, "pnorm"),
-    ] {
+    for (bits, name) in CLASSES {
         if m & bits == bits {
             out.push(name);
             m &= !bits;
@@ -277,7 +277,7 @@ pub fn fpclass(mut m: u32) -> String {
 }
 
 fn denormal(n: u64) -> String {
-    let kind = |k: u64| ["ieee", "preservesign", "positivezero", "dynamic"][(k & 3) as usize];
+    let kind = |k: u64| DENORMALS[(k & 3) as usize];
     let pair = |p: u64| {
         let (o, i) = (kind(p >> 2), kind(p));
         if o == i { o.to_string() } else { format!("{o}|{i}") }
@@ -286,9 +286,79 @@ fn denormal(n: u64) -> String {
     if def == float { pair(def) } else { format!("{}, float: {}", pair(def), pair(float)) }
 }
 
-/// Encodings used when attributes are made here.
-pub mod mem {
-    pub const NONE: u64 = 0;
-    pub const ARG_READ: u64 = 1;
-    pub const ARG_WRITE: u64 = 2;
+pub fn parse_memory(s: &str) -> Result<u64, String> {
+    let modref = |s: &str| MODREF.iter().position(|m| *m == s.trim()).map(|i| i as u64).ok_or("expected memory effects");
+    let mut all = 0;
+    let mut out = [None; 6];
+    for part in s.split(',') {
+        match part.split_once(':') {
+            None => all = modref(part)?,
+            Some((k, v)) => {
+                let v = modref(v)?;
+                match k.trim() {
+                    "argmem" => out[0] = Some(v),
+                    "inaccessiblemem" => out[1] = Some(v),
+                    "errnomem" => out[2] = Some(v),
+                    "target_mem" => (out[4], out[5]) = (Some(v), Some(v)),
+                    "target_mem0" => out[4] = Some(v),
+                    "target_mem1" => out[5] = Some(v),
+                    _ => return Err("expected memory location".into()),
+                }
+            }
+        }
+    }
+    Ok(out.iter().enumerate().map(|(i, v)| v.unwrap_or(all) << (2 * i)).sum())
+}
+pub fn parse_captures(s: &str) -> Result<u64, String> {
+    let (mut other, mut ret, mut in_ret) = (0, None, false);
+    for part in s.split(',') {
+        let mut p = part.trim();
+        if let Some(r) = p.strip_prefix("ret:") {
+            in_ret = true;
+            ret = Some(0);
+            p = r.trim();
+        }
+        let v = match p {
+            "none" => 0,
+            "address_is_null" => 1,
+            "address" => 3,
+            "read_provenance" => 4,
+            "provenance" => 12,
+            _ => return Err("expected one of 'none', 'address', 'address_is_null', 'provenance' or 'read_provenance'".into()),
+        };
+        if in_ret { ret = ret.map(|r| r | v) } else { other |= v }
+    }
+    Ok(other << 4 | ret.unwrap_or(other))
+}
+const CLASSES: [(u32, &str); 16] = [
+    (1023, "all"), (3, "nan"), (1, "snan"), (2, "qnan"), (516, "inf"), (4, "ninf"), (512, "pinf"), (96, "zero"), (32, "nzero"),
+    (64, "pzero"), (144, "sub"), (16, "nsub"), (128, "psub"), (264, "norm"), (8, "nnorm"), (256, "pnorm"),
+];
+pub fn parse_fpclass(s: &str) -> Result<u64, String> {
+    if let Ok(n) = s.trim().parse() {
+        return Ok(n);
+    }
+    s.split_whitespace().try_fold(0, |m, w| match CLASSES.iter().find(|c| c.1 == w) {
+        Some(c) => Ok(m | c.0 as u64),
+        None => Err("expected nofpclass test mask".into()),
+    })
+}
+const ALLOC_KINDS: [&str; 6] = ["alloc", "realloc", "free", "uninitialized", "zeroed", "aligned"];
+pub fn parse_allockind(s: &str) -> Result<u64, String> {
+    s.split(',').filter(|w| !w.is_empty()).try_fold(0, |m, w| match ALLOC_KINDS.iter().position(|k| *k == w.trim()) {
+        Some(i) => Ok(m | 1 << i),
+        None => Err(format!("unknown allockind {w}")),
+    })
+}
+const DENORMALS: [&str; 4] = ["ieee", "preservesign", "positivezero", "dynamic"];
+pub fn parse_denormal(s: &str) -> Result<u64, String> {
+    let one = |s: &str| DENORMALS.iter().position(|k| *k == s.trim()).map(|i| i as u64).ok_or("expected denormal mode");
+    let pair = |s: &str| -> Result<u64, String> {
+        let (a, b) = s.split_once('|').unwrap_or((s, s));
+        Ok(one(a)? << 2 | one(b)?)
+    };
+    let mut parts = s.split(',');
+    let def = pair(parts.next().unwrap_or(""))?;
+    let float = parts.next().and_then(|p| p.trim().strip_prefix("float:").map(pair)).transpose()?.unwrap_or(def);
+    Ok(def | float << 4)
 }

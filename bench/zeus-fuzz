@@ -1,0 +1,6 @@
+#!/bin/sh
+# Random programs to find wrong code and crashes. `bench/zeus-fuzz --help`
+root="$(cd "$(dirname "$0")/.." && pwd)"
+export ZEUS_ROOT="$root"
+cargo build -q --release --manifest-path "$root/bench/runner/Cargo.toml" --target-dir "$root/target/bench/runner" || exit 1
+exec "$root/target/bench/runner/release/fuzz" "$@"

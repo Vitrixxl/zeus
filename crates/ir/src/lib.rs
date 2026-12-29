@@ -11,6 +11,7 @@ mod print;
 mod target;
 mod ty;
 pub mod util;
+mod verify;
 
 pub use cfg::*;
 pub use freq::*;
@@ -20,3 +21,4 @@ pub use module::*;
 pub use print::*;
 pub use target::*;
 pub use ty::*;
+pub use verify::*;

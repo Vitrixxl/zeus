@@ -56,12 +56,12 @@ pub struct Abbrev {
 /// Abbreviations given by the BLOCKINFO block, by block id.
 #[derive(Default)]
 pub struct BlockInfo {
-    blocks: Vec<(u32, Vec<Abbrev>)>,
+    blocks: [Vec<Abbrev>; 32],
 }
 
 impl BlockInfo {
     pub fn get(&self, id: u32) -> &[Abbrev] {
-        self.blocks.iter().find(|b| b.0 == id).map_or(&[], |b| &b.1)
+        self.blocks.get(id as usize).map_or(&[], |b| b)
     }
 }
 
@@ -101,7 +101,15 @@ pub struct Block<'i> {
     own: Vec<Abbrev>,
 }
 
-impl Block<'_> {
+impl<'i> Block<'i> {
+    /// Shape of each abbreviation number, for the ones all blocks of that kind share.
+    pub fn shapes(shared: &[Abbrev]) -> [Shape; 32] {
+        let mut out = [Shape::Other; 32];
+        for (o, a) in out[4..].iter_mut().zip(shared) {
+            *o = a.shape();
+        }
+        out
+    }
     pub const TOP: Block<'static> = Block { width: 2, end: usize::MAX, shared: &[], own: Vec::new() };
     #[inline(always)]
     fn abbrev(&self, id: u32) -> Option<&Abbrev> {
@@ -117,6 +125,96 @@ pub struct Sub {
     width: u32,
     pub start: usize,
     pub end: usize,
+}
+
+/// A record whose abbreviation is one of those LLVM always writes: read from a single word, without the [`Rec`]. The numbers are
+/// widths of fixed fields. An abbreviation of another shape, or a value too large, goes the general way.
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
+pub enum Shape {
+    #[default]
+    Other,
+    Load(u32),
+    Store,
+    /// Flags, type; then an array of values.
+    Gep(u32, u32),
+    Br,
+    CondBr,
+    /// Width of the predicate.
+    Cmp(u32),
+    /// Type, operation.
+    Cast(u32, u32),
+    Bin(u32),
+    BinFlags(u32, u32),
+    RetVoid,
+    Ret,
+    Unreachable,
+}
+
+impl Abbrev {
+    pub fn shape(&self) -> Shape {
+        use Kind::*;
+        let Some((&Field { kind: Literal, literal: code, .. }, rest)) = self.fields.split_first() else { return Shape::Other };
+        let f: Vec<(Kind, u32)> = rest.iter().map(|f| (f.kind, f.width as u32)).collect();
+        const V: (Kind, u32) = (Vbr, 6);
+        // Together with a few small numbers, they must fit in the 57 bits read at once.
+        let ok = |w: u32| w <= 24;
+        match (code, &f[..]) {
+            (20, &[V, (Fixed, t), (Vbr, 4), (Fixed, 1)]) if ok(t) => Shape::Load(t),
+            (44, &[V, V, (Vbr, 4), (Fixed, 1)]) => Shape::Store,
+            (43, &[(Fixed, n), (Fixed, t), (Array, 0), V]) if ok(n + t) => Shape::Gep(n, t),
+            (11, &[V]) => Shape::Br,
+            (11, &[V, V, V]) => Shape::CondBr,
+            (28, &[V, V, (Fixed, p)]) if ok(p) => Shape::Cmp(p),
+            (3, &[V, (Fixed, t), (Fixed, o)]) if ok(t + o) => Shape::Cast(t, o),
+            (2, &[V, V, (Fixed, o)]) if ok(o) => Shape::Bin(o),
+            (2, &[V, V, (Fixed, o), (Fixed, n)]) if ok(o + n) => Shape::BinFlags(o, n),
+            (10, &[]) => Shape::RetVoid,
+            (10, &[V]) => Shape::Ret,
+            (15, &[]) => Shape::Unreachable,
+            _ => Shape::Other,
+        }
+    }
+}
+
+/// Fields read one after the other from a word already in a register.
+#[derive(Copy, Clone, Default)]
+pub struct Word {
+    bits: u64,
+    used: u32,
+}
+
+impl Word {
+    #[inline(always)]
+    pub fn fixed(&mut self, n: u32) -> u64 {
+        let v = self.bits & ((1 << n) - 1);
+        self.bits >>= n;
+        self.used += n;
+        v
+    }
+    /// A VBR6 of four pieces at most. A longer one makes [`Word::fits`] false.
+    #[inline(always)]
+    pub fn vbr6(&mut self) -> u64 {
+        let end = (!self.bits & 0x82_0820).trailing_zeros();
+        let w = self.bits & (1u64.wrapping_shl(end)).wrapping_sub(1);
+        self.bits = self.bits.wrapping_shr(end + 1);
+        self.used += end + 1;
+        let w = (w & 0x01_f01f) | (w & 0x7c_07c0) >> 1;
+        (w & 0x3ff) | (w & 0x3f_f000) >> 2
+    }
+    /// A VBR4 of two pieces at most, likewise.
+    #[inline(always)]
+    pub fn vbr4(&mut self) -> u64 {
+        let end = (!self.bits & 0x88).trailing_zeros();
+        let w = self.bits & (1u64.wrapping_shl(end)).wrapping_sub(1);
+        self.bits = self.bits.wrapping_shr(end + 1);
+        self.used += end + 1;
+        (w & 7) | (w & 0x70) >> 1
+    }
+    /// Did everything come from the bits that were there?
+    #[inline(always)]
+    pub fn fits(&self) -> bool {
+        self.used <= 57
+    }
 }
 
 pub enum Entry {
@@ -159,6 +257,17 @@ impl<'a> Cursor<'a> {
             w[..n].copy_from_slice(&rest[..n]);
         }
         u64::from_le_bytes(w)
+    }
+    /// The next bits, starting with the number of an abbreviation, which is given apart.
+    #[inline(always)]
+    pub fn word(&self, block: &Block) -> (usize, Word) {
+        let mut w = Word { bits: self.peek(), used: 0 };
+        (w.fixed(block.width) as usize, w)
+    }
+    /// Goes past what was read from a word.
+    #[inline(always)]
+    pub fn take(&mut self, w: Word) {
+        self.pos += w.used as usize;
     }
     /// `n` is 32 at most.
     #[inline(always)]
@@ -215,6 +324,36 @@ impl<'a> Cursor<'a> {
         let w = (w & (0x1f * G12)) | (w & (0x7c0 * G12)) >> 1;
         let w = (w & (0x3ff * G24)) | (w & (0x3f_f000 * G24)) >> 2;
         (w & 0xf_ffff) | (w & 0xf_ffff << 24) >> 4
+    }
+    /// Fills `out` with VBR6 fields. All those that end in a word are found at once, from their last pieces: nothing waits for the
+    /// length of the field before.
+    #[inline(always)]
+    fn many_vbr6(&mut self, out: &mut [std::mem::MaybeUninit<u64>]) {
+        const STOPS: u64 = 0x820 * (1 | 1 << 12 | 1 << 24 | 1 << 36);
+        const G12: u64 = 1 | 1 << 12 | 1 << 24 | 1 << 36;
+        const G24: u64 = 1 | 1 << 24;
+        let mut out = out.iter_mut();
+        while !out.as_slice().is_empty() {
+            let w = self.peek();
+            let mut stops = !w & STOPS;
+            if stops == 0 {
+                let v = self.vbr_long(6);
+                out.next().unwrap().write(v);
+                continue;
+            }
+            let mut start = 0;
+            while stops != 0 {
+                let Some(o) = out.next() else { break };
+                let end = stops.trailing_zeros();
+                stops &= stops - 1;
+                let v = (w & ((1 << end) - 1)) >> start;
+                start = end + 1;
+                let v = (v & (0x1f * G12)) | (v & (0x7c0 * G12)) >> 1;
+                let v = (v & (0x3ff * G24)) | (v & (0x3f_f000 * G24)) >> 2;
+                o.write((v & 0xf_ffff) | (v & 0xf_ffff << 24) >> 4);
+            }
+            self.pos += start as usize;
+        }
     }
     fn align(&mut self) {
         self.pos = (self.pos + 31) & !31;
@@ -289,7 +428,11 @@ impl<'a> Cursor<'a> {
         let mut fields = Vec::new();
         for i in 0..n {
             self.check()?;
+            let in_array = matches!(fields.last(), Some(Field { kind: Kind::Array, .. }));
             if self.fixed(1) != 0 {
+                if in_array {
+                    return truncated();
+                }
                 fields.push(Field { kind: Kind::Literal, width: 0, literal: self.vbr(8) });
                 continue;
             }
@@ -318,7 +461,6 @@ impl<'a> Cursor<'a> {
                 Kind::Blob => i > 0 && i + 1 == n,
                 _ => true,
             };
-            let in_array = matches!(fields.last(), Some(Field { kind: Kind::Array, .. }));
             if !ok || (in_array && !matches!(f.kind, Kind::Fixed | Kind::Vbr | Kind::Char6)) {
                 return truncated();
             }
@@ -341,11 +483,8 @@ impl<'a> Cursor<'a> {
             return truncated();
         }
         rec.v.reserve(n);
-        let out = &mut rec.v.spare_capacity_mut()[..n];
-        for o in out {
-            o.write(self.vbr6());
-        }
-        // SAFETY: the loop above wrote the first `n` elements.
+        self.many_vbr6(&mut rec.v.spare_capacity_mut()[..n]);
+        // SAFETY: that wrote the first `n` elements.
         unsafe { rec.v.set_len(n) };
         Ok(code)
     }
@@ -398,7 +537,10 @@ impl<'a> Cursor<'a> {
         }
         rec.v.reserve(n);
         if f.kind == Kind::Vbr && f.width == 6 {
-            rec.v.extend((0..n).map(|_| self.vbr6()));
+            let had = rec.v.len();
+            self.many_vbr6(&mut rec.v.spare_capacity_mut()[..n]);
+            // SAFETY: that wrote `n` more elements.
+            unsafe { rec.v.set_len(had + n) };
         } else {
             rec.v.extend((0..n).map(|_| self.scalar(f)));
         }
@@ -409,7 +551,7 @@ impl<'a> Cursor<'a> {
     pub fn block_info(&mut self, sub: Sub, info: &mut BlockInfo) -> R<()> {
         self.pos = sub.start;
         let mut rec = Rec::default();
-        let mut current = None;
+        let mut current: Option<usize> = None;
         loop {
             match self.fixed(sub.width) {
                 0 => {
@@ -418,18 +560,16 @@ impl<'a> Cursor<'a> {
                 }
                 2 => {
                     let a = self.define()?;
-                    let Some(i) = current else { return truncated() };
-                    let list: &mut (u32, Vec<Abbrev>) = &mut info.blocks[i];
-                    list.1.push(a);
+                    let Some(id) = current else { return truncated() };
+                    // LLVM has 27 kinds of blocks: those of others are skipped anyway.
+                    if let Some(list) = info.blocks.get_mut(id) {
+                        list.push(a);
+                    }
                 }
                 3 => {
                     // SETBID; the others only give names.
                     if self.plain(&mut rec)? == 1 {
-                        let id = rec.at(0) as u32;
-                        current = Some(info.blocks.iter().position(|b| b.0 == id).unwrap_or_else(|| {
-                            info.blocks.push((id, Vec::new()));
-                            info.blocks.len() - 1
-                        }));
+                        current = Some(rec.at(0) as usize);
                     }
                 }
                 _ => return truncated(),
@@ -460,19 +600,19 @@ pub const fn signed(v: u64) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// Writes fields the way LLVM does, to read them back.
     #[derive(Default)]
-    struct W {
+    pub struct W {
         bits: Vec<bool>,
     }
     impl W {
-        fn fixed(&mut self, v: u64, n: u32) {
+        pub fn fixed(&mut self, v: u64, n: u32) {
             self.bits.extend((0..n).map(|i| v >> i & 1 != 0));
         }
-        fn vbr(&mut self, mut v: u64, n: u32) {
+        pub fn vbr(&mut self, mut v: u64, n: u32) {
             let more = 1 << (n - 1);
             while v >= more {
                 self.fixed(v & (more - 1) | more, n);
@@ -480,7 +620,29 @@ mod tests {
             }
             self.fixed(v, n);
         }
-        fn bytes(&self) -> Vec<u8> {
+        fn align(&mut self) {
+            self.bits.resize(self.bits.len().next_multiple_of(32), false);
+        }
+        /// A block of plain records, inside one whose abbreviation numbers take `width` bits.
+        pub fn block(&mut self, width: u32, id: u64, inside: impl FnOnce(&mut W)) {
+            self.fixed(1, width);
+            self.vbr(id, 8);
+            self.vbr(3, 4);
+            self.align();
+            let mut w = W::default();
+            inside(&mut w);
+            w.fixed(0, 3);
+            w.align();
+            self.fixed(w.bits.len() as u64 / 32, 32);
+            self.bits.extend(w.bits);
+        }
+        pub fn record(&mut self, code: u64, fields: &[u64]) {
+            self.fixed(3, 3);
+            self.vbr(code, 6);
+            self.vbr(fields.len() as u64, 6);
+            fields.iter().for_each(|&f| self.vbr(f, 6));
+        }
+        pub fn bytes(&self) -> Vec<u8> {
             self.bits.chunks(8).map(|c| c.iter().rev().fold(0, |a, &b| a << 1 | b as u8)).collect()
         }
     }

@@ -1,10 +1,167 @@
 //! Loop analysis and optimizations. API: `docs/notes/loops.md`.
 mod an;
 mod brute;
+mod copy;
+mod expand;
 mod expr;
+mod fork;
+pub mod form;
+mod guards;
+mod idiom;
+mod indvars;
+mod licm;
+mod lsr;
 mod range;
+mod rotate;
 pub mod scev;
+mod ssa;
+mod unroll;
+mod unswitch;
 
 pub use an::{Analyses, Cx, NO_LOOP};
+pub use expand::{available, set_phi_from};
 pub use range::Range;
 pub use scev::{Access, Base, Ek, Ex, Exit, Nw, Scev, Trip};
+
+use zeus_ir::{Ctx, Func, Target};
+use zeus_opt::fwd::Fwd;
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// Before the loop nests and the vectorizers.
+    Canon,
+    /// After them.
+    Unroll,
+    /// Last, before instruction selection.
+    Final,
+}
+
+/// The loop passes, with the memory they reuse from one function to the next.
+#[derive(Default)]
+pub struct LoopOpt {
+    se: Scev,
+    fwd: Fwd,
+    copier: copy::Copier,
+    licm: licm::Licm,
+    idiom: idiom::Idiom,
+    uses: Vec<u32>,
+    stack: Vec<zeus_ir::Val>,
+    /// Passes left to run, to find the one that breaks something. `None`: all.
+    pub fuel: Option<u32>,
+    /// Time spent in each pass, when asked for.
+    pub times: Option<Vec<(&'static str, std::time::Duration)>>,
+}
+
+impl LoopOpt {
+    fn go(&mut self) -> bool {
+        match &mut self.fuel {
+            None => true,
+            Some(0) => false,
+            Some(n) => {
+                *n -= 1;
+                true
+            }
+        }
+    }
+    fn timed(&mut self, name: &'static str, run: impl FnOnce(&mut LoopOpt) -> bool) -> bool {
+        if self.times.is_none() {
+            return run(self);
+        }
+        let t = std::time::Instant::now();
+        let r = run(self);
+        let d = t.elapsed();
+        let list = self.times.get_or_insert_default();
+        match list.iter_mut().find(|x| x.0 == name) {
+            Some(x) => x.1 += d,
+            None => list.push((name, d)),
+        }
+        r
+    }
+    /// True if the function changed.
+    pub fn run(&mut self, ctx: &Ctx, f: &mut Func, target: &Target, phase: Phase) -> bool {
+        if f.layout.len() < 2 {
+            return false;
+        }
+        let mut an = Analyses::new(f);
+        if an.loops.loops.is_empty() {
+            return false;
+        }
+        match phase {
+            Phase::Canon => self.canon(ctx, f, &mut an, target),
+            Phase::Unroll => self.unroll(ctx, f, &mut an),
+            Phase::Final => self.last(ctx, f, &mut an),
+        }
+    }
+    fn canon(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses, target: &Target) -> bool {
+        let mut c = self.timed("form", |_| form::run(f, an));
+        if self.go() && self.timed("rotate", |s| rotate::run(ctx, f, an, &mut s.copier, &mut s.fwd)) {
+            c = true;
+            self.timed("guards", |_| fold_guards(f, an));
+            self.timed("form", |_| form::run(f, an));
+        }
+        c |= self.go() && self.timed("licm", |s| s.licm.run(ctx, f, an, &mut s.fwd));
+        for _ in 0..3 {
+            if !self.go() || !self.timed("unswitch", |s| unswitch::run(ctx, f, an, &mut s.copier, &mut s.fwd)) {
+                break;
+            }
+            c = true;
+            self.timed("form", |_| form::run(f, an));
+        }
+        c |= self.go() && self.timed("indvars", |s| indvars::run(ctx, f, an, &mut s.se, &mut s.fwd));
+        if self.go() && self.timed("idiom", |s| s.idiom.run(ctx, f, an, &mut s.se, target)) {
+            c = true;
+            // The loops it emptied go.
+            self.timed("indvars", |s| indvars::run(ctx, f, an, &mut s.se, &mut s.fwd));
+        }
+        c |= self.small_loops(ctx, f, an, unroll::Limits::EARLY);
+        if self.go() && self.timed("split", |s| fork::split_checks(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
+            c = true;
+            self.timed("form", |_| form::run(f, an));
+        }
+        c
+    }    /// Full unrolling and peeling, from the inside out.
+    fn small_loops(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses, lim: unroll::Limits) -> bool {
+        let mut c = false;
+        for _ in 0..3 {
+            if !self.go() || !self.timed("small", |s| unroll::small(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd, lim)) {
+                break;
+            }
+            c = true;
+            self.timed("form", |_| form::run(f, an));
+        }
+        c
+    }
+    fn last(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
+        let mut c = form::run(f, an);
+        if self.go() && self.timed("lsr", |s| lsr::run(ctx, f, an, &mut s.se, &mut s.fwd)) {
+            c = true;
+            self.timed("dce", |s| zeus_opt::dce::dce(ctx, f, &mut s.uses, &mut s.stack));
+        }
+        c
+    }
+    fn unroll(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
+        let mut c = form::run(f, an);
+        if self.go() && self.timed("rotate", |s| rotate::run(ctx, f, an, &mut s.copier, &mut s.fwd)) {
+            c = true;
+            form::run(f, an);
+        }
+        c |= self.small_loops(ctx, f, an, unroll::Limits::LATE);
+        if self.go() && self.timed("runtime", |s| unroll::runtime(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
+            c = true;
+            form::run(f, an);
+        }
+        c
+    }
+}
+
+/// Branches a dominating one decides, and the blocks they led to.
+fn fold_guards(f: &mut Func, an: &mut Analyses) -> bool {
+    let c = guards::run(f, an) && unswitch::fold_branches(f);
+    if c {
+        an.update(f);
+        if form::drop_unreachable(f, an) {
+            an.update(f);
+        }
+    }
+    c
+}

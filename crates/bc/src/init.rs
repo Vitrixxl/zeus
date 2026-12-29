@@ -1,6 +1,7 @@
 //! Constants outside of code: addresses, and the initial bytes of variables.
 use crate::bits::{R, bad};
 use crate::table::{Const, Consts, CstKind, pack};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use zeus_ir::lower::{Cst, Data};
 use zeus_ir::*;
 
@@ -14,9 +15,31 @@ pub enum Global {
     Special,
 }
 
+/// Steps spent on constant expressions, by all threads together. Subexpressions are shared: without a limit on the whole, a small
+/// file could take forever. The sum does not depend on the order things are read in.
+pub struct Work {
+    done: AtomicU64,
+    limit: u64,
+}
+
+impl Work {
+    pub fn new(bytes: usize) -> Work {
+        Work { done: AtomicU64::new(0), limit: if cfg!(test) { 1 << 20 } else { (30 << 20) + 64 * bytes as u64 } }
+    }
+    /// One step more, `depth` calls down.
+    #[inline]
+    pub fn step(&self, depth: u32) -> R<()> {
+        if depth > 250 || self.done.fetch_add(1, Relaxed) > self.limit {
+            return bad("bitcode: constant expressions too complex");
+        }
+        Ok(())
+    }
+}
+
 /// Constants by value id: those of the module, then those of one function.
 #[derive(Copy, Clone)]
 pub struct Space<'s> {
+    pub work: &'s Work,
     pub types: &'s Types,
     pub globals: &'s [Global],
     pub module: &'s Consts,
@@ -30,8 +53,6 @@ pub enum Item<'s> {
     /// With the tables it refers to.
     Cst(Const, &'s Consts),
 }
-
-const DEEP: u32 = 250;
 
 impl<'s> Space<'s> {
     pub fn get(&self, id: u32) -> Option<Item<'s>> {
@@ -66,14 +87,10 @@ impl<'s> Space<'s> {
 
     /// The value of a scalar constant made of symbols and numbers; `None` when it takes instructions to compute it.
     pub fn eval(&self, id: u32) -> R<Option<Cst>> {
-        // Shared subexpressions could make a small file take forever.
-        self.eval_in(id, 0, &mut 100_000)
+        self.eval_in(id, 0)
     }
-    fn eval_in(&self, id: u32, depth: u32, fuel: &mut u32) -> R<Option<Cst>> {
-        if depth > DEEP || *fuel == 0 {
-            return bad("bitcode: constant expression too complex");
-        }
-        *fuel -= 1;
+    fn eval_in(&self, id: u32, depth: u32) -> R<Option<Cst>> {
+        self.work.step(depth)?;
         let Some(item) = self.get(id) else { return bad("bitcode: invalid constant reference") };
         let (c, t) = match item {
             Item::Global(Global::Sym(s)) => return Ok(Some(Cst::sym(s))),
@@ -84,7 +101,7 @@ impl<'s> Space<'s> {
             return Ok(None);
         }
         let bits = c.ty.bits();
-        let mut sub = |id| self.eval_in(id, depth + 1, fuel);
+        let sub = |id| self.eval_in(id, depth + 1);
         Ok(match c.kind {
             CstKind::Null => Some(Cst::Num(0)),
             CstKind::Undef => Some(Cst::Undef),
