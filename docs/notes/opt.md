@@ -48,7 +48,8 @@ to 0.93, awfy-cd +3 %; ms-network-patricia loses 3 %, its branches being predict
 `fold::strict` is the model by the letter, for the tests.
 
 **Later in the evening** (23:00): `borrow.rs` and the undefined bytes of constants (`Ctx::holes`, see `ir.md`). Against clang -O3, before / after: Dhrystone 0.13 / 0.78,
-rs-chess 0.86 / 0.94 (it filled 2 KB for each position), rs-deflate 0.89 / 0.94 (a table of 256 bytes copied to read one). Left in Dhrystone: a loop that ends
+rs-chess 0.86 / 0.94 (it filled 2 KB for each position), rs-deflate 0.89 / 0.94 (a table of 256 bytes copied to read one). `combine::high_product` (Late): `trunc(ext(x) * ext(y) >> 16)` is `pmulhuw`
+(printing floats in rs-json: a third fewer instructions there). Left in Dhrystone: a loop that ends
 after its first turn, known only by reading two constant strings; `loops/brute.rs` runs loops at compile time but reads no memory.
 
 **Two passes of `Phase::Late`** (20:45), each with its own random test in `crates/opt/tests`:

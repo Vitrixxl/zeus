@@ -1,0 +1,4 @@
+Link("ld.lld: error: /home/vitrix/.cache/zeus-fuzz/target/bench/fuzz/run-1534661-6/test.o:(function __zeus_v3_init: .text.unlikely.__zeus_v3_init+0x2): relocation R_X86_64_PC32 out of range: 2488890649 is not in [-2147483648, 2147483647]; references '__zeus_v3'")
+found with: zeus-O2
+replay: bench/zeus-fuzz one yarpgen 1567475081 --config 'zeus-O2'
+reduced: link-yarpgen-1567475081.min.ll

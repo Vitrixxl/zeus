@@ -18,7 +18,7 @@ impl Fwd {
     }
     /// From now on `old` is `new`.
     pub fn set(&mut self, old: Val, new: Val) {
-        debug_assert_ne!(old, new);
+        debug_assert!(self.get(new) != old, "{old:?} and {new:?} stand for each other");
         if self.to.len() <= old.ix() {
             self.to.resize((old.ix() + 1).next_power_of_two(), Val::NONE);
         }

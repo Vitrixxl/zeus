@@ -40,7 +40,27 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 - Compile time, SQLite after SROA, one thread: 663 M instructions, 323 M cycles. Measured 118 ms at 2.75 GHz (loaded machine); 63 ms if at 5.1 GHz.
 - Not done: strlen/memchr loops, splitting a sum in several when unrolling, checks whose counter moves by a variable step, irreducible cycles.
 
-## State and next steps (2026-12-29, 20:05)
+## State and next steps (2026-12-29, 23:15)
+
+**New at 23:00** (with the agent of nest; each has its `.ll` in `tests/perf/`)
+- `widen_tests`: an unsigned test may follow a counter widened by its sign, both sides extended the same way. Before, the test stayed on a `trunc` that no
+  vectorizer reads: tuned-nussinov 0.30 of clang -O3 to 1.33, minigmg +11 %.
+- `web.rs`: numbers that move under a condition (`a[n++] = x` with an `int n`) live in 64 bits. Only for a merge of two sides of an `if`: taking real counters or steps
+  that double broke vectors in atax, oopack, minigmg and oscar.
+- `still.rs`: what is only true of all phis at once. `run`: those that keep their first value (Whetstone's integers, 0.86 to 0.95). `positive`: numbers that stay
+  positive around all the loops, so that `%` and `/` are unsigned (linpack's generator, 0.72 to 0.91).
+- `unroll::small`: a loop of up to 32 turns that reads a table of pointers inside another loop goes before the vectorizers (`reads_table`); LICM runs again after it, and
+  after full unrolling in `Phase::Unroll`: Shootout's matrix 0.70 to 2.4.
+- `unroll::runtime`: loops with one or two branches inside, when the count is a constant of 64 or more. The jump back costs 0.7 cycles more behind a branch (measured). With
+  counts nobody knows, bubblesort was mispredicted five times more (-22 %), huffbench ran 9 % more instructions; puzzle won 23 %: no way found to tell them apart.
+- For `ipo` (not done here): `cost::unrolled` believes in full unrolling up to 4000 units; 1000 is what `Limits::LATE` allows. Stanford's three matrix products 0.44, 0.65,
+  0.73 to 1.28, 1.58, 1.22, rs-skia +3 %, eigen +2 %, ms-minife -4 %.
+- For `opt` (not done here): the float half of `remainder_of_positive_state.ll`.
+- LSR wrote addresses whose base was an integer, and phis of pointers that read one (6 files of the bench, `zeus --verify`): `as_address`, `value`. No wrong result was
+  seen, x64 makes no difference. All the bitcode of the bench (1 650 files) now passes `--verify`.
+
+**Evening before**
+
 
 **New in the evening**: `unroll::nested` removes at once two short loops when the count of the inner one depends on the outer one (`for i in 0..5 { for j in
 i + 1..5 {} }`), up to 300 instructions left, 600 when they are inside another loop. `weigh` no longer counts reads and writes at known places of

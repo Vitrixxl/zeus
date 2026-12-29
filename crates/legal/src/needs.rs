@@ -101,6 +101,7 @@ pub fn inst(ctx: &Ctx, f: &Func, c: Caps, v: Val, parts: Option<&[(u32, u32)]>) 
         Phi => {
             !legal(ty) || ty.is_vec() && f.phi_pairs(v).any(|p| symbols(f, p.0))
         }
+        Freeze if symbols(f, i.va()) => true,
         Freeze => !legal(ty) && !(ty.is_vec() && ty.scalar() == Ty::I1 && native_mask(f, c, i.va(), parts).is_some()),
         ICmp => {
             let t = arg(i.va());
@@ -148,7 +149,7 @@ pub fn inst(ctx: &Ctx, f: &Func, c: Caps, v: Val, parts: Option<&[(u32, u32)]>) 
         }
         PtrToInt | IntToPtr => {
             let from = arg(i.va());
-            !legal(ty) || !legal(from) || ty.is_vec() && ty.bits() != from.bits()
+            !legal(ty) || !legal(from) || ty.is_vec() && ty.bits() != from.bits() || symbols(f, i.va())
         }
         BitCast => {
             let from = arg(i.va());
@@ -186,7 +187,7 @@ pub fn inst(ctx: &Ctx, f: &Func, c: Caps, v: Val, parts: Option<&[(u32, u32)]>) 
             }
             let t = arg(i.va());
             if !t.is_agg() {
-                return !legal(t);
+                return !legal(t) || symbols(f, i.va());
             }
             t != ctx.get_sig(f.sig).ret || !returned(ctx, f, c, i.va()) && !f.op(i.va()).is_const() || parts.is_some_and(|p| p.get(i.a as usize).is_some_and(|p| *p != UNSET))
         }
@@ -259,7 +260,7 @@ fn intrinsic(f: &Func, c: Caps, v: Val) -> bool {
         Fabs | Sqrt | Copysign => !legal || t == Ty::F128 || which == Copysign && t == Ty::F80,
         LRint => !float || t.is_vec(),
         Fma | FMulAdd => !(legal && float && c.fma),
-        _ if math::is_rounding(which) => !(legal && float && c.sse41),
+        _ if math::is_rounding(which) => !(legal && float && (c.sse41 || i.flags.has(Fl::EXACT))),
         Ctpop | Ctlz | Cttz | Bswap | Fshl | Fshr | BitReverse | UCmp | SCmp | SShlSat | UShlSat | Round | LLRint | LRound | LLRound | MinNum
         | MaxNum | Minimum | Maximum | MinimumNum | MaximumNum | Sin | Cos | Tan | Asin | Acos | Atan | Atan2 | Sinh | Cosh | Tanh | Pow | Powi
         | Exp | Exp2 | Exp10 | Log | Log2 | Log10 | Ldexp | Frexp | SinCos | IsFpClass | FpToSiSat | FpToUiSat | Canonicalize | ReduceAdd

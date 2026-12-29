@@ -1412,6 +1412,39 @@ impl Cx<'_> {
         self.bin(i.op, x, y)
     }
 
+    /// `trunc(ext(x) * ext(y) >> 16)` on lanes of 16 bits is one instruction (`_mm_mulhi_epu16`). Only at the end: nobody else knows it.
+    fn high_product(&mut self, a: Val, ty: Ty) -> Option<To> {
+        use Intrinsic::*;
+        let i = *self.f.inst(a);
+        let wide = ty.is_vec() && ty.lanes() == 16;
+        let fits = self.opt.last && ty.is_vec() && ty.scalar() == Ty::I16 && (ty.lanes() == 8 || wide && self.ctx.sym(self.f.sym).feat.has(Feat::AVX2));
+        if !fits || !matches!(i.op, Op::LShr | Op::AShr) || i.ty.scalar() != Ty::I32 || fold::splat(self.f, i.vb()) != Some(16) {
+            return None;
+        }
+        let m = *self.f.inst(i.va());
+        if m.op != Op::Mul || !self.once(a) || !self.once(i.va()) {
+            return None;
+        }
+        // A factor on 16 bits: what was extended, or a constant.
+        let factor = |s: &mut Self, v: Val, op: Op| {
+            let e = *s.f.inst(v);
+            if e.op == op {
+                return (s.f.ty(e.va()) == ty).then(|| e.va());
+            }
+            let k = fold::splat(s.f, v)? as u32;
+            let same = if op == Op::ZExt { k <= 0xffff } else { k as i32 as i16 as i32 == k as i32 };
+            same.then(|| s.int(ty, k as u128 & 0xffff))
+        };
+        let op = [m.va(), m.vb()].into_iter().map(|v| self.f.op(v)).find(|o| matches!(o, Op::ZExt | Op::SExt))?;
+        let (x, y) = (factor(self, m.va(), op)?, factor(self, m.vb(), op)?);
+        let which = match (op == Op::SExt, wide) {
+            (false, false) => X86Pmulhuw128,
+            (false, true) => X86Pmulhuw256,
+            (true, false) => X86Pmulhw128,
+            (true, true) => X86Pmulhw256,
+        };
+        Some(To::Inst(self.intrin(which, ty, &[x, y])))
+    }
     fn trunc(&mut self, i: &Inst) -> R {
         let (a, ty) = (i.va(), i.ty);
         let d = *self.f.inst(a);
@@ -1430,6 +1463,9 @@ impl Cx<'_> {
             }
             let x = self.bin(Op::And, a, one);
             return Some(To::Inst(Inst::icmp(IPred::Ne, x, zero)));
+        }
+        if let Some(x) = self.high_product(a, ty) {
+            return Some(x);
         }
         // Operations whose low bits only depend on the low bits of their operands.
         if self.once(a) && self.narrows(a, ty, 0) {

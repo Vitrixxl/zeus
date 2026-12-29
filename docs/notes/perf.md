@@ -59,6 +59,24 @@ nothing started a vector from divisions and square roots (`independent_divisions
 `trunc <n x i32>` of values already masked to 16 bits still gets a `pslld` and a `psrad` before `packssdw` (legal: tiny-skia's `load_dst_tail`). Doubles repeated on two lanes
 by `pshufd` after a `movaps`, where `unpcklpd` or `movddup` does it (x64).
 
+**Losses of the quiet reference, night of 2026-12-29** (nest and loops; the other crates as of ace992b; speed next to clang -O3, one program at a time):
+
+| Program | Before | After | Cause, and its `.ll` in tests/perf |
+|---|---|---|---|
+| tunedn-, tuned-, poly-nussinov | 0.23, 0.30, 0.90 | 1.04, 1.33, 1.00 | an unsigned test left on 32 bits: no vector (`unsigned_test_of_wide_counter`) |
+| ss-sh-matrix, ss-shpp-matrix | 0.71, 0.77 | 2.37, 1.09 | a loop over a table of rows (`table_of_rows`) |
+| ms-irsmk | 0.71 | 1.03 | 28 places to compare, 54 loads kept at once (`many_streams`) |
+| tsvc-packing-flt, -dbl | 0.77, 0.76 | 1.23, 1.14 | an index that moves under a condition, a jump behind a branch (`conditional_index`) |
+| tsvc-searching-flt | 0.77 | 1.53 | a search of known length (`tests/ll/nest_long_search`) |
+| ss-adobe-loop_unroll | 0.71 | 0.94 | a common factor in a sum (`common_factor`) |
+| ss-linpack-pc | 0.72 | 0.91 | a state that stays positive (`remainder_of_positive_state`) |
+| ss-whetstone | 0.86 | 0.95 | a state that comes back (`state_that_comes_back`) |
+| tunedn-adi, tuned-adi | 0.86, 0.88 | the same | lanes stored one by one and read as a vector: 1.2 million loads that wait |
+| ss-salsa20 | 0.84 | the same | 16 numbers alive for 15 registers (x64); clang has no vector either |
+| ss-st-floatmm, intmm, realmm | 0.44, 0.65, 0.73 | the same | the inliner: 1.28, 1.58, 1.22 with `MOST` at 1000 in `ipo::cost::unrolled`. ms-minife loses 4 % with it |
+
+Also: ms-minigmg 1.13 to 1.25, poly-ludcmp 2.0 to 2.5, awfy-nbody 1.07 to 1.26, ms-nbench 0.93 to 0.98, ms-consumer-lame 1.11 to 1.15. @@LOSS@@
+
 **Run of 20:00** (default subset, 4 at a time, load 8; before the evening's changes / after, against clang -O3): all 1.019 / 1.020; float 1.384 / 1.385, vectors
 1.029 / 1.028, integers 0.957 / 0.951, C++ 0.926 / 0.935, Rust 0.841 / 0.843. The right frequencies (`freq.rs`) gave lulesh +11 % and ms-comd +2 %, and took
 3 % from ms-health and md4c, not looked at. Far more instructions than clang, so the first to look at: himeno 2.7 times, rs-skia 1.9, tramp3d 1.6,

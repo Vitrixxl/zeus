@@ -9,12 +9,15 @@ build and moves the row down. Files are in `tests/fuzz/`.
 The crate comes from `--verify` when a pass leaves invalid IR, else from the first bad pass: the IR after it goes through `clang -O0`. Wrong there: that pass. Right there: `x64`, or `legal` when what
 `crates/legal`'s example makes of it is wrong with clang. "?" when clang is already wrong on the IR before the pass.
 
-Last run (commit c702a34, 20:26 to 20:37 on 2026-12-29): 13 700 programs on archlinux and workstation2; 11 failures there, 9 of them real, all fixed.
-The one before (binary of 15:21): 3 400 programs, 11 failures.
+Last run (commit ace992b, 22:28 to 23:15 on 2026-12-29): 84 100 programs in 45 minutes on the three machines; 25 failures of nine kinds, and 32 programs
+refused for one same reason. All fixed but the link of `link-yarpgen-1567475081`. Before: c702a34 at 20:26, 13 700 programs, 9 bugs; 15:21, 3 400 programs, 11.
 
 ## Open
 
-Nothing known on 2026-12-29 at 23:00. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
+- nest: `__zeus_v3`, the flag that says whether the processor has AVX2, is in `.bss`; behind arrays of more than 2 GB the code cannot reach it
+  (`tests/fuzz/link-yarpgen-1567475081.min.ll`). Moved to `.data` in the working tree, with the agent's changes to `version.rs`.
+
+Nothing else known on 2026-12-29 at 23:20. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
 
 ## Fixed, retested with the binary of 15:21
 
@@ -69,6 +72,8 @@ Nothing known on 2026-12-29 at 23:00. (Slowness is in `perf.md`, what is refused
 | opt | `opt_load_two_headed_cycle.ll` (csmith 1567466065) | a cycle with two entries, one of which goes away: a load ignored what the other block brings. Invalid IR; a wrong value was possible |
 | opt | `opt_wide_constant_load.ll` (csmith 1567463650, 1567432980) | an integer of more than 128 bits read from a constant: stopped |
 | loops | `loops_address_from_null.ll` (yarpgen 1567428576, 1567465241) | LSR: `trunc i64 to ptr` for a counter read as an address built on null |
+| opt | `opt_table_of_itself.ll` (yarpgen 1567442336) | `linear` replaced a value by itself: the compilation never ended |
+| legal | `x64_vector_of_addresses.ll` | `ptrtoint`, `freeze` or `ret` of a constant vector of addresses: refused |
 
 ## Not bugs
 

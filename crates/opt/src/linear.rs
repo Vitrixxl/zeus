@@ -122,8 +122,11 @@ impl Linear {
                 let new = plan.write(ctx, f, v, at, tables);
                 made.push(new);
                 self.depth.resize(f.insts.len(), 0);
-                self.fwd.set(v, new);
-                self.fwd.apply(f);
+                // Already what the bits say: `emit` found it again.
+                if new != v {
+                    self.fwd.set(v, new);
+                    self.fwd.apply(f);
+                }
             }
         }
         self.fwd.reset();
