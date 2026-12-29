@@ -13,6 +13,8 @@ pub struct Summary {
     pub unrolled: u32,
     /// Cost of what one call runs of it: more than `size` with loops, less with branches.
     pub work: f32,
+    /// The part of it that only depends on some parameters: see [`cost::repeated`].
+    pub(crate) repeated: Vec<(u64, f32)>,
     /// Parameters that make it cheaper when something is known of them.
     pub(crate) useful: cost::Useful,
     /// Instructions a copy of it adds, those that cost nothing included.
@@ -111,6 +113,9 @@ impl Summary {
             l => freq[b.ix()] * damp[l as usize],
         };
         (s.size, s.work, s.useful) = cost::body(ctx, f, &cfg.rpo, often);
+        if s.size < cost::HUGE {
+            s.repeated = cost::repeated(ctx, f, &cfg.rpo, often);
+        }
         s.unrolled = cost::unrolled(ctx, f, &cfg.rpo, loops, s.size) - s.size;
         let noalias = |p: &Param| p.attrs.has(ParamAttr::NOALIAS) && !p.attrs.any(ParamAttr::BYVAL);
         if sig.param_attrs.iter().filter(|p| noalias(p)).count() > 0 && s.size < cost::HUGE {

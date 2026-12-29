@@ -4,6 +4,7 @@
 
 ```rust
 let mut l = LoopOpt::default();                       // scratch: one per thread, reused
+l.run(&ctx, &mut f, &target, Phase::Tiny) -> bool;    // before inlining: only unrolls loops of a few constant turns; nothing else changes
 l.run(&ctx, &mut f, &target, Phase::Canon) -> bool;   // before nest: rotate, LICM + promotion + sinking, unswitch, counters (32 to 64 bits, known
                                                       // tests, closed forms, dead loops), fills/copies/bit counts, tiny unrolling, range checks
 l.run(&ctx, &mut f, &target, Phase::Unroll) -> bool;  // after nest: full unrolling, values carried between iterations, runtime unrolling

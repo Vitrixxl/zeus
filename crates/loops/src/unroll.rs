@@ -21,6 +21,7 @@ pub struct Limits {
 }
 
 impl Limits {
+    pub const TINY: Limits = Limits { turns: 8, size: 48, peel: 0 };
     pub const EARLY: Limits = Limits { turns: 8, size: 64, peel: 48 };
     pub const LATE: Limits = Limits { turns: 64, size: 200, peel: 0 };
 }

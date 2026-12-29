@@ -292,6 +292,13 @@ fn optimize(
         guard.pass(ctx, f, "opt", |f| {
             s.opt.run(ctx, f, opt::Phase::Main);
         });
+        let mut shorter = false;
+        guard.pass(ctx, f, "loops tiny", |f| shorter = s.loops.run(ctx, f, target, loops::Phase::Tiny));
+        if shorter {
+            guard.pass(ctx, f, "opt after tiny loops", |f| {
+                s.opt.run(ctx, f, opt::Phase::Main);
+            });
+        }
     };
     let late = |ctx: &Ctx, f: &mut Func, s: &mut Scratch| {
         guard.pass(ctx, f, "loops canon", |f| {

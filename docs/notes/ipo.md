@@ -28,6 +28,11 @@ profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Prof
   A pass that gives a function an address it got as an argument must drop its `ARGMEMONLY`, on the calls too.
 - **Alias scopes**: inlining turns `noalias` parameters into scopes, each declared by a `NoAliasScope` where the body starts.
 - **A removed symbol** becomes an unused external declaration: the object writer must not emit symbols nothing refers to.
+- **What a call does again and again** (`cost::repeated`, `steady_value`, `Slotted` in `bottom.rs`): the work of a body that only depends on arguments that do not
+  change in the loop around the call would leave that loop once inlined. When it is 10 % of the body or more, the call may cost up to 4 times the
+  limit instead of 2.6. Arguments are followed through addresses and loads, stack slots included when they are written elsewhere.
+- **Loops of a few turns are unrolled in `simplify`** (`loops::Phase::Tiny`, called by the driver), before a function is weighed: its real size is then known,
+  and what is copied is smaller. tramp3d compiles in half the time.
 - **Growth**: a caller copies in at most 3 times its own instructions (3000 if small), then small bodies only; see the constants of `bottom.rs`.
 - **`Stats.times`**: (step, elapsed ms, ms spent in the three function pipelines over all threads).
 - **Order**: `run` leaves `m.funcs` in the order to emit them, cold ones last. `X.rest`, `X.cold` and `X.specN` are pieces and copies of X.

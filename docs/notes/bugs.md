@@ -14,7 +14,7 @@ The one before (binary of 15:21): 3 400 programs, 11 failures.
 
 ## Open
 
-Nothing known on 2026-12-29 at 20:50. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
+Nothing known on 2026-12-29 at 21:25. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
 
 ## Fixed, retested with the binary of 15:21
 
@@ -41,6 +41,7 @@ Nothing known on 2026-12-29 at 20:50. (Slowness is in `perf.md`, what is refused
 | nest | (same, no program reaches it: unit test in `sched.rs`) | the turns left at the end of a widened loop could hold fewer iterations than the lanes of the code around an inner loop: iterations written twice or too far |
 | nest | slow-vectorize.ll, crash-yarpgen-1542976766, 1542998611, 1543028806, 1542978331 (`nest_deep_search.ll`) | one cause for the five: up to 1.7 million cost estimates for one nest, the same ones again and again. 1542978331: 242 nests of 6 or 7 loops around one access, no big one. Now 0.1 to 1 s in `vectorize`, with limits listed in `nest.md` |
 | nest | wrong-yarpgen-1560355196 (`nest_version_wide_vector_argument.ll`) | the AVX2 copy of a loop received (or gave back) a vector of 256 bits: baseline code passes it in two registers, AVX2 code expects one. Such a loop gets no copy |
+| ipo | `ipo_errno_is_visible.ll` (sqrt, strtol) | functions that may set errno were said to write only through their arguments: `errno = 0; sqrt(-1); return errno;` gave 0 when the address of errno was asked for once. In a module that names `__errno_location` they may now write any memory. Left out: a module that never names it but receives a pointer to errno. Found by the x64 agent |
 | ipo | wrong-ipo-promoted-wide-vector (`ipo_wide_vector_argument.ll`) | `args.rs` passed the vector a pointer leads to: 256 bits go in two registers for baseline code, in one for a callee with AVX. Found by the nest agent while looking for others like its own |
 | opt | wrong-ir-1560106757, 1560354372 (`opt_fcmp_uno_int.ll`) | `fcmp uno (uitofp x), y` taken for false whatever y is: `x / 0.0` is a NaN for x = 0 |
 | opt | crash-csmith-1559935210 (`opt_dead_cycle_two_heads.ll`), crash-csmith-1560351500 | a cycle with two heads cut off by a constant branch is still visited, with values of blocks already removed: panic in `Dom::dominates` |

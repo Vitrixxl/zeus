@@ -38,6 +38,11 @@ const ROOM: u32 = 3000;
 const MOVED: u32 = 25_000;
 /// All reasons to pay more for a call, together, do not go past that many times the usual limit.
 const MOST: f32 = 2.6;
+/// The same when a good part of the body would leave the loop around the call.
+const MOST_LEAVES: f32 = 4.0;
+const LEAVES: f32 = 0.1;
+/// How much of what could leave a loop does: something in it may write there.
+const BELIEVED: f32 = 0.75;
 /// A body so small that it is hardly more than the call.
 const SMALL: u32 = 100;
 /// Stack a callee may bring into a function that recurses.
@@ -58,6 +63,66 @@ struct Worker<S> {
     /// (callee, previous): which bodies a call came through.
     history: Vec<(u32, u32)>,
     args: Vec<Known>,
+    /// How often the stack slots of the caller are written.
+    slots: Slotted,
+}
+
+/// By stack slot: runs of the block that writes it the most. Good for a function of so many instructions.
+#[derive(Default)]
+struct Slotted {
+    most: Vec<(Val, f32)>,
+    good: usize,
+    /// Instructions that may still be looked at for this caller.
+    left: usize,
+}
+const LOOKS: usize = 1_000_000;
+
+impl Slotted {
+    /// The slot an address leads to.
+    fn root(f: &Func, inl: &mut Inliner, mut v: Val) -> Option<Val> {
+        for _ in 0..8 {
+            v = inl.value(v);
+            match f.op(v) {
+                Op::Alloca => return Some(v),
+                Op::Gep => v = f.inst(v).va(),
+                _ => return None,
+            }
+        }
+        None
+    }
+    /// Is this slot only written by blocks that run `rare` times at most?
+    fn quiet(&mut self, f: &Func, inl: &mut Inliner, slot: Val, rare: f32) -> bool {
+        if self.good != f.insts.len() {
+            if self.left < f.insts.len() {
+                return false;
+            }
+            self.left -= f.insts.len();
+            self.good = f.insts.len();
+            self.most.clear();
+            for v in (0..f.insts.len() as u32).map(Val) {
+                let b = f.block_of(v);
+                let i = f.inst(v);
+                if b.is_none() || matches!(i.op, Op::Load | Op::Gep | Op::Phi | Op::ICmp) {
+                    // (A phi of addresses is a use like another only when something is done with it: too rare to look at.)
+                    if i.op != Op::Phi || b.is_none() {
+                        continue;
+                    }
+                }
+                let marker = i.op == Op::Intrin && matches!(Intrinsic::from(i.sub), Intrinsic::LifetimeStart | Intrinsic::LifetimeEnd);
+                let often = if matches!(i.op, Op::Phi) || i.op == Op::Store && Self::root(f, inl, i.va()).is_some() { f32::MAX } else { inl.freq[b.ix()] };
+                let most = &mut self.most;
+                f.each_operand(v, |o| {
+                    if !marker && f.ty(o).is_ptr() && let Some(s) = Self::root(f, inl, o) {
+                        most.push((s, often));
+                    }
+                });
+            }
+            self.most.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+            self.most.dedup_by_key(|x| x.0);
+        }
+        let k = self.most.binary_search_by_key(&slot, |x| x.0);
+        k.is_ok_and(|k| self.most[k].1 <= rare)
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -357,6 +422,7 @@ impl<S: Default> Worker<S> {
         let freq = Freq::new(ctx, f, &cfg, &loops);
         let (mut size, ..) = cost::body(ctx, f, &cfg.rpo, |_| 1.0);
         self.inl.begin(f, &freq.block);
+        (self.slots.good, self.slots.left) = (0, LOOKS);
         // Room for copies. A function with one caller moves in: it adds nothing to the program.
         let insts: usize = f.layout.iter().map(|&b| f.block_insts(b).count()).sum();
         let room = (insts as u32).saturating_mul(GROWTH).max(ROOM);
@@ -495,9 +561,14 @@ impl<S: Default> Worker<S> {
         // What the arguments bring.
         self.args.clear();
         let mut worth = false;
+        // Arguments computed much less often than the call runs: the same from one call to the next.
+        let mut steady = 0u64;
         for n in 0..f.args(p.call).len().min(64) {
             let a = f.args(p.call)[n];
             let a = self.inl.value(a);
+            if n < 63 && freq >= 4.0 && f.op(a) != Op::Alloca && steady_value(f, &mut self.inl, &mut self.slots, a, freq / 4.0, 4) {
+                steady |= 1 << n;
+            }
             let known = argument(f, &mut self.inl, a);
             let useful = match known {
                 Known::Nothing => false,
@@ -510,16 +581,25 @@ impl<S: Default> Worker<S> {
         // The part of one call's work that goes away, from what is left of the body: a call is nothing next to a long loop, but
         // a lot next to a test that often returns at once.
         // Paying more than usual is for code that runs many times.
-        let generous = if freq >= 4.0 || runs.is_some_and(|n| n >= sh.hot) { 2.0 } else { 1.0 };
+        let leaves = BELIEVED * s.repeated.iter().filter(|r| r.0 & !steady == 0).map(|r| r.1).sum::<f32>();
+        let many = freq >= 4.0 && leaves >= LEAVES * s.work;
+        let generous = if many {
+            3.0
+        } else if freq >= 4.0 || runs.is_some_and(|n| n >= sh.hot) {
+            2.0
+        } else {
+            1.0
+        };
+        let most = if many { MOST_LEAVES } else { MOST };
         let slot = self.args.iter().any(|a| matches!(a, Known::Slot(..))) && worth;
         let bound = |left: u32, straight: bool| -> u32 {
-            let saved = overhead as f32 + s.work * (1.0 - left as f32 / s.size.max(1) as f32);
+            let saved = overhead as f32 + leaves + (s.work - leaves) * (1.0 - left as f32 / s.size.max(1) as f32);
             let part = saved / (s.work + overhead as f32);
             let mut l = limit as f32 * (part / USUAL_GAIN).clamp(0.4, generous);
             if straight {
                 l *= 1.5;
             }
-            l = l.min((sh.opts.inline_limit as f32 * MOST).max(limit as f32));
+            l = l.min((sh.opts.inline_limit as f32 * most).max(limit as f32));
             if only && (part >= 0.02 || slot || s.size <= SMALL_ONLY) {
                 l += ONLY_CALL as f32;
             }
@@ -551,6 +631,31 @@ enum Full {
 /// Is there one call to this function in the whole program? Its body then goes there, and nowhere else.
 fn moves<F>(sh: &Shared<F>, callee: u32) -> bool {
     sh.cg.ncalls[callee as usize] == 1 && !sh.cg.escapes[callee as usize]
+}
+
+/// Is this value computed in a block that runs `rare` times at most, or only from such values? What is read in the stack slots of the caller
+/// (often an object just inlined, not yet split) must not be written more often either.
+fn steady_value(f: &Func, inl: &mut Inliner, slots: &mut Slotted, v: Val, rare: f32, depth: u32) -> bool {
+    let i = *f.inst(v);
+    let b = f.block_of(v);
+    if b.is_none() || inl.freq[b.ix()] <= rare {
+        return true;
+    }
+    let load = i.op == Op::Load && !i.flags.has(Fl::VOLATILE) && i.mem().order == Order::NotAtomic;
+    if depth == 0 || !(i.op.is_pure() || load) {
+        return false;
+    }
+    if load && let Some(slot) = Slotted::root(f, inl, i.va()) {
+        return slots.quiet(f, inl, slot, rare);
+    }
+    let mut ok = true;
+    f.each_operand(v, |o| {
+        if ok {
+            let o = inl.value(o);
+            ok = steady_value(f, inl, slots, o, rare, depth - 1);
+        }
+    });
+    ok
 }
 
 /// What is known of an argument. The number of a slot is filled in by the caller.

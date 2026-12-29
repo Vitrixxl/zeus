@@ -29,6 +29,8 @@ use zeus_opt::fwd::Fwd;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Phase {
+    /// Before a function goes into its callers: only loops of a few turns, unrolled.
+    Tiny,
     /// Before the loop nests and the vectorizers.
     Canon,
     /// After them.
@@ -97,6 +99,7 @@ impl LoopOpt {
         let mut an = std::mem::take(&mut self.an);
         let c = an.find_loops(f)
             && match phase {
+                Phase::Tiny => self.tiny(ctx, f, &mut an),
                 Phase::Canon => self.canon(ctx, f, &mut an, target),
                 Phase::Unroll => self.unroll(ctx, f, &mut an),
                 Phase::Final => self.last(ctx, f, &mut an),
@@ -142,6 +145,15 @@ impl LoopOpt {
             self.timed("form", |_| form::run(f, an));
         }
         c
+    }
+    /// Loops of a few turns known in advance: gone before anybody weighs the function.
+    fn tiny(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
+        let short = |l| zeus_ir::constant_trips(f, &an.loops, l).is_some_and(|t| t.0 <= unroll::Limits::TINY.turns);
+        if !(0..an.loops.loops.len() as u32).any(short) {
+            return false;
+        }
+        let c = self.timed("form", |_| form::run(f, an));
+        self.small_loops(ctx, f, an, unroll::Limits::TINY) | c
     }
     /// Short loops around loops whose count depends on them: both go.
     fn nested(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {

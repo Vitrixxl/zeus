@@ -78,5 +78,12 @@ went back to its switch at each character (`automaton.rs`); the rest is `matrix_
 vectors between them where clang keeps them in registers (`evenly_spaced_2_stop_gradient`, `load_dst_tail`, `source_over_rgba`). Start from inlining and SROA of the
 by-reference arguments.
 
+**ms-tramp3d, 0.65 to 0.94** (21:20). clang puts the small functors in the loops over the grid, Zeus called them at each cell. Three causes in the inliner, see
+`ipo.md`: it did not count the work that would leave the loop, it did not see that arguments read in an object just inlined do not change, and it
+weighed loops of three turns before they were unrolled.
+
+**Run of 21:20** (default subset, load 17, 670fa62 / with this): all 1.042 / 1.049, C++ 0.944 / 0.977, integers 0.966 / 0.964, Rust 0.904 / 0.906, float 1.384 / 1.383,
+vectors 1.057 / 1.059. For memory, the first evening's start: 1.020.
+
 **To take up again**: not looked at yet, worst first (20:00): ms-tramp3d 0.63, rs-skia 0.65, himeno 0.67, tsvc-packing 0.77, coremark 0.77, map-tree 0.84,
 rs-wasmi 0.85, rs-chess 0.85, stb-image 0.87, rs-json 0.88, rs-deflate 0.88, llama2 0.88, rs-regex 0.89, js-richards 0.89. `bench/zeus-hot PROGRAM O3` then `… zeus` shows both hot loops.

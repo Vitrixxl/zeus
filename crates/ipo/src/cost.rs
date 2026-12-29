@@ -118,6 +118,41 @@ pub(crate) fn body(ctx: &Ctx, f: &Func, rpo: &[Block], freq: impl Fn(Block) -> f
     (size, work, useful)
 }
 
+/// The work of one call that only depends on some parameters, loads included: (parameters, work). In a loop where these do not change, it is
+/// done again at each call, and once when the body is there.
+pub(crate) fn repeated(ctx: &Ctx, f: &Func, rpo: &[Block], freq: impl Fn(Block) -> f32) -> Vec<(u64, f32)> {
+    /// Depends on something else.
+    const VARIES: u64 = 1 << 63;
+    const MOST: usize = 12;
+    let mut from = vec![0u64; f.insts.len()];
+    for (v, i) in f.insts.iter().enumerate().filter(|x| x.1.op == Op::Param) {
+        from[v] = if i.a < 63 { 1 << i.a } else { VARIES };
+    }
+    let mut out: Vec<(u64, f32)> = Vec::new();
+    for &b in rpo {
+        for v in f.block_insts(b) {
+            let i = f.inst(v);
+            let same = i.op.is_pure()
+                || i.op == Op::Load && !i.flags.has(Fl::VOLATILE) && i.mem().order == Order::NotAtomic
+                || i.op == Op::Intrin && Intrinsic::from(i.sub).is_pure();
+            let mut m = if same { 0 } else { VARIES };
+            f.each_operand(v, |o| m |= from[o.ix()]);
+            from[v.ix()] = m;
+            if m & VARIES != 0 || m == 0 {
+                continue;
+            }
+            let w = unit(ctx, f, v) as f32 * freq(b);
+            match out.iter().position(|x| x.0 == m) {
+                Some(k) => out[k].1 += w,
+                None if out.len() < MOST => out.push((m, w)),
+                None => {}
+            }
+        }
+    }
+    out.retain(|x| x.1 > 0.0);
+    out
+}
+
 /// Loops that run a small constant number of times end up unrolled: what a body costs then, when that stays reasonable.
 pub(crate) fn unrolled(ctx: &Ctx, f: &Func, rpo: &[Block], loops: &Loops, size: u32) -> u32 {
     const MOST: u64 = 4000;

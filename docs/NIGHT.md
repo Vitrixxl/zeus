@@ -23,7 +23,7 @@ says who does what, what must be green, and how to stop. When a step is done, ch
 | 6 | Everything of 1 to 5 together: gate, torture, unit, then an hour of random programs | coordinator | the three machines | suites done, nothing wrong, 341 of 341 programs link and are right. Ten minutes of random programs: 13 700, nine bugs, all fixed. The hour is still to do |
 | 7 | Quiet reference: `zeus-bench --all`, kept in `bench/results/<date>-reference.json`. All the agents stopped, theia not running here | coordinator | this PC, cores 0-7 | |
 | 8 | Integer code: coremark (IR), js-richards and ms-comd (x64), himeno and blake3 (what x64 makes of Zeus's own IR) | coordinator, agent x64; agent nest on rs-nbody and "never slower" | this PC | coremark done, 0.77 to 0.99. The agents are at work since 20:22 |
-| 9 | C++ and Rust: rs-skia 0.65, tramp3d 0.66, then the list at the end of `docs/notes/perf.md` | agents opt, ipo | this PC | |
+| 9 | C++ and Rust: rs-skia 0.65, tramp3d 0.66, then the list at the end of `docs/notes/perf.md` | coordinator, agent nest | this PC | tramp3d 0.94, rs-skia 0.90, rs-nbody 1.09. Next: rs-wasmi, rs-chess, stb-image, rs-regex |
 
 Steps 8 and 9 start from the numbers of step 7, not from those of the first day, which were taken on a loaded machine.
 

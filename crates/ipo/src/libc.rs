@@ -214,10 +214,14 @@ const ERRNO_READERS: [&[u8]; 14] = [
 /// Writes on every known library function, and on the calls to them, what it does. `whole`: the module is the whole program.
 pub fn annotate(m: &mut Module, whole: bool, threads: usize) -> bool {
     let mut uses_errno = !whole;
+    // This module knows where errno is: for it, a function that sets errno writes memory like any other. (Elsewhere, nothing but a pointer to
+    // errno received from another module could see it: not looked for.)
+    let mut has_errno = false;
     let mut new_handler = !whole;
     for s in &m.ctx.syms {
         let name = m.ctx.bytes(s.name);
         uses_errno |= ERRNO_READERS.contains(&name);
+        has_errno |= matches!(name, b"__errno_location" | b"errno" | b"__error" | b"_errno");
         // A replaced operator new or delete, or a handler, can do anything.
         new_handler |= name.starts_with(b"_ZSt15set_new_handler")
             || !s.is_decl() && (name.starts_with(b"_Zn") || name.starts_with(b"_Zd")) && table().contains_key(name);
@@ -255,6 +259,7 @@ pub fn annotate(m: &mut Module, whole: bool, threads: usize) -> bool {
                 'w' => FnAttr::WILLRETURN,
                 'n' => FnAttr::READNONE,
                 'r' => FnAttr::READONLY,
+                'e' | 'E' if has_errno => FnAttr::NONE,
                 'a' | 'e' => FnAttr::ARGMEMONLY,
                 // A math function that may set errno: nothing else, so pure when nobody looks.
                 'E' if !uses_errno => FnAttr::READNONE,
