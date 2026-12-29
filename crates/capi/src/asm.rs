@@ -2,7 +2,7 @@
 //! a compiler that goes through `as` works; it is not made to be read.
 use std::fmt::Write;
 
-struct Elf<'a>(&'a [u8]);
+pub struct Elf<'a>(&'a [u8]);
 
 impl<'a> Elf<'a> {
     fn n(&self, at: usize, len: usize) -> usize {
@@ -12,32 +12,80 @@ impl<'a> Elf<'a> {
         let r = self.0.get(at..).unwrap_or(&[]);
         std::str::from_utf8(&r[..r.iter().position(|&c| c == 0).unwrap_or(0)]).unwrap_or("?")
     }
+    /// Sections and symbols of an x86-64 object.
+    pub fn read(o: &'a [u8]) -> (Elf<'a>, Vec<Section<'a>>, Vec<Symbol<'a>>) {
+        let e = Elf(o);
+        let (shoff, shnum, shstr) = (e.n(40, 8), e.n(60, 2), e.n(62, 2));
+        let names = e.n(shoff + 64 * shstr + 24, 8);
+        let sections: Vec<Section> = (0..shnum)
+            .map(|i| {
+                let h = shoff + 64 * i;
+                Section {
+                    name: e.str(names + e.n(h, 4)),
+                    kind: e.n(h + 4, 4),
+                    flags: e.n(h + 8, 8),
+                    addr: e.n(h + 16, 8),
+                    off: e.n(h + 24, 8),
+                    size: e.n(h + 32, 8),
+                    link: e.n(h + 40, 4),
+                    info: e.n(h + 44, 4),
+                    align: e.n(h + 48, 8),
+                    entry: e.n(h + 56, 8),
+                }
+            })
+            .collect();
+        let mut symbols = Vec::new();
+        if let Some(t) = sections.iter().find(|s| s.kind == 2) {
+            let strings = sections.get(t.link).map_or(0, |s| s.off);
+            symbols = (0..t.size / 24)
+                .map(|i| {
+                    let at = t.off + 24 * i;
+                    Symbol {
+                        name: e.str(strings + e.n(at, 4)),
+                        kind: e.n(at + 4, 1) & 15,
+                        bind: e.n(at + 4, 1) >> 4,
+                        vis: e.n(at + 5, 1) & 3,
+                        section: e.n(at + 6, 2),
+                        value: e.n(at + 8, 8),
+                        size: e.n(at + 16, 8),
+                    }
+                })
+                .collect();
+        }
+        (e, sections, symbols)
+    }
+    /// (offset, type, symbol, addend) of each relocation of a section of relocations.
+    pub fn relocs(&self, s: &Section) -> Vec<(usize, usize, usize, i64)> {
+        let at = |i: usize| s.off + 24 * i;
+        (0..s.size / 24).map(|i| (self.n(at(i), 8), self.n(at(i) + 8, 4), self.n(at(i) + 12, 4), self.n(at(i) + 16, 8) as i64)).collect()
+    }
 }
 
-struct Section<'a> {
-    name: &'a str,
-    kind: usize,
-    flags: usize,
-    off: usize,
-    size: usize,
-    link: usize,
-    info: usize,
-    align: usize,
-    entry: usize,
+pub struct Section<'a> {
+    pub name: &'a str,
+    pub kind: usize,
+    pub flags: usize,
+    pub addr: usize,
+    pub off: usize,
+    pub size: usize,
+    pub link: usize,
+    pub info: usize,
+    pub align: usize,
+    pub entry: usize,
 }
 
-struct Symbol<'a> {
-    name: &'a str,
-    kind: usize,
-    bind: usize,
-    vis: usize,
-    section: usize,
-    value: usize,
-    size: usize,
+pub struct Symbol<'a> {
+    pub name: &'a str,
+    pub kind: usize,
+    pub bind: usize,
+    pub vis: usize,
+    pub section: usize,
+    pub value: usize,
+    pub size: usize,
 }
 
 /// How the assembler names a relocation of data or code. Those relative to the place get it from `.reloc`.
-fn reloc_name(k: usize) -> Option<&'static str> {
+pub fn reloc_name(k: usize) -> Option<&'static str> {
     Some(match k {
         1 => "R_X86_64_64",
         2 => "R_X86_64_PC32",
@@ -65,41 +113,7 @@ fn quoted(s: &str) -> String {
 }
 
 pub fn from_object(o: &[u8]) -> Result<Vec<u8>, String> {
-    let e = Elf(o);
-    let (shoff, shnum, shstr) = (e.n(40, 8), e.n(60, 2), e.n(62, 2));
-    let names = e.n(shoff + 64 * shstr + 24, 8);
-    let sections: Vec<Section> = (0..shnum)
-        .map(|i| {
-            let h = shoff + 64 * i;
-            Section {
-                name: e.str(names + e.n(h, 4)),
-                kind: e.n(h + 4, 4),
-                flags: e.n(h + 8, 8),
-                off: e.n(h + 24, 8),
-                size: e.n(h + 32, 8),
-                link: e.n(h + 40, 4),
-                info: e.n(h + 44, 4),
-                align: e.n(h + 48, 8),
-                entry: e.n(h + 56, 8),
-            }
-        })
-        .collect();
-    let Some(symtab) = sections.iter().find(|s| s.kind == 2) else { return Ok(Vec::new()) };
-    let strings = sections[symtab.link].off;
-    let symbols: Vec<Symbol> = (0..symtab.size / 24)
-        .map(|i| {
-            let at = symtab.off + 24 * i;
-            Symbol {
-                name: e.str(strings + e.n(at, 4)),
-                kind: e.n(at + 4, 1) & 15,
-                bind: e.n(at + 4, 1) >> 4,
-                vis: e.n(at + 5, 1) & 3,
-                section: e.n(at + 6, 2),
-                value: e.n(at + 8, 8),
-                size: e.n(at + 16, 8),
-            }
-        })
-        .collect();
+    let (e, sections, symbols) = Elf::read(o);
     // Local symbols may share a name, section symbols have none.
     let label = |i: usize| -> String {
         let s = &symbols[i];
@@ -120,10 +134,7 @@ pub fn from_object(o: &[u8]) -> Result<Vec<u8>, String> {
     }
     let mut relocs: Vec<Vec<(usize, usize, usize, i64)>> = vec![Vec::new(); sections.len()];
     for s in sections.iter().filter(|s| s.kind == 4) {
-        for i in 0..s.size / 24 {
-            let at = s.off + 24 * i;
-            relocs[s.info].push((e.n(at, 8), e.n(at + 8, 4), e.n(at + 12, 4), e.n(at + 16, 8) as i64));
-        }
+        relocs[s.info].extend(e.relocs(s));
     }
     for (i, s) in sections.iter().enumerate() {
         // Tables the assembler makes itself.

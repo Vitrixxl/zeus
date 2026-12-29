@@ -169,6 +169,11 @@ impl Cx<'_> {
     }
 }
 
+/// Load of a slot whose value may be narrower than the register wants: a 32-bit one is zero-extended.
+fn slot_read(m: &MFunc, d: R, mv: &Mv, slot: usize) -> MInst {
+    let size = mv.size.min(m.vregs[slot].size);
+    slot_load(d, &Mv { size, ..*mv }, slot)
+}
 /// Load of a slot, or store.
 fn slot_load(d: R, mv: &Mv, slot: usize) -> MInst {
     let mem = Addr::base(R::SLOT, slot as i32);
@@ -245,7 +250,7 @@ impl Fin {
             }
             let class = if v.xmm { XMMS } else { GPRS };
             let load = |f: &mut Fin, d: R| match (v.from.as_slot(), v.from.as_remat()) {
-                (Some(x), _) => f.insts.push(slot_load(d, v, x)),
+                (Some(x), _) => f.insts.push(slot_read(m, d, v, x)),
                 (_, Some(n)) => {
                     f.note(Ev::Remat(n as u32));
                     f.insts.push(m.remat[n].d(d));
@@ -346,7 +351,7 @@ impl Fin {
                 continue;
             }
             if let Some(x) = v.from.as_slot() {
-                self.insts.push(slot_load(v.to, v, x));
+                self.insts.push(slot_read(m, v.to, v, x));
             } else if let Some(n) = v.from.as_remat() {
                 self.note(Ev::Remat(n as u32));
                 self.insts.push(m.remat[n].d(v.to));
@@ -591,7 +596,11 @@ impl Fin {
                 let d = get(i.d, p1);
                 self.note_slot(R::slot_of(v));
                 match d.as_slot() {
-                    None => self.insts.push(slot_load(d, &cx.mv(v, d, d), v)),
+                    None => {
+                        let size = if i.d.is_v() { m.vregs[i.d.v()].size } else { 5 };
+                        let mv = cx.mv(v, d, d);
+                        self.insts.push(slot_load(d, &Mv { size: size.min(mv.size), ..mv }, v));
+                    }
                     // Cut right there: the slot holds it already.
                     Some(s) => debug_assert_eq!(s, v),
                 }

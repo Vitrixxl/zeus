@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 /// `w` only written, `m` both; pointers that come back in the result: `s` only read, `d` written; `D` written and returned,
 /// `E` read, written and returned; `x` nothing known.
 ///
-/// Effects: `u` never unwinds, `w` always returns, `n` no memory at all, `r` only reads, `a` only through its arguments (and
+/// Effects: `f` may free its arguments, `u` never unwinds, `w` always returns, `n` no memory at all, `r` only reads, `a` only through its arguments (and
 /// memory the program cannot see), `e` as `a` but may set errno, `N` never returns, `c` cold, `A` returns fresh memory, `b` may call
 /// back into the program, `t` returns twice.
 const TABLE: &str = "
@@ -53,9 +53,9 @@ __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc | | uwn
 malloc | i | uwAe
 calloc aligned_alloc memalign | ii | uwAe
 valloc pvalloc | i | uwAe
-realloc | mi | uwAe
-reallocarray | mii | uwAe
-free cfree | m | uwa
+realloc | mi | uwAef
+reallocarray | mii | uwAef
+free cfree | m | uwaf
 posix_memalign | wii | uwe
 malloc_usable_size | r | uwr
 floor ceil trunc rint nearbyint round roundeven fabs lround llround lrint llrint logb ilogb isnan isinf | i | uwn
@@ -96,7 +96,8 @@ fread fread_unlocked | wiim | u
 fopen fopen64 | rr | uA
 fdopen | ir | uA
 tmpfile | | uA
-fclose fflush pclose | m | u
+fclose pclose | m | uf
+fflush | m | u
 fseek fseeko | mii | u
 ftell ftello rewind feof ferror clearerr fileno | m | u
 rename link symlink | rr | u
@@ -127,14 +128,14 @@ pthread_mutex_lock pthread_mutex_unlock pthread_mutex_trylock pthread_mutex_dest
 pthread_self | | uwn
 qsort | miix | b
 bsearch | xxiix | b
-_ZdlPv _ZdaPv | m | uwF
-_ZdlPvm _ZdaPvm _ZdlPvSt11align_val_t | mi | uwF
-_ZdlPvmSt11align_val_t | mii | uwF
+_ZdlPv _ZdaPv | m | uwFf
+_ZdlPvm _ZdaPvm _ZdlPvSt11align_val_t | mi | uwFf
+_ZdlPvmSt11align_val_t | mii | uwFf
 _Znwm _Znam | i | AF
 _ZnwmSt11align_val_t _ZnamSt11align_val_t | ii | AF
 _ZnwmRKSt9nothrow_t _ZnamRKSt9nothrow_t | ix | uAF
 __cxa_allocate_exception | i | uwAa
-__cxa_free_exception | m | uwa
+__cxa_free_exception | m | uwaf
 __cxa_throw | xxx | Nc
 __cxa_rethrow | | Nc
 __cxa_begin_catch | x | uw
@@ -272,6 +273,8 @@ pub fn annotate(m: &mut Module, whole: bool, threads: usize) -> bool {
         if a.has(FnAttr::ALLOC) {
             new.ret_attr.attrs |= ParamAttr::NOALIAS;
         }
+        // What a call back does is not known.
+        let nofree = if e.effects.contains(['f', 'b']) { ParamAttr::NONE } else { ParamAttr::NOFREE };
         let mut pa = new.param_attrs.to_vec();
         for (i, c) in e.params.chars().enumerate() {
             use ParamAttr as P;
@@ -288,7 +291,7 @@ pub fn annotate(m: &mut Module, whole: bool, threads: usize) -> bool {
             if pa.len() <= i {
                 pa.resize(i + 1, Param::default());
             }
-            pa[i].attrs |= p;
+            pa[i].attrs |= p | nofree;
         }
         new.param_attrs = pa.into();
         let id = m.ctx.sig(new);
@@ -332,6 +335,6 @@ mod tests {
         assert!(is_runtime(b"memcpy") && is_runtime(b"sinf") && !is_runtime(b"strlenf") && !is_runtime(b"foo"));
         assert!(is_throw(b"_ZSt20__throw_length_errorPKc") && !is_throw(b"_ZSt4cout"));
         assert!(table().values().all(|e| e.params.chars().all(|c| "irwmsdDEx.".contains(c))));
-        assert!(table().values().all(|e| e.effects.chars().all(|c| "uwnraeENcAFbt".contains(c))));
+        assert!(table().values().all(|e| e.effects.chars().all(|c| "uwnraeENcAFbtf".contains(c))));
     }
 }

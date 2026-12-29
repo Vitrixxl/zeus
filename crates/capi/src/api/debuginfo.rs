@@ -73,7 +73,7 @@ type Field = (&'static str, usize, u8);
 pub fn layout_of(code: u32) -> Option<(u8, &'static [Field])> {
     Some(match code {
         7 => (mk::LOCATION, &[("line", 1, b'N'), ("column", 2, b'n'), ("scope", 3, b'0'), ("inlinedAt", 4, b'm'), ("isImplicitCode", 5, b'b'), ("atomGroup", 6, b'n'), ("atomRank", 7, b'n')]),
-        13 => (mk::SUBRANGE, &[("count", 1, b'm'), ("lowerBound", 2, b'm'), ("upperBound", 3, b'm'), ("stride", 4, b'm')]),
+        13 => (mk::SUBRANGE, &[("count", 1, b'c'), ("lowerBound", 2, b'c'), ("upperBound", 3, b'c'), ("stride", 4, b'c')]),
         14 => (mk::ENUMERATOR, &[]),
         15 => (mk::BASIC, &[("tag", 1, b't'), ("name", 2, b's'), ("size", 3, b'z'), ("align", 4, b'n'), ("encoding", 5, b'e'), ("flags", 6, b'f')]),
         16 => (mk::FILE, &[("filename", 1, b'S'), ("directory", 2, b'S'), ("checksumkind", 3, b'e'), ("checksum", 4, b's'), ("source", 5, b's')]),
@@ -213,6 +213,8 @@ pub struct DiBuilder {
     globals: Vec<Md>,
     imports: Vec<Md>,
     macros: BTreeMap<Md, Vec<Md>>,
+    /// Variables and labels to keep even if the code no longer has them, by function.
+    kept: Vec<(Md, Vec<Md>)>,
 }
 handle!(D, DiBuilder);
 
@@ -411,6 +413,13 @@ pub fn expression(ops: &[u64]) -> Vec<String> {
             0x25 => ("shr".into(), 0),
             0x26 => ("shra".into(), 0),
             0x27 => ("xor".into(), 0),
+            0x19 => ("abs".into(), 0),
+            0x29 => ("eq".into(), 0),
+            0x2a => ("ge".into(), 0),
+            0x2b => ("gt".into(), 0),
+            0x2c => ("le".into(), 0),
+            0x2d => ("lt".into(), 0),
+            0x2e => ("ne".into(), 0),
             l @ 0x30..=0x4f => (format!("lit{}", l - 0x30), 0),
             0x94 => ("deref_size".into(), 1),
             0x97 => ("push_object_address".into(), 0),
@@ -518,11 +527,15 @@ capi! {
     fn LLVMCreateDIBuilder(m: M) -> D {
         D(Box::into_raw(Box::new(DiBuilder {
             m, unit: Md::NULL, enums: Vec::new(), retained: Vec::new(), globals: Vec::new(), imports: Vec::new(), macros: BTreeMap::new(),
+            kept: Vec::new(),
         })))
     }
     fn LLVMDisposeDIBuilder(d: D) { drop(unsafe { Box::from_raw(d.0) }); }
     fn LLVMDIBuilderFinalize(d: D) {
         let c = d.c();
+        for (f, l) in &d.kept {
+            f.set_field("retainedNodes", F::Md(c.md_node(l)));
+        }
         if d.unit.is_null() {
             return;
         }
@@ -839,14 +852,15 @@ capi! {
         message(crate::print::record(unsafe { &*r }))
     }
 
-    fn LLVMDIBuilderCreateAutoVariable(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, ty: Md, _keep: Bool, flags: c_uint, align: u32) -> Md {
-        d.local_var(scope, bytes(name, nl), 0, file, line, ty, flags, align)
+    fn LLVMDIBuilderCreateAutoVariable(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, ty: Md, keep: Bool, flags: c_uint, align: u32) -> Md {
+        d.keep(scope, keep, d.local_var(scope, bytes(name, nl), 0, file, line, ty, flags, align))
     }
-    fn LLVMDIBuilderCreateParameterVariable(d: D, scope: Md, name: *const c_char, nl: usize, arg: c_uint, file: Md, line: c_uint, ty: Md, _keep: Bool, flags: c_uint) -> Md {
-        d.local_var(scope, bytes(name, nl), arg, file, line, ty, flags, 0)
+    fn LLVMDIBuilderCreateParameterVariable(d: D, scope: Md, name: *const c_char, nl: usize, arg: c_uint, file: Md, line: c_uint, ty: Md, keep: Bool, flags: c_uint) -> Md {
+        d.keep(scope, keep, d.local_var(scope, bytes(name, nl), arg, file, line, ty, flags, 0))
     }
-    fn LLVMDIBuilderCreateLabel(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, _keep: Bool) -> Md {
-        N::new(mk::LABEL).hidden_tag(0x0a).link("scope", scope).text("name", bytes(name, nl)).md("file", file).num("line", line as u64).get(d.c())
+    fn LLVMDIBuilderCreateLabel(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, keep: Bool) -> Md {
+        let m = N::new(mk::LABEL).hidden_tag(0x0a).link("scope", scope).text("name", bytes(name, nl)).md("file", file).num("line", line as u64).get(d.c());
+        d.keep(scope, keep, m)
     }
     fn LLVMGetSubprogram(f: V) -> Md { f.metadata(0) }
     fn LLVMSetSubprogram(mut f: V, m: Md) { f.set_metadata(0, m); }
@@ -905,6 +919,19 @@ fn with_flags(c: C, t: Md, f: u32) -> Md {
 
 #[allow(clippy::too_many_arguments)]
 impl D {
+    fn keep(mut self, scope: Md, keep: Bool, m: Md) -> Md {
+        let mut f = scope;
+        while !f.is_null() && f.kind() != mk::SUBPROGRAM {
+            f = f.field_md("scope");
+        }
+        if keep != 0 && !f.is_null() {
+            match self.kept.iter_mut().find(|k| k.0 == f) {
+                Some(k) => k.1.push(m),
+                None => self.kept.push((f, vec![m])),
+            }
+        }
+        m
+    }
     fn member(self, tag: u16, scope: Md, name: &[u8], file: Md, line: c_uint, base: Md, size: u64, align: u32, off: u64, flags: c_uint) -> N {
         N::new(mk::DERIVED).tag(tag).str("name", name).scope(scope).md("file", file).num("line", line as u64)
             .link("baseType", base).num("size", size).num("align", align as u64).num("offset", off).flags(flags)

@@ -125,7 +125,7 @@ impl Work {
         // Inside a cycle, suppose the best of each other, then check until nothing changes.
         let best = |f: &Func| {
             let sig = ctx.get_sig(f.sig);
-            let all = ParamAttr::NOCAPTURE | ParamAttr::READNONE;
+            let all = ParamAttr::NOCAPTURE | ParamAttr::READNONE | ParamAttr::NOFREE;
             let params = sig.params.iter().map(|t| Param { attrs: if t.is_ptr() { all } else { ParamAttr::NONE }, ..Default::default() });
             Facts { attrs: FnAttr::NOUNWIND | FnAttr::READNONE | FnAttr::ARGMEMONLY, params: params.collect(), ret: Param::default() }
         };
@@ -204,6 +204,7 @@ impl Work {
                 e.read |= if k < TRACKED as usize { 1 << k } else { UNKNOWN };
             }
         }
+        let mut freed = 0u64;
         let (mut nounwind, mut willreturn, mut norecurse, mut returns) = (true, !cycle, !cycle, false);
         let mut result: Option<Val> = None;
         let mut same_result = true;
@@ -309,6 +310,10 @@ impl Work {
                             if p == 0 || q.has(ParamAttr::READNONE) && !q.has(ParamAttr::BYVAL) {
                                 continue;
                             }
+                            let keeps = ParamAttr::NOFREE | ParamAttr::READONLY | ParamAttr::BYVAL;
+                            if !q.any(keeps) && !a.has(FnAttr::READONLY) {
+                                freed |= p;
+                            }
                             if q.has(ParamAttr::BYVAL) || !q.has(ParamAttr::WRITEONLY) && !a.has(FnAttr::WRITEONLY) {
                                 e.read |= p;
                             }
@@ -373,6 +378,9 @@ impl Work {
             let p = &mut new.params[k].attrs;
             if (o.captured | o.returned) & bit == 0 {
                 *p |= ParamAttr::NOCAPTURE;
+            }
+            if (o.captured | freed) & bit == 0 {
+                *p |= ParamAttr::NOFREE;
             }
             match (e.read & bit != 0, e.write & bit != 0) {
                 (false, false) => *p |= ParamAttr::READNONE,

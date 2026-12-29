@@ -120,12 +120,8 @@ impl Var {
     pub fn finish(&mut self, f: &mut Func, an: &Analyses, fwd: &mut Fwd) {
         let mut made = Vec::new();
         while let Some((b, phi)) = self.todo.pop() {
-            let mut pairs = Vec::new();
-            for &p in an.cfg.preds(b) {
-                if !pairs.iter().any(|q: &(Val, Block)| q.1 == p) {
-                    pairs.push((self.at_end(f, an, p), p));
-                }
-            }
+            // One entry per edge: a switch may come here several times.
+            let pairs: Vec<(Val, Block)> = an.cfg.preds(b).iter().map(|&p| (self.at_end(f, an, p), p)).collect();
             let i = f.phi(self.ty, &pairs);
             *f.inst_mut(phi) = i;
             made.push(phi);

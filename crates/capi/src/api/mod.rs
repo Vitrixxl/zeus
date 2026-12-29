@@ -8,6 +8,7 @@ pub mod error;
 pub mod instructions;
 pub mod io;
 pub mod metadata;
+pub mod object;
 pub mod orc;
 pub mod passes;
 pub mod target;

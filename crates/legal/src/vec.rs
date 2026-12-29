@@ -19,8 +19,18 @@ impl Lg<'_> {
         if i.op == Op::Shuffle && self.ty(i.va()) == half {
             return if k == 0 { i.va() } else { i.vb() };
         }
+        // Asked again and again for the same vector: what this block already has is above.
+        let here = self.f.block_of(self.at);
+        if self.halved.0 != here {
+            self.halved = (here, Vec::new());
+        }
+        if let Some(h) = self.halved.1.iter().rev().take(32).find(|h| h.0 == v && h.1 == k) {
+            return h.2;
+        }
         let p = self.poison(t);
-        self.shuffle(v, p, half, &(k * n..(k + 1) * n).collect::<Vec<_>>())
+        let h = self.shuffle(v, p, half, &(k * n..(k + 1) * n).collect::<Vec<_>>());
+        self.halved.1.push((v, k, h));
+        h
     }
     pub fn concat(&mut self, lo: Val, hi: Val) -> Val {
         let t = self.ty(lo);

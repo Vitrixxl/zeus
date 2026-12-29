@@ -1,3 +1,4 @@
+; opt/fold.rs:89: a narrow load after a wider constant vector store.
 
 define void @autogen_SD1539797634() {
 BB:

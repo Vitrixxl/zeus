@@ -151,7 +151,9 @@ fn preheader(e: &mut Editor, an: &Analyses, l: u32) {
 fn latch(e: &mut Editor, an: &Analyses, l: u32) {
     let latches = &an.loops.loops[l as usize].latches;
     let h = an.header(l);
-    if latches.len() < 2 || latches.iter().any(|&p| !e.can_split(p, h)) {
+    // One edge, not only one block.
+    let edges = latches.iter().map(|&b| an.cfg.succs(b).iter().filter(|&&s| s == h).count()).sum::<usize>();
+    if edges < 2 || latches.iter().any(|&p| !e.can_split(p, h)) {
         return;
     }
     let from = unique(latches.iter().copied());

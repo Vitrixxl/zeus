@@ -213,6 +213,10 @@ pub struct Symbol {
     pub dso_local: bool,
     /// Listed in llvm.used or llvm.compiler.used: never drop it.
     pub used: bool,
+    /// A variable whose address is never stored, passed on nor returned: a pointer that comes from a load, a parameter or a call
+    /// does not lead to it (one that comes from a phi or a select may: look at their inputs), and functions of other modules
+    /// neither read nor write it, unless they call back into this one. Set by `ipo::run`.
+    pub unescaped: bool,
     /// log2 of the alignment.
     pub align: u8,
     pub section: Str,
@@ -235,6 +239,7 @@ impl Symbol {
             unnamed_addr: false,
             dso_local: false,
             used: false,
+            unescaped: false,
             align: 0,
             section: Str::default(),
             comdat: 0,

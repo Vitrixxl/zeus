@@ -1,4 +1,0 @@
-Wrong("line 1: `checksum = 7885181A` instead of `checksum = CC11479F`")
-found with: zeus-O0
-replay: bench/zeus-fuzz one csmith 1539774085 --config 'zeus-O0'
-reduced: wrong-csmith-1539774085.min.ll

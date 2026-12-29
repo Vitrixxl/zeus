@@ -147,6 +147,49 @@ fn calls(level: usize) {
     assert!(bad.is_empty(), "{name}: {}", bad.chars().take(20000).collect::<String>());
 }
 
+/// Every shape of shuffle against its definition. With `ZEUS=<path of the compiler>`, also through the whole of it, at -O0: what fails
+/// there alone is the code generator's.
+fn shuffles(level: usize) {
+    let (name, march, feat) = LEVELS[level];
+    let Some(dir) = prepare(name) else { return };
+    let target = Target { feat: Feat::NONE.parse(feat), ..Default::default() };
+    let (text, names, list) = r#gen::shuffles(9);
+    let mut errors = Vec::new();
+    let z = legalize("shuffles", &text, &names, &target, &mut errors);
+    assert!(errors.is_empty(), "{name}: {}", errors.join("\n"));
+    std::fs::write(dir.join("shuffle.c"), include_str!("shuffle.c")).unwrap();
+    let mut table = String::from("struct shuffle { void (*f)(void*, const void*); const char* name; int size, lanes, count; const signed short* mask; };\n");
+    for (i, s) in list.iter().enumerate() {
+        _ = writeln!(table, "void F_{i}(void*, const void*); static const signed short m{i}[] = {{{}}};", s.mask.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(","));
+    }
+    table += "const struct shuffle all[] = {\n";
+    for (i, s) in list.iter().enumerate() {
+        _ = writeln!(table, "{{F_{i}, {:?}, {}, {}, {}, m{i}}},", names[i], s.size, s.lanes, s.mask.len());
+    }
+    _ = writeln!(table, "}};\nconst int count = {};", list.len());
+    std::fs::write(dir.join("shuffle-table.c"), table).unwrap();
+    compile(&dir, "shuffles-legal", &z, march).unwrap();
+    let mut ways = vec!["shuffles-legal"];
+    if let Ok(zeus) = std::env::var("ZEUS") {
+        std::fs::write(dir.join("shuffles-zeus.ll"), &text).unwrap();
+        // The features this level names, no more.
+        let out = Command::new(zeus).current_dir(&dir).args(["-O0", &format!("-mattr={feat}"), "-c", "shuffles-zeus.ll", "-o", "shuffles-zeus.o"]).output().unwrap();
+        assert!(out.status.success(), "zeus: {}", String::from_utf8_lossy(&out.stderr));
+        ways.push("shuffles-zeus");
+    }
+    let mut bad = String::new();
+    for way in ways {
+        let l = Command::new("clang").current_dir(&dir).args(["-w", "-O1", "shuffle.c", "shuffle-table.c", &format!("{way}.o"), "-o", way]).output().unwrap();
+        assert!(l.status.success(), "{}", String::from_utf8_lossy(&l.stderr));
+        let r = Command::new(dir.join(way)).output().unwrap();
+        if !r.status.success() {
+            bad += &format!("{way}: {:?}\n{}", r.status, String::from_utf8_lossy(&r.stdout));
+        }
+    }
+    eprintln!("{name}: {} shuffles", list.len());
+    assert!(bad.is_empty(), "{name}: {bad}");
+}
+
 /// A place for the files of a level, with the driver compiled. `None` without clang.
 fn prepare(name: &str) -> Option<std::path::PathBuf> {
     if Command::new("clang").arg("--version").output().is_err() {
@@ -220,4 +263,20 @@ fn calls_avx() {
 #[test]
 fn calls_avx2() {
     calls(3);
+}
+#[test]
+fn shuffles_sse2() {
+    shuffles(0);
+}
+#[test]
+fn shuffles_sse42() {
+    shuffles(1);
+}
+#[test]
+fn shuffles_avx() {
+    shuffles(2);
+}
+#[test]
+fn shuffles_avx2() {
+    shuffles(3);
 }

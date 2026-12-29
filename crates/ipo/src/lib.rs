@@ -103,6 +103,7 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     };
     let mut cg = CallGraph::new(m, opts.threads);
     between(m, &mut cg);
+    globals::mark_unescaped(m, opts.threads);
     step("attributes, globals, arguments");
     if opts.level > 1 {
         if spec::run_with(m, opts, &cg) {
@@ -125,6 +126,7 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     // Bodies are smaller now, and hide less from each other.
     cg = CallGraph::new(m, opts.threads);
     let changed: zeus_ir::util::Set<Sym> = between(m, &mut cg).into_iter().collect();
+    globals::mark_unescaped(m, opts.threads);
     for_each_func(m, opts.threads, |ctx, f, s: &mut S| {
         if changed.contains(&f.sym) {
             (p.simplify)(ctx, f, s);

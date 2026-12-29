@@ -1,7 +1,7 @@
 //! This crate inside of Zeus's own pipeline, up to text that `llc` can take over: errors of the code generator stay out of the way.
 //!
 //! `nestopt [options] in.{bc,ll} out.ll`
-//! -alone: the input is ready, run nothing else. -none: everything but this crate. -v: say why. -t: time spent here.
+//! -before: only what runs before this crate. -alone: the input is ready, run nothing else. -none: everything but this crate. -v: say why. -t: time spent here.
 //! -v3, -mattr=+avx2,...: target. -mv: second versions for AVX2. -slp, -loops: only that part. -only=name: one function.
 use std::time::Instant;
 use zeus_ir::{Ctx, Feat, Func, Module, Target};
@@ -16,7 +16,7 @@ struct S {
 
 fn main() {
     let (mut files, mut slp, mut loops, mut time, mut target, mut only) = (Vec::new(), true, true, false, Target::default(), None);
-    let (mut versions, mut alone, mut none) = (false, false, false);
+    let (mut versions, mut alone, mut none, mut only_before) = (false, false, false, false);
     for a in std::env::args().skip(1) {
         match a.as_str() {
             "-v" => zeus_nest::VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed),
@@ -26,6 +26,7 @@ fn main() {
             "-mv" => versions = true,
             "-alone" => alone = true,
             "-none" => none = true,
+            "-before" => only_before = true,
             "-v3" => target.feat = Feat::V3,
             _ if a.starts_with("-mattr=") => target.feat = Feat::NONE.parse(&a[7..]),
             _ if a.starts_with("-only=") => only = Some(a[6..].to_string()),
@@ -36,6 +37,10 @@ fn main() {
     let mut m = if zeus_bc::is_bitcode(&data) { zeus_bc::read(&data) } else { zeus_ll::read(&data) }.unwrap_or_else(|e| panic!("{}: {e}", files[0]));
     if !alone {
         before(&mut m, &target);
+    }
+    if only_before {
+        std::fs::write(&files[1], zeus_ir::print(&m)).expect("output");
+        return;
     }
     let start = Instant::now();
     if !none {

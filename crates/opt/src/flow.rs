@@ -138,6 +138,15 @@ impl Flow {
             Op::Br => {
                 let s = Block(i.a);
                 if s != b && s != f.entry() && self.only_pred(s, b) && !f.addr_taken.contains(&s) {
+                    // What its phis stand for gets their uses.
+                    let mut v = f.first(s);
+                    while v.is_some() && f.op(v) == Op::Phi {
+                        if let Some((x, _)) = f.phi_pairs(v).next() {
+                            let (x, n) = (self.fwd.get(x), self.count(v));
+                            self.used(x, n);
+                        }
+                        v = f.next(v);
+                    }
                     clean::merge_into(f, b, s, &mut self.fwd);
                     self.preds[s.ix()].clear();
                     // Its successors see `b` instead.
@@ -774,7 +783,7 @@ impl Flow {
             let ok = match j.op {
                 Op::CondBr if j.b != j.c => {
                     let c = j.va();
-                    alone && (f.first(miss) == u || f.first(miss) == c && self.count(c) <= 1) && few(self, f, c).is_some_and(|q| q.0 == x)
+                    alone && (f.first(miss) == u || f.first(miss) == c) && few(self, f, c).is_some_and(|q| q.0 == x)
                 }
                 Op::Switch => f.first(miss) == u && self.get(j.va()) == x,
                 _ => false,
@@ -835,12 +844,13 @@ impl Flow {
         self.used(x, 1);
         for m in inner {
             self.preds[m.ix()].clear();
-            let mut v = f.first(m);
-            while v.is_some() {
-                let n = f.next(v);
-                f.remove(v);
-                v = n;
+            // The tests, in case something else reads them, then the end of the block.
+            while f.first(m) != f.term(m) {
+                let c = f.first(m);
+                f.move_before(t, c);
+                self.refresh(f, c);
             }
+            f.remove(f.term(m));
         }
         true
     }

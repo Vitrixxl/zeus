@@ -88,6 +88,8 @@ pub struct Combine {
     /// Loads that stayed, in the order of the walk.
     loads: Vec<Val>,
     pub changes: u32,
+    /// Changes and instructions seen by each walk of the current function, for tuning.
+    pub log: Vec<(u32, u32)>,
 }
 
 const UNSET: Bits = Bits { zero: 0, one: 0, lo: 1, hi: 0, slo: 0, shi: 0 };
@@ -302,14 +304,18 @@ impl Combine {
         self.warm = false;
         for _ in 0..most {
             let changed = self.run(ctx, f, opt);
+            if cfg!(feature = "log") {
+                let n: usize = f.layout.iter().map(|&b| f.block_insts(b).count()).sum();
+                self.log.push((self.changes, n as u32));
+            }
             any |= changed;
             self.warm = true;
             if !changed {
                 break;
             }
             clean.run(f);
-            // Worth another walk?
-            if self.changes < 1 + f.insts.len() as u32 / 512 {
+            // Worth another walk? One is nearly always enough: operands come before what uses them.
+            if self.changes < 8 + f.insts.len() as u32 / 4 {
                 break;
             }
         }

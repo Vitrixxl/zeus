@@ -1059,6 +1059,14 @@ impl Reader<'_> {
                     }
                     F::Md(m)
                 }
+                // A number, or a node that tells how to compute it.
+                b'c' => match self.md_or_null(x)?.some() {
+                    None => continue,
+                    Some(m) => match m.val().filter(|v| v.kind == vk::INT) {
+                        Some(n) => F::Raw(zeus_ir::sext(n.bits(), (n.ty.n as u32).min(64)).to_string()),
+                        None => F::Md(m),
+                    },
+                },
                 // Numbered from 0.
                 b'0' => F::Md(self.md(x)?),
                 b's' | b'S' => {

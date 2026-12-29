@@ -377,3 +377,35 @@ fn links_and_runs() {
         }
     }
 }
+
+/// More sections than 16 bits can count: numbers go to the places ELF has for that.
+#[test]
+fn many_sections() {
+    let mut b = B { m: Module::default(), a: Asm::new(false), codes: vec![] };
+    let ext = b.decl("outside");
+    let n = 35_000;
+    for i in 0..n {
+        let f = b.func(&format!("f{i}"));
+        b.a.alu_i(Alu::Add, Size::D, RDI, i);
+        b.a.jmp_to(RelTarget::Sym(ext));
+        b.finish(f);
+    }
+    let start = std::time::Instant::now();
+    let bytes = write_object(&b.m.ctx, &Target::default(), &Options { function_sections: true, data_sections: true }, &b.codes, &[]).unwrap();
+    eprintln!("{} MB in {:?}", bytes.len() >> 20, start.elapsed());
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sections");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("many.o"), bytes).unwrap();
+    std::fs::write(dir.join("m.c"), "int f0(int), f34999(int); int outside(int x) { return x; } int main() { return f0(1) != 1 || f34999(1) != 35000; }").unwrap();
+    if Command::new("gcc").arg("--version").output().is_err() {
+        return;
+    }
+    for ld in ["bfd", "lld", "mold"] {
+        if Command::new(format!("ld.{ld}")).arg("--version").output().is_err() {
+            continue;
+        }
+        let exe = format!("many-{ld}");
+        run(Command::new("gcc").current_dir(&dir).args(["-w", "m.c", "many.o", "-o", &exe, &format!("-fuse-ld={ld}")]));
+        run(&mut Command::new(dir.join(&exe)));
+    }
+}

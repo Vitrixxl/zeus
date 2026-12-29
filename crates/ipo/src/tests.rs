@@ -219,6 +219,19 @@ fn variables() {
 }
 
 #[test]
+fn escaping_variables() {
+    let mut m = read(
+        "declare void @take(ptr) declare void @look(ptr readonly captures(none)) @read = internal global i32 0  @own = internal global i32 0  @lent = internal global i32 0  @seen = global i32 0  @named = internal global i32 0
+         @table = internal global ptr @named
+         define i32 @f(ptr %p) { %v = load i32, ptr @own  store i32 1, ptr %p  store i32 2, ptr @own  call void @take(ptr @lent)  call void @look(ptr @read)
+           store i32 %v, ptr @named  ret i32 %v }",
+    );
+    globals::mark_unescaped(&mut m, 1);
+    let free: Vec<_> = m.ctx.syms.iter().filter(|s| s.unescaped).map(|s| m.ctx.bytes(s.name)).collect();
+    assert_eq!(free, [&b"own"[..], b"table"]);
+}
+
+#[test]
 fn main_keeps_its_variables() {
     let text = "@n = internal global i32 5
          define i32 @main() { %a = load i32, ptr @n  %b = add i32 %a, 1  store i32 %b, ptr @n  %c = load i32, ptr @n  ret i32 %c }";
@@ -336,6 +349,22 @@ fn heap_to_stack() {
     assert_eq!(done, [true, true, false, false]);
     hasnt(&show(&m, "f"), &["@malloc", "@free"]);
     has(&show(&m, "z"), &["alloca", "llvm.memset"]);
+}
+
+#[test]
+fn heap_block_lent_to_a_function() {
+    let mut m = read(
+        "declare ptr @malloc(i64) declare void @free(ptr)
+         define internal void @fill(ptr %p) noinline { store i32 1, ptr %p ret void }
+         define internal void @drop(ptr %p) noinline { store i32 1, ptr %p call void @free(ptr %p) ret void }
+         define i32 @f() { %p = call ptr @malloc(i64 16)  call void @fill(ptr %p)  %v = load i32, ptr %p  call void @free(ptr %p)  ret i32 %v }
+         define void @g() { %p = call ptr @malloc(i64 16)  call void @drop(ptr %p)  ret void }",
+    );
+    libc::annotate(&mut m, true, 1);
+    attrs::infer(&mut m, &opts());
+    map_funcs(&mut m, 1, |ctx, f, _: &mut ()| heap::run(ctx, f));
+    hasnt(&show(&m, "f"), &["@malloc", "@free"]);
+    has(&show(&m, "g"), &["@malloc"]);
 }
 
 #[test]

@@ -22,3 +22,5 @@
 - (ll) `lower/x86.rs`: shifts by an immediate or a register, pavg, psign, phadd, hadd, comi, ptest, maskload... as ordinary operations;
   `llvm.modf` TruncF + FSub + Copysign, `cttz.elts` and `extract.last.active` plain scalar code, a switch over 64 bits comparisons: all in `lower`.
 - `lower::Attrs` refuses `null_pointer_is_valid` (`-fno-delete-null-pointer-checks`): it was ignored, and passes suppose the opposite (bc).
+- (ipo) `Symbol::unescaped`: no pointer loaded, received or returned by a call leads to this variable. **For `opt::alias`**: such a pointer
+  never overlaps with it, and a call to a declared function with NORECURSE (no call back) does not touch it.

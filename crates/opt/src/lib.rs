@@ -3,6 +3,7 @@ pub mod alias;
 pub mod bits;
 pub mod clean;
 pub mod combine;
+pub mod compact;
 pub mod dce;
 pub mod dse;
 pub mod flow;
@@ -46,6 +47,7 @@ pub struct Opt {
     sroa: sroa::Sroa,
     clean: clean::Clean,
     combine: combine::Combine,
+    compact: compact::Compact,
     threader: thread::Threader,
     flow: flow::Flow,
     dse: dse::Dse,
@@ -92,12 +94,19 @@ impl Opt {
 
 
     /// Returns the constants to add with [`add_pending`]: only [`Phase::Late`] makes some.
+    /// See `combine::Combine::log`.
+    pub fn log(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.combine.log)
+    }
+
     pub fn run(&mut self, ctx: &Ctx, f: &mut Func, phase: Phase) -> Vec<Pending> {
         if f.layout.is_empty() || f.attrs.has(FnAttr::OPTNONE) {
             return Vec::new();
         }
         self.step("clean", ctx, f, |o, f| o.clean.run(f));
         self.step("sroa", ctx, f, |o, f| o.split_allocas(ctx, f));
+        self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
+        self.step("compact", ctx, f, |o, f| o.compact.run(f));
         let opt = combine::Options { last: phase == Phase::Late, partial: phase != Phase::Early };
         self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 3, &mut o.clean));
         if phase == Phase::Early && self.step("tailrec", ctx, f, |_, f| tailrec::run(ctx, f)) {

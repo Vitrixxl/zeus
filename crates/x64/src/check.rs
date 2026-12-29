@@ -50,7 +50,9 @@ impl Names<'_> {
     }
     /// Places that hold `a` also hold `b`.
     fn alias(&mut self, a: u32, b: u32) {
-        let more: Vec<(u32, u32)> = self.s.iter().filter(|x| x.1 == a).map(|x| (x.0, b)).collect();
+        let rem = self.m.vregs[a as usize].remat;
+        let same = |n: u32| n == a || rem != 0 && n == REM | (rem - 1);
+        let more: Vec<(u32, u32)> = self.s.iter().filter(|x| same(x.1)).map(|x| (x.0, b)).collect();
         self.s.extend(more);
     }
     /// A copy, load or store of a slot, or exchange.

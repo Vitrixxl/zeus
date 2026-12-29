@@ -325,14 +325,16 @@ impl Isel<'_> {
             let mut hit = false;
             self.f.each_operand(x, |o| hit |= o == v);
             if hit {
-                // Another name, or a field: what counts is who uses it.
                 let k = self.f.inst(x);
-                let name = k.op == Op::ExtractValue || matches!(k.op, Op::ICmp) || self.same(x) == Some(v);
-                if !name || k.op != Op::ICmp && !self.sinks_name(x) {
-                    return false;
-                }
-                // A comparison is done where it is used; if it was asked for in a register, it is done in place.
-                if k.op == Op::ICmp && (self.s.vmap[x.ix()].is_some() || self.s.uses[x.ix()] > 1) {
+                if k.op == Op::ICmp {
+                    // Done where it is used: fine if that is here.
+                    let mut here = false;
+                    self.f.each_operand(self.at, |o| here |= o == x);
+                    if !here || self.s.uses[x.ix()] > 1 || self.s.vmap[x.ix()].is_some() {
+                        return false;
+                    }
+                } else if !(k.op == Op::ExtractValue || self.same(x) == Some(v)) || !self.sinks_name(x) {
+                    // Another name, or a field: what counts is who uses it.
                     return false;
                 }
             }

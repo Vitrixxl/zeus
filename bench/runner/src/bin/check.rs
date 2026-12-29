@@ -12,7 +12,7 @@ usage: zeus-check [options]
   --suite S,S       c-testsuite torture unit programs ll (default: all but programs)
   --only TEXT       tests whose name contains TEXT
   --config C,C      default: zeus-O0,zeus-O1,zeus-O2,zeus (same names as zeus-bench)
-  --jobs N          default: every core
+  --jobs N          default: half of the cores
   --list            failing tests in full, with the first line of the reason
   --keep            leave the object and executable of failing tests in target/bench/check/fail
 A test counts only when clang -O0 and clang -O3 agree on it from the same bitcode.
@@ -50,7 +50,8 @@ enum Verdict {
 fn main() {
     runner::use_llvm();
     let (mut suites, mut only, mut configs) = ("c-testsuite,torture,unit,ll".to_string(), String::new(), "zeus-O0,zeus-O1,zeus-O2,zeus".to_string());
-    let mut jobs = std::thread::available_parallelism().map_or(8, |n| n.get());
+    // Half of the cores: several people run this at once.
+    let mut jobs = std::thread::available_parallelism().map_or(8, |n| n.get().div_ceil(2));
     let (mut list, mut keep) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {

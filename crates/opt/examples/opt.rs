@@ -9,7 +9,7 @@ fn main() {
         let at = args.iter().position(|a| a == n);
         at.map(|i| args.remove(i)).is_some()
     };
-    let (bench, early, dump) = (flag("-b"), flag("-e"), flag("-d"));
+    let (bench, early, dump, flag_r) = (flag("-b"), flag("-e"), flag("-d"), flag("-r"));
     let mut value = |n: &str| {
         let i = args.iter().position(|a| a == n)?;
         args.remove(i);
@@ -25,6 +25,18 @@ fn main() {
             std::process::exit(2);
         })
     };
+    if flag_r {
+        // For `perf`: the passes only, a few times over the cost of reading.
+        let base = read();
+        for _ in 0..3 {
+            let mut o = Opt::default();
+            for f in &base.funcs {
+                let mut f = f.clone();
+                o.run(&base.ctx, &mut f, Phase::Main);
+            }
+        }
+        return;
+    }
     if bench {
         let mut best = f64::MAX;
         for _ in 0..8 {
@@ -48,6 +60,23 @@ fn main() {
         }
         let n: usize = m.funcs.iter().map(|f| f.layout.iter().map(|&b| f.block_insts(b).count()).sum::<usize>()).sum();
         println!("{n} instructions left");
+        let mut m = read();
+        let mut by: Vec<(u64, u64, u64)> = Vec::new();
+        for f in &mut m.funcs {
+            o.log();
+            o.run(&m.ctx, f, if early { Phase::Early } else { Phase::Main });
+            for (k, (c, n)) in o.log().into_iter().enumerate() {
+                if by.len() <= k {
+                    by.push((0, 0, 0));
+                }
+                by[k].0 += 1;
+                by[k].1 += c as u64;
+                by[k].2 += n as u64;
+            }
+        }
+        for (k, (a, c, n)) in by.iter().enumerate() {
+            println!("walk {k}: {a} functions, {n} instructions, {c} changes");
+        }
         return;
     }
     let mut m = read();

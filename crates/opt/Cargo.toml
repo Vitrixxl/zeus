@@ -3,6 +3,10 @@ name = "zeus-opt"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Statistics on the walks, for tuning.
+log = []
+
 [lib]
 doctest = false
 

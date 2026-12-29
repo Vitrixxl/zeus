@@ -7,7 +7,7 @@ use crate::expr::{Ek, Ex, Scev};
 use crate::form::place;
 use crate::ssa::Repair;
 use crate::unswitch::{copy_size, escaping, fold_branches, join_exits};
-use zeus_ir::{Block, Ctx, Func, IPred, Inst, Op, Ty, Val, util::BitSet};
+use zeus_ir::{Block, Ctx, Freq, Func, IPred, Inst, Op, Ty, Val, util::BitSet};
 use zeus_opt::fwd::Fwd;
 use zeus_opt::simplify::{emit, simplify};
 
@@ -51,16 +51,32 @@ pub(crate) fn counted_exits(cx: Cx, se: &mut Scev, l: u32) -> Vec<(Block, Block,
     out
 }
 
-/// Does the profile, or a previous fork, say that the loop hardly ever goes around?
-pub(crate) fn rarely_loops(f: &Func, an: &Analyses, l: u32) -> bool {
+/// How many times the body of the loop is expected to run each time it is entered, when something tells: counts of a profile, or
+/// the branch weight of its latch, which whoever leaves a few iterations to a loop sets as well.
+pub(crate) fn expected_turns(f: &Func, an: &Analyses, l: u32) -> Option<f32> {
     let h = an.header(l);
-    an.loops.loops[l as usize].latches.iter().any(|&b| {
-        let t = f.inst(f.term(b));
-        t.op == Op::CondBr && t.sub != 0 && {
-            let p = if t.b == h.0 { t.sub as u32 } else { 65536 - t.sub as u32 };
-            p < 16384
-        }
-    })
+    if let (Some(p), Some(&n)) = (an.preheader(l).and_then(|p| f.counts.get(p.ix())), f.counts.get(h.ix()))
+        && *p > 0
+    {
+        return Some(n as f32 / *p as f32);
+    }
+    let t = f.inst(f.term(an.latch(l)?));
+    if t.op != Op::CondBr || t.sub == 0 || t.b == t.c {
+        return None;
+    }
+    let again = if t.b == h.0 { t.sub as f32 } else if t.c == h.0 { 65536.0 - t.sub as f32 } else { return None };
+    Some(65536.0 / (65536.0 - again).max(1.0))
+}
+
+/// Is it supposed to end almost at once?
+pub(crate) fn rarely_loops(f: &Func, an: &Analyses, l: u32) -> bool {
+    expected_turns(f, an, l).is_some_and(|n| n < 1.34)
+}
+
+/// Does this loop run much less often than the function it is in? `freq` is made on the first call.
+pub(crate) fn is_cold(ctx: &Ctx, f: &Func, an: &Analyses, l: u32, freq: &mut Option<Freq>) -> bool {
+    let q = freq.get_or_insert_with(|| Freq::new(ctx, f, &an.cfg, &an.loops));
+    an.preheader(l).is_none_or(|p| q.of(p) < 1.0 / 32.0)
 }
 
 impl Fork {
@@ -284,6 +300,7 @@ pub(crate) fn copy_simplified(ctx: &Ctx, f: &mut Func, c: &mut Copier, blocks: &
 pub fn split_checks(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd) -> bool {
     se.start(f);
     let mut plans = Vec::new();
+    let mut freq = None;
     let mut total = 0;
     for l in 0..an.loops.loops.len() as u32 {
         if !an.is_innermost(l) || an.preheader(l).is_none() || an.latch(l).is_none() || rarely_loops(f, an, l) {
@@ -294,7 +311,7 @@ pub fn split_checks(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, c
         }
         let cx = Cx { ctx, f, an };
         // Short loops gain nothing.
-        if se.trip(cx, l).max.is_some_and(|m| m < 8) {
+        if se.trip(cx, l).max.is_some_and(|m| m < 8) || expected_turns(f, an, l).is_some_and(|n| n < 6.0) {
             continue;
         }
         let counted = counted_exits(cx, se, l);
@@ -302,6 +319,9 @@ pub fn split_checks(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, c
             continue;
         }
         let Some(size) = copy_size(ctx, f, an, l, 80) else { continue };
+        if is_cold(ctx, f, an, l, &mut freq) {
+            continue;
+        }
         total += size;
         if total > 1000 {
             break;

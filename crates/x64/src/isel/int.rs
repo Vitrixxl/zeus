@@ -193,6 +193,23 @@ impl Isel<'_> {
         if i.op.is_commutative() && self.f.op(x).is_const() && !self.f.op(y).is_const() {
             std::mem::swap(&mut x, &mut y);
         }
+        if bits == 1 {
+            // One bit: no carry, and any count but 0 or divisor but 1 is undefined.
+            match i.op {
+                Op::Add | Op::Sub => return self.alu(O::XOR, d, x, y, sz),
+                Op::Mul => return self.alu(O::AND, d, x, y, sz),
+                Op::And | Op::Or | Op::Xor => {}
+                Op::URem | Op::SRem => {
+                    self.emit(MInst::movi(d, 0));
+                    return Ok(());
+                }
+                _ => {
+                    let a = self.reg(x)?;
+                    self.emit(MInst::copy(d, a));
+                    return Ok(());
+                }
+            }
+        }
         match i.op {
             Op::Add => {
                 if !self.want_flags && bits >= 32 && self.add_lea(v, d, sz)? {

@@ -10,6 +10,8 @@ use zeus_ir::*;
 enum How {
     Read,
     Write,
+    /// Read by a function that gets the address, but does not keep it.
+    Lent,
     /// Compared, or anything that does not touch the content.
     Address,
     /// Anything else: the address may be anywhere now.
@@ -130,7 +132,7 @@ fn uses(ctx: &Ctx, f: &Func, func: u32) -> Vec<Use> {
                         let a = i.call_attrs() | f.callee_sym(v).and_then(|s| func_kind(ctx, s)).map_or(FnAttr::NONE, |k| k.2);
                         let reads = sig.attrs.any(ParamAttr::READONLY | ParamAttr::READNONE) || a.any(FnAttr::READNONE | FnAttr::READONLY);
                         if sig.attrs.has(ParamAttr::BYVAL) || sig.attrs.has(ParamAttr::NOCAPTURE) && reads {
-                            u.how = How::Read;
+                            u.how = How::Lent;
                         }
                     }
                     (Op::Intrin, _) => match Intrinsic::from(i.sub) {
@@ -229,7 +231,7 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, touched: &mut [bool]) -> 
             continue;
         }
         let sym = Sym(i as u32);
-        let reads = uses.iter().any(|u| u.how == How::Read);
+        let reads = uses.iter().any(|u| matches!(u.how, How::Read | How::Lent));
         let writes = uses.iter().filter(|u| u.how == How::Write);
         if !reads {
             if !uses.is_empty() && !constant && writes.clone().next().is_some() {
@@ -531,28 +533,24 @@ fn local(ctx: &Ctx, f: &mut Func, s: Sym) -> Val {
     slot
 }
 
-/// Marks the variables nothing can point to behind our back. True for each such symbol.
-pub(crate) fn unescaped(m: &mut Module, threads: usize) -> Vec<bool> {
-    let all = par::map(&mut m.funcs, threads, |f| f.insts.len(), {
-        let ctx = &m.ctx;
-        move |k, f, _: &mut ()| {
-            let mut e: Vec<Sym> = uses(ctx, f, k as u32).into_iter().filter(|u| u.how == How::Escape).map(|u| u.sym).collect();
-            e.sort_unstable();
-            e.dedup();
-            e
-        }
-    });
-    let mut out: Vec<bool> = (m.ctx.syms.iter())
-        .map(|s| matches!(s.kind, SymKind::Data { .. }) && s.linkage.is_local() && !s.used && !s.is_decl())
-        .collect();
-    all.into_iter().flatten().for_each(|s| out[s.0 as usize] = false);
-    m.ctx.relocs.iter().for_each(|r| out[r.sym.0 as usize] = false);
-    for s in &m.ctx.syms {
-        if let SymKind::Alias { target, .. } = s.kind {
-            out[target.0 as usize] = false;
-        }
+/// Sets [`Symbol::unescaped`].
+pub(crate) fn mark_unescaped(m: &mut Module, threads: usize) {
+    for s in &mut m.ctx.syms {
+        s.unescaped = matches!(s.kind, SymKind::Data { constant: false, .. }) && s.linkage.is_local() && !s.used && !s.is_decl();
     }
-    out
+    let ctx = &m.ctx;
+    let escaped = par::map(&mut m.funcs, threads, |f| f.insts.len(), |k, f, _: &mut ()| {
+        let mut e: Vec<Sym> = uses(ctx, f, k as u32).into_iter().filter(|u| matches!(u.how, How::Escape | How::Lent)).map(|u| u.sym).collect();
+        e.sort_unstable();
+        e.dedup();
+        e
+    });
+    let ctx = &mut m.ctx;
+    let named = ctx.relocs.iter().map(|r| r.sym);
+    let aliased: Vec<Sym> = ctx.syms.iter().filter_map(|s| if let SymKind::Alias { target, .. } = s.kind { Some(target) } else { None }).collect();
+    for s in escaped.into_iter().flatten().chain(named).chain(aliased) {
+        ctx.syms[s.0 as usize].unescaped = false;
+    }
 }
 
 /// Merges constants with the same bytes when their address does not matter. True if some went away.

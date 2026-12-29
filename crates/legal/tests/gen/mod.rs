@@ -287,7 +287,7 @@ impl Gen {
                 });
             }
         }
-        if b > 1 {
+        {
             for f in ["smin", "smax", "umin", "umax", "sadd.sat", "uadd.sat", "ssub.sat", "usub.sat", "sshl.sat", "ushl.sat"] {
                 self.result(format!("{f} {ty}"), t, |g| {
                     let [x, mut y] = g.loads(t);
@@ -966,4 +966,70 @@ pub fn variadic(count: usize) -> (String, Vec<String>) {
         });
     }
     (g.text() + &formats + "declare void @va_take(ptr, ptr, ...)\n", g.names)
+}
+
+/// A shuffle: bytes per lane, lanes of each operand, for each lane of the result where it comes from (-1: anywhere).
+pub struct Shuffle {
+    pub size: u32,
+    pub lanes: u32,
+    pub mask: Vec<i32>,
+}
+
+/// Every shape: operands and results of 16 to 512 bits, each kind of lane, usual and random masks, with undefined lanes and with the
+/// second operand missing or the same as the first. `F_n(out, in)` reads its operands at in and in + 64.
+pub fn shuffles(seed: u64) -> (String, Vec<String>, Vec<Shuffle>) {
+    let mut g = Gen::new(seed);
+    let mut list = Vec::new();
+    for e in [I(8), I(16), I(32), F32, I(64), F64] {
+        let b = e.bits();
+        for from in [64, 96, 128, 256, 512] {
+            for to in [32, 64, 96, 128, 256, 512] {
+                if from % b != 0 || to % b != 0 {
+                    continue;
+                }
+                let (n, m) = (from / b, to / b);
+                for kind in 0..12 {
+                    let one = matches!(kind, 1 | 3 | 5);
+                    let holes = [0, 0, 4, 4, 2, 3][kind as usize % 6];
+                    let all = if one { n } else { 2 * n } as u64;
+                    let start = g.rng.below(all) as u32;
+                    let step = [1, 2, 3, 4, n / 2, n][g.rng.below(6) as usize].max(1);
+                    let mask: Vec<i32> = (0..m)
+                        .map(|i| {
+                            let lane = match kind {
+                                0..=5 => g.rng.below(all) as u32,
+                                // Runs, strides, reversals, blends, repeated pieces.
+                                6 => (start + i) % all as u32,
+                                7 => (start + i * step) % all as u32,
+                                8 => (start + 2 * n - i % (2 * n)) % all as u32,
+                                9 => i % n + if g.rng.below(2) == 0 { n } else { 0 },
+                                10 => i / 2 % n + if i % 2 == 1 { n } else { 0 },
+                                _ => (i % 4) * step % all as u32,
+                            };
+                            if holes != 0 && g.rng.below(holes) == 0 { -1 } else { lane as i32 }
+                        })
+                        .collect();
+                    let (t, to) = (T { n, e }, T { n: m, e });
+                    let ty = t.name();
+                    let text: Vec<String> = mask.iter().map(|&k| if k < 0 { "i32 poison".into() } else { format!("i32 {k}") }).collect();
+                    g.case(format!("{ty} {mask:?}"), |g| {
+                        // As plain bytes: nothing may change them.
+                        let x = g.i(format!("load {ty}, ptr %i, align 1"));
+                        let y = if kind == 1 {
+                            "poison".into()
+                        } else if kind == 5 {
+                            x.clone()
+                        } else {
+                            let p = g.i("getelementptr i8, ptr %i, i64 64".into());
+                            g.i(format!("load {ty}, ptr {p}, align 1"))
+                        };
+                        let r = g.i(format!("shufflevector {ty} {x}, {ty} {y}, <{m} x i32> <{}>", text.join(", ")));
+                        g.line(format!("store {} {r}, ptr %o, align 1", to.name()));
+                    });
+                    list.push(Shuffle { size: b / 8, lanes: n, mask });
+                }
+            }
+        }
+    }
+    (g.text(), g.names, list)
 }

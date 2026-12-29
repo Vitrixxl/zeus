@@ -877,6 +877,10 @@ impl<'a> Isel<'a> {
     fn rhs(&self, i: &Inst) -> Option<u64> {
         if i.op.is_int_bin() || i.op == Op::ICmp { self.f.as_iconst(i.vb()) } else { None }
     }
+    /// A constant as the bytes it has in memory or in a register: an i1 is 0 or 1 there, the others are sign-extended.
+    fn stored_const(&self, v: Val) -> Option<i64> {
+        if self.f.ty(v) == Ty::I1 { self.f.as_iconst(v).map(|c| c as i64) } else { self.f.as_sconst(v) }
+    }
     fn rhs_signed(&self, i: &Inst) -> Option<i64> {
         if i.op.is_int_bin() || i.op == Op::ICmp { self.f.as_sconst(i.vb()) } else { None }
     }

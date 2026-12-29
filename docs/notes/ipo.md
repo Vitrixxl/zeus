@@ -1,32 +1,32 @@
 # crates/ipo: API (everything that sees more than one function)
 
+**State**: everything below works, on the whole corpus with LLVM as code generator.
+
 ```rust
-// Parallel runner. S is the caller's scratch: one per thread, reused, must not influence the output.
-for_each_func::<S>(&mut Module, threads, |&Ctx, &mut Func, &mut S|)            // largest first, work stealing
-map_funcs::<S, R>(&mut Module, threads, |&Ctx, &mut Func, &mut S| -> R) -> Vec<R> // results in the order of m.funcs
-// Inlines finished callees into each function, then runs `simplify` on it; callees before callers, in parallel.
-bottom_up::<S>(&mut Module, &Options, |&Ctx, &mut Func, &mut S|) -> InlineStats
-// The whole middle end. The driver gives three function pipelines:
-run::<S>(&mut Module, &Options, &Pipelines { early, simplify, late }) -> Result<Stats, String>
-//   early: SROA + cleanup on raw front-end code; simplify: after inlining; late: loops, vectorizers, final cleanup
-// Link-time
-link(Vec<Module>, threads) -> Result<Module, String>       // N modules into one
-internalize(&mut Module, |name: &[u8]| -> bool)            // true: stays visible; the rest becomes Internal
-// Module passes, each usable alone (all take &mut Module, &Options and return true if something changed)
-libc::annotate  attrs::infer  globals::run  args::run (constants through calls, dead/promoted arguments)
-merge::run (identical functions)  spec::run (clones for constants)  split::run (cold code, early exits)  order::run
-remove_dead(&mut Module)                                   // functions and variables nothing reaches
-// Function passes (inside a pipeline)
-heap::run(&Ctx, &mut Func) -> bool                         // small non-escaping malloc/new to alloca
-// Profile
-profile::instrument(&mut Module, path) ; Profile::read(&[u8]) ; profile::apply(&mut Module, &Profile) -> Applied
+link(Vec<Module>, threads, native: &dyn Fn(&[u8]) -> bool) -> Result<Module, String>   // N modules into one
+internalize(&mut Module, |name: &[u8]| -> bool)                 // true: stays visible; the rest becomes Internal
+run::<S>(&mut Module, &Options, &Pipelines { early, simplify, late }) -> Result<Stats, String>    // the whole middle end
+//   early: SROA + cleanup on raw front-end code; simplify: after inlining into the function; late: loops, final cleanup
+inline_only::<S>(&mut Module, &Options, names: &[&[u8]], |&Ctx, &mut Func, &mut S|) -> InlineStats
+//   inlines only these functions, where the code is not cold, then runs the closure on the functions that changed
+for_each_func::<S> / map_funcs::<S, R>(&mut Module, threads, |&Ctx, &mut Func, &mut S| -> R)   // S: scratch, one per thread
+bottom_up::<S>(&mut Module, &Options, simplify) -> InlineStats  // callees before callers, in parallel, same output for any `threads`
+// Module passes, each usable alone. True if something changed.
+libc::annotate(m, whole, threads)  attrs::infer(m, &opts)  globals::{run, merge_constants}  args::run  merge::run  spec::run  split::run
+order::run  remove_dead(m)  refresh(m, threads)  heap::run(&Ctx, &mut Func)  compact(&Ctx, &mut Func)
+// Profile, right after reading or linking the modules, both times at the same point
+profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Profile::read(&bytes)?) -> Applied
 ```
 
-- **Block frequency** lives in `zeus_ir::Freq` (so that x64 can use it): `Freq::new(&Ctx, &Func, &Cfg, &Loops)`,
-  `.of(b)`: runs of `b` per call of the function, `.prob(&Cfg, b, i)`: probability of the i-th edge of `cfg.succs(b)`.
-- **What is known of a callee is on the call**: `libc::annotate` and `attrs::infer` update the symbol, its signature, and each direct call
-  (`sub` and `SigId`). Function passes only need `call_attrs()` and `ctx.get_sig(call.c).attr(i)`, never the callee.
-- `malloc` and co. are `ALLOC` + `ARGMEMONLY` (= no memory the program can see).
-- Instrumenting and reading back must happen at the same point (right after reading the module, before any pass).
-- A removed symbol becomes an unused external declaration: the object writer must not emit symbols nothing refers to.
-- Lifetime intrinsics take one argument, the pointer (LLVM 22+ form).
+- **`Options.whole`**: set it when the module is the whole executable (all code but shared libraries). It lets main's variables become locals
+  and math functions be pure when nothing can read errno. Wrong for a `.o`, a shared library, or if some objects were not bitcode.
+- **`native`** (call `link` even for one module): our weak/linkonce definitions of these names become `available_externally` (ODR) or declarations.
+- **A symbol with a body** takes nothing from the libc table: `link` also takes back what the table had put on the direct calls to it.
+- **Block frequency** is `zeus_ir::Freq::new(&Ctx, &Func, &Cfg, &Loops)`: `.of(b)` runs of `b` per call, `.prob(&Cfg, b, i)` of the i-th edge.
+- **What is known of a callee is on the call** (`sub` and `SigId`) after `attrs::infer`. `ALLOC` + `ARGMEMONLY`: allocates, touches nothing visible.
+  A pass that gives a function an address it got as an argument must drop its `ARGMEMONLY`, on the calls too.
+- **Alias scopes**: inlining turns `noalias` parameters into scopes, each declared by a `NoAliasScope` where the body starts.
+- **A removed symbol** becomes an unused external declaration: the object writer must not emit symbols nothing refers to.
+- **Order**: `run` leaves `m.funcs` in the order to emit them, cold ones last. `X.rest`, `X.cold` and `X.specN` are pieces and copies of X.
+- **Debugging**: `cargo run -p zeus-ipo --example ipo -- -whole -internalize -run a.ll b.ll > out.ll` (or any passes, in order); it
+  verifies after each pass. `NOOPT=1` turns the function passes off, `TIME=1` prints times.

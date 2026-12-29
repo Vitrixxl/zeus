@@ -328,7 +328,7 @@ impl Isel<'_> {
             return Ok(());
         }
         let sz = exact(ty);
-        if let Some(c) = self.f.as_sconst(x)
+        if let Some(c) = self.stored_const(x)
             && c as i32 as i64 == c
         {
             let a = self.addr(p)?;

@@ -11,6 +11,9 @@ impl Isel<'_> {
         if i.ty.is_vec() || args.first().is_some_and(|&a| self.f.ty(a).is_vec()) {
             return self.vec_intrinsic(v, k);
         }
+        if args.first().is_some_and(|&a| self.f.ty(a) == Ty::I1) && self.one_bit(v, k, args)? {
+            return Ok(());
+        }
         let sz = wide(i.ty);
         let bits = i.ty.bits();
         match k {
@@ -383,6 +386,56 @@ impl Isel<'_> {
             _ => return self.libcall(v, k),
         }
         Ok(())
+    }
+    /// Integer intrinsics on i1, where 1 is -1 for the signed ones.
+    fn one_bit(&mut self, v: Val, k: Intrinsic, args: &[Val]) -> Res<bool> {
+        use Intrinsic::*;
+        // d = a op b, or !a & b (`flip`: the operands exchanged)
+        let two = |this: &mut Self, d: R, op: Option<O>, x: Val, y: Val| -> Res {
+            let (a, b) = (this.reg(x)?, this.reg(y)?);
+            match op {
+                Some(op) => this.emit(MInst::new(op, Size::D).d(d).a(a).b(b)),
+                None => {
+                    let n = this.gpr(Size::D);
+                    this.emit(MInst::new(O::XOR, Size::D).d(n).a(a).i(1));
+                    this.emit(MInst::new(O::AND, Size::D).d(d).a(n).b(b));
+                }
+            }
+            Ok(())
+        };
+        match k {
+            SAddO | UAddO | SSubO | USubO | SMulO | UMulO => {
+                let mul = matches!(k, SMulO | UMulO);
+                if let Some(d) = self.field(v, 1) {
+                    match k {
+                        SAddO | UAddO | SMulO => two(self, d, Some(O::AND), args[0], args[1])?,
+                        SSubO | USubO => two(self, d, None, args[0], args[1])?,
+                        _ => self.emit(MInst::movi(d, 0)),
+                    }
+                }
+                if let Some(d) = self.field(v, 0) {
+                    two(self, d, Some(if mul { O::AND } else { O::XOR }), args[0], args[1])?;
+                }
+            }
+            UMin | SMax => two(self, self.s.vmap[v.ix()], Some(O::AND), args[0], args[1])?,
+            UMax | SMin | UAddSat | SAddSat => two(self, self.s.vmap[v.ix()], Some(O::OR), args[0], args[1])?,
+            USubSat | SSubSat => two(self, self.s.vmap[v.ix()], None, args[1], args[0])?,
+            Abs | Ctpop | BitReverse | Fshl => self.renamed(v, args[0])?,
+            Fshr => self.renamed(v, args[1])?,
+            Ctlz | Cttz => {
+                let d = self.vreg_of(v);
+                let a = self.reg(args[0])?;
+                self.emit(MInst::new(O::XOR, Size::D).d(d).a(a).i(1));
+            }
+            UCmp | SCmp => {
+                let (x, y) = if k == UCmp { (args[0], args[1]) } else { (args[1], args[0]) };
+                let d = self.vreg_of(v);
+                let (a, b) = (self.reg(x)?, self.reg(y)?);
+                self.emit(MInst::new(O::SUB, wide(self.f.ty(v))).d(d).a(a).b(b));
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
     /// llvm.eh.sjlj.setjmp: 0 the first time, 1 when a longjmp comes back here with no register but rsp and rbp.
     fn set_jmp(&mut self, v: Val, buf: Val) -> Res {

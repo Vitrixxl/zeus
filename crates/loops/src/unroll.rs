@@ -3,7 +3,7 @@
 use crate::an::{Analyses, Cx};
 use crate::copy::Copier;
 use crate::expr::Scev;
-use crate::fork::{Fork, Plan, copy_simplified, counted_exits, rarely_loops};
+use crate::fork::{Fork, Plan, copy_simplified, counted_exits, expected_turns, is_cold, rarely_loops};
 use crate::form::place;
 use crate::scev::{always_goes_on, both_of};
 use crate::ssa::Repair;
@@ -120,6 +120,7 @@ impl Work {
 pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd, lim: Limits) -> bool {
     se.start(f);
     let mut w = Work::default();
+    let mut freq = None;
     let mut total = 0;
     for l in 0..an.loops.loops.len() as u32 {
         if !an.is_innermost(l) {
@@ -138,7 +139,8 @@ pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: 
             && let Some(size) = copy_size(ctx, f, an, l, 400)
         {
             let left = weigh(cx, l, pre).left;
-            if left * n as u32 <= lim.size.max(size) || n == 1 {
+            let grows = left * n as u32 > size;
+            if (left * n as u32 <= lim.size.max(size) || n == 1) && !(grows && is_cold(ctx, f, an, l, &mut freq)) {
                 total += left * n as u32;
                 w.out.get_or_insert_with(|| escaping(f, an));
                 full(ctx, f, an, l, pre, n, &consts, copier, &mut w);
@@ -148,6 +150,7 @@ pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: 
         if lim.peel > 0 && total < 4000 && !rarely_loops(f, an, l) {
             let k = special(cx, se, l);
             if k > 0
+                && !is_cold(ctx, f, an, l, &mut freq)
                 && turns.is_none_or(|n| n > k as u64 + 1)
                 && let Some(size) = copy_size(ctx, f, an, l, lim.peel / k)
             {
@@ -524,6 +527,7 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         return false;
     }
     se.start(f);
+    let mut freq = None;
     let mut plans = Vec::new();
     for l in 0..an.loops.loops.len() as u32 {
         if !an.is_innermost(l) || an.preheader(l).is_none() || an.latch(l).is_none() || rarely_loops(f, an, l) {
@@ -542,8 +546,14 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
             continue;
         }
         let Some(c) = cost(ctx, f, an, l) else { continue };
-        let by = factor(&c, counted.len() as u32 - 1, max.is_some_and(|m| m >= 64 && m < 1 << 20));
-        if by > 1 {
+        // Two turns of the copies at least, or it is the way in and the iterations left over that count.
+        let turns = expected_turns(f, an, l);
+        let long = max.is_some_and(|m| (64..1 << 20).contains(&m)) || turns.is_some_and(|n| n >= 64.0);
+        let mut by = factor(&c, counted.len() as u32 - 1, long);
+        while by > 1 && turns.is_some_and(|n| n < 2.0 * by as f32) {
+            by /= 2;
+        }
+        if by > 1 && !is_cold(ctx, f, an, l, &mut freq) {
             plans.push(Plan { l, by, counted });
         }
     }

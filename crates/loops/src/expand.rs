@@ -302,6 +302,10 @@ impl Expander<'_> {
         if c == 1 {
             return v;
         }
+        if sext(c, ty.bits()) == -1 {
+            let zero = f.iconst(ty, 0);
+            return emit(self.ctx, f, at, Inst::bin(Op::Sub, ty, zero, v));
+        }
         let i = if c.is_power_of_two() {
             Inst::bin(Op::Shl, ty, v, f.iconst(ty, c.trailing_zeros() as u64))
         } else {

@@ -43,6 +43,7 @@ pub fn run(ctx: &Ctx, f: &mut Func, target: &Target) -> Res<bool> {
         forwarded: false,
         phis: Vec::new(),
         splats: Map::default(),
+        halved: (Block::NONE, Vec::new()),
         sret: Val::NONE,
         ret: ctx.get_sig(f.sig).ret,
         f,
@@ -75,6 +76,8 @@ pub(crate) struct Lg<'a> {
     /// Phis cut into pieces: the original one, still there, and the new ones.
     phis: Vec<(Val, Vec<Val>)>,
     splats: Map<(Ty, u64), Val>,
+    /// Halves of 256-bit vectors taken in this block: vector, which one, the half.
+    halved: (Block, Vec<(Val, u32, Val)>),
     /// Where the result goes when it does not fit in registers.
     sret: Val,
     /// Result type of the function, before.
@@ -399,6 +402,7 @@ impl Lg<'_> {
     /// terminator any more.
     fn split(&mut self, at: Val) -> (Block, Block) {
         let old = self.f.block_of(at);
+        self.halved.0 = Block::NONE;
         let new = self.f.split_block(at);
         let pos = self.f.layout.iter().position(|&b| b == old).unwrap();
         self.f.layout.insert(pos + 1, new);

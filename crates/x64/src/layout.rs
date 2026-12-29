@@ -17,8 +17,23 @@ impl Layout {
     pub fn run(&mut self, m: &MFunc, blocks: impl Iterator<Item = (f32, Term, (u32, u32))>) {
         let blocks: Vec<_> = blocks.collect();
         let n = blocks.len();
+        // A condition known during selection leaves blocks that nothing reaches: they are dropped.
+        let mut reached = vec![false; n];
+        reached[0] = true;
+        let mut work = vec![0usize];
+        while let Some(b) = work.pop() {
+            let (s, e) = blocks[b].2;
+            for x in &m.edges[s as usize..e as usize] {
+                if !std::mem::replace(&mut reached[x.to as usize], true) {
+                    work.push(x.to as usize);
+                }
+            }
+        }
         self.edges.clear();
         for (b, &(f, term, (s, e))) in blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
             for x in &m.edges[s as usize..e as usize] {
                 let w = f * x.prob;
                 // What falling through saves: a jump of its own, or only the fact that a branch is taken.
@@ -60,7 +75,7 @@ impl Layout {
         let mut heap = std::collections::BinaryHeap::new();
         let mut head = 0u32;
         // First block of each chain.
-        let mut heads: Vec<u32> = (0..n as u32).filter(|&b| self.prev[b as usize] == NONE).collect();
+        let mut heads: Vec<u32> = (0..n as u32).filter(|&b| reached[b as usize] && self.prev[b as usize] == NONE).collect();
         let mut first = vec![NONE; n];
         for &h in &heads {
             let c = self.find(h);

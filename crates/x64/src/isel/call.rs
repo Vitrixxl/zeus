@@ -436,7 +436,7 @@ impl Isel<'_> {
                 let r = self.reg(x)?;
                 let l = self.load_op(ty, true);
                 self.emit(MInst { op: O::v(Shape::Store, l.op.vop()), ..l }.a(r).mem(to));
-            } else if let Some(c) = self.f.as_sconst(x)
+            } else if let Some(c) = self.stored_const(x)
                 && c as i32 as i64 == c
             {
                 self.emit(MInst::new(O::ST, Size::Q).mem(to).i(c as i32));

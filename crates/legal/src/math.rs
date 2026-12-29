@@ -124,6 +124,22 @@ impl Lg<'_> {
         let (e, n) = (t.scalar(), t.lanes());
         let split = shape::lanes(t) == Lanes::Split;
         let std = !split && matches!(shape::lanes(t), Lanes::Packed(p) if p.bits() == e.bits());
+        if is_int(which) && self.is_mask_ty(t) && i.ty == t {
+            let mut p = Vec::new();
+            for &a in args {
+                if self.ty(a).is_vec() {
+                    p.push(self.canon(a)?);
+                }
+            }
+            let r: Vec<Val> = (0..p[0].len())
+                .map(|k| {
+                    let a: Vec<Val> = p.iter().map(|x| x[k]).collect();
+                    self.one_bit(which, &a).unwrap()
+                })
+                .collect();
+            self.set(v, &r);
+            return Ok(());
+        }
         if is_int(which) && std && (i.ty == t || matches!(which, UCmp | SCmp) && matches!(shape::lanes(i.ty), Lanes::Packed(_))) {
             let count = args.iter().filter(|&&a| self.ty(a).is_vec()).count();
             let p: Vec<Vec<Val>> = args[..count].iter().map(|&a| self.get(a)).collect();
@@ -750,9 +766,33 @@ impl Lg<'_> {
 
     // ---- integers ----
 
+    /// The same operations on numbers of one bit: scalars, or lanes of 0 or -1. `None` for comparisons.
+    fn one_bit(&mut self, i: Intrinsic, a: &[Val]) -> Option<Val> {
+        use Intrinsic::*;
+        Some(match i {
+            Ctpop | BitReverse | Abs | Fshl | SShlSat | UShlSat => a[0],
+            Fshr => a[1],
+            Ctlz | Cttz => self.not(a[0]),
+            // Signed, true is -1.
+            UMin | SMax => self.bin(Op::And, a[0], a[1]),
+            UMax | SMin | UAddSat | SAddSat => self.bin(Op::Or, a[0], a[1]),
+            USubSat | SSubSat => {
+                let n = self.not(a[1]);
+                self.bin(Op::And, a[0], n)
+            }
+            _ => return None,
+        })
+    }
+
     /// `a`: pieces of each argument. `b`: width of the first one.
     fn int_intrinsic(&mut self, i: Intrinsic, ty: Ty, b: u32, a: &[Vec<Val>]) -> Res<Vec<Val>> {
         use Intrinsic::*;
+        if b == 1 {
+            let x: Vec<Val> = a.iter().map(|a| a[0]).collect();
+            if let Some(r) = self.one_bit(i, &x) {
+                return Ok(vec![r]);
+            }
+        }
         let x = &a[0];
         let n = x.len();
         let t = self.ty(x[0]);
