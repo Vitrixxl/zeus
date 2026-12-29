@@ -5,7 +5,7 @@
 //! It is costed, then scheduled: each block it touches is reordered so that the members of a bundle meet. A cycle in there means
 //! that the bundle is not possible, and the seed is dropped.
 use crate::cost::{Arg, Cost, NEVER, Shape};
-use crate::mem::{Mem, Touch, is_simple, touch};
+use crate::mem::{Mem, Touch, access, is_simple, root, touch};
 use crate::poly::Polys;
 use zeus_ir::util::{Map, Set};
 use zeus_ir::{Alias, Block, Cfg, Ctx, Dom, Feat, Fl, Func, Inst, Intrinsic, Loops, Mem as Access, Op, Ty, Val};
@@ -65,6 +65,7 @@ struct Slp<'a> {
     cost: Cost,
     polys: Polys,
     mem: Mem,
+    places: Places,
     depth: Vec<u32>,
     order: Vec<u32>,
     /// Users of each value, as chains in `chain`.
@@ -82,6 +83,28 @@ struct Slp<'a> {
 }
 
 const END: u32 = u32::MAX;
+
+/// Where a Load or a Store goes, as far as it takes to compare it with another one.
+#[derive(Clone, Copy)]
+struct Place {
+    /// Addresses of one class are a constant apart.
+    class: u32,
+    k: i64,
+    size: i64,
+    /// Object it comes from and alias information.
+    from: u32,
+}
+
+/// Places of the accesses seen, and which origins may be the same memory.
+#[derive(Default)]
+struct Places {
+    of: Map<Val, Place>,
+    classes: Map<Vec<(crate::poly::Mono, i64)>, u32>,
+    origins: Map<(Val, u32), u32>,
+    /// By two origins, the first `ORIGINS` ones: 0 not known yet, 1 no, 2 yes.
+    meet: Vec<u8>,
+}
+const ORIGINS: usize = 128;
 
 /// Quick look: is there anything to start from?
 fn worth_it(f: &Func) -> bool {
@@ -117,6 +140,7 @@ pub fn run(ctx: &Ctx, f: &mut Func, feat: Feat) -> bool {
         cost: Cost::new(feat),
         polys: Polys::default(),
         mem: Mem::default(),
+        places: Places::default(),
         depth,
         order: cfg.order.clone(),
         head: vec![END; n],
@@ -1061,6 +1085,46 @@ impl Slp<'_> {
         true
     }
 
+    /// None: not a Load nor a Store.
+    fn place(&mut self, v: Val) -> Option<Place> {
+        if let Some(&p) = self.places.of.get(&v) {
+            return Some(p);
+        }
+        let (ptr, size, _) = access(self.f, v)?;
+        let a = self.polys.get(self.f, ptr);
+        let (classes, origins) = (self.places.classes.len() as u32, self.places.origins.len() as u32);
+        let p = Place {
+            class: *self.places.classes.entry(a.terms).or_insert(classes),
+            k: a.k,
+            size: size as i64,
+            from: *self.places.origins.entry((root(self.f, ptr), self.f.inst(v).c)).or_insert(origins),
+        };
+        self.places.of.insert(v, p);
+        Some(p)
+    }
+    /// Can these accesses `x` and `y`, at places `p` and `q`, of one run of straight code overlap?
+    fn meet(&mut self, (x, p): (Val, Option<Place>), (y, q): (Val, Option<Place>)) -> bool {
+        let (Some(p), Some(q)) = (p, q) else { return true };
+        if p.class == q.class {
+            let d = p.k.wrapping_sub(q.k);
+            return d < q.size && -d < p.size;
+        }
+        let (i, j) = (p.from.min(q.from) as usize, p.from.max(q.from) as usize);
+        let at = (j < ORIGINS).then_some(i * ORIGINS + j);
+        if at.is_some() && self.places.meet.is_empty() {
+            self.places.meet.resize(ORIGINS * ORIGINS, 0);
+        }
+        if let Some(known) = at.map(|at| self.places.meet[at]).filter(|&k| k != 0) {
+            return known == 2;
+        }
+        let ptr = |v: Val| access(self.f, v).unwrap().0;
+        let yes = !self.mem.distinct(self.ctx, self.f, ptr(x), ptr(y)) && self.f.alias_info_may_overlap(self.ctx, x, y);
+        if let Some(at) = at {
+            self.places.meet[at] = 1 + yes as u8;
+        }
+        yes
+    }
+
     /// New order of the part of `b` between the first and the last member of its bundles, and the instruction that follows it.
     #[allow(clippy::type_complexity)]
     fn schedule(&mut self, b: Block) -> Option<(Vec<Item>, Val)> {
@@ -1105,7 +1169,7 @@ impl Slp<'_> {
         }
         let mut edges: Vec<(u32, u32)> = Vec::with_capacity(2 * len);
         let mut items: Vec<Val> = Vec::with_capacity(len);
-        let mut memory: Vec<(u32, Touch)> = Vec::new();
+        let mut memory: Vec<(u32, Touch, Option<Place>)> = Vec::new();
         let mut barrier: Option<u32> = None;
         let mut pairs = 0;
         let mut v = lo;
@@ -1132,7 +1196,8 @@ impl Slp<'_> {
             }
             let t = touch(self.f, v);
             if t != Touch::Nothing {
-                for &(other, u) in &memory {
+                let place = self.place(v);
+                for &(other, u, there) in &memory {
                     if t == Touch::Read && u == Touch::Read {
                         continue;
                     }
@@ -1142,7 +1207,7 @@ impl Slp<'_> {
                     let clash = t == Touch::Barrier
                         || u == Touch::Barrier
                         || !both
-                        || self.mem.may_overlap(self.ctx, self.f, &mut self.polys, v, items[other as usize]);
+                        || self.meet((v, place), (items[other as usize], there));
                     if clash {
                         if o == g {
                             return None;
@@ -1153,7 +1218,7 @@ impl Slp<'_> {
                 if pairs > MAX_PAIRS {
                     return None;
                 }
-                memory.push((at, t));
+                memory.push((at, t, place));
                 if t == Touch::Barrier {
                     barrier = Some(g);
                 }

@@ -5,7 +5,7 @@ use crate::leaf::{across, combine, split_edge};
 use crate::lift::{Kind, NOR, Nest, R, Rec, outer};
 use crate::order::{Bounds, Deps, SLoop, Sched};
 use crate::poly::{Poly, Polys};
-use crate::sched::{Moves, way};
+use crate::sched::{Moves, lanes_along, way};
 use crate::slp::const_vector;
 use zeus_ir::{Block, Ctx, Fl, Func, IPred, Inst, Intrinsic, Op, Ty, Val};
 
@@ -874,12 +874,6 @@ impl Weave<'_> {
 /// Does this value come from one of these loads?
 fn depends(nest: &Nest, r: R, on: &[u32]) -> bool {
     on.contains(&r) || nest.node(r).is_some_and(|n| n.kind == Kind::Op && n.args.iter().any(|&a| a != NOR && depends(nest, a, on)))
-}
-
-/// Lanes some code in `s` takes along `l`.
-fn lanes_along(s: &SLoop, l: u32) -> u32 {
-    let own = if s.vloop == l { s.vf } else { 1 };
-    s.body.iter().map(|b| if let Sched::Loop(c) = b { lanes_along(c, l) } else { 1 }).fold(own, u32::max)
 }
 
 /// Rows into columns, for a square of 2, 4 or 8 vectors. Pairs of rows are zipped, by larger and larger pieces, inside 128 bits

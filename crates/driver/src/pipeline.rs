@@ -233,6 +233,8 @@ pub fn whole_program(
     let guard = Guard { o: &o, runs: AtomicU64::new(0), failure: Mutex::new(None) };
     if o.level > 0 {
         optimize(&mut m, &o, &target, threads, &guard, &mut clock)?;
+    } else {
+        zeus_ipo::drop_copies(&mut m);
     }
     if o.emit == Emit::Ll {
         return Ok(zeus_ir::print(&m).into_bytes());
@@ -301,6 +303,8 @@ fn optimize(
     };
     zeus_ipo::run(m, &ipo, &zeus_ipo::Pipelines { early: &early, simplify: &simplify, late: &late })?;
     guard.check()?;
+    // Nothing is inlined after this.
+    zeus_ipo::drop_copies(m);
     clock.step("optimize");
 
     if o.level > 1 {

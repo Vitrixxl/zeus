@@ -6,8 +6,8 @@ use crate::facts::{Facts, side};
 use crate::mem::{Touch, is_simple, touch};
 use crate::poly::{Atom, Ext, Poly, Polys};
 use crate::slp::{has_flag, lanewise};
-use zeus_ir::util::Map;
-use zeus_ir::{Block, Cfg, Ctx, Dom, FPred, Fl, Func, IPred, Inst, Intrinsic, Loops, Op, Ty, Val};
+use zeus_ir::util::{Map, Set};
+use zeus_ir::{Block, Cfg, Ctx, Dom, FPred, Fl, Func, IPred, Inst, Intrinsic, Loops, Mem as Access, Op, Ty, Val};
 
 /// An operand: a node of the nest, or (with `OUT`) a value made outside of it.
 pub type R = u32;
@@ -52,6 +52,13 @@ pub struct Node {
     /// Loops (by bit) in which its value may change.
     pub vary: u32,
     pub poly: u32,
+}
+
+impl Node {
+    /// Alignment (log2) of the address of an access, true when it runs.
+    pub fn align(&self) -> u8 {
+        Access::unpack(self.sub).align
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -181,19 +188,38 @@ pub fn const_steps(p: &Poly) -> Option<i64> {
     p.as_const()
 }
 
+/// Values used out of the loop they are made in, each with the block that uses it, in the order of the program: once for all the loops of
+/// a function.
+pub fn leaving(f: &Func, cfg: &Cfg, loops: &Loops) -> Vec<(Val, Block)> {
+    let mut out: Vec<(Val, Block)> = Vec::new();
+    for &b in &cfg.rpo {
+        for v in f.block_insts(b) {
+            f.each_operand(v, |o| {
+                let d = f.block_of(o);
+                if !d.is_none() && loops.of[d.ix()] != u32::MAX && !loops.contains(loops.of[d.ix()], b) && out.last() != Some(&(o, b)) {
+                    out.push((o, b));
+                }
+            });
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn lift<'a>(
     ctx: &'a Ctx,
     f: &'a Func,
     cfg: &'a Cfg,
     dom: &'a Dom,
     loops: &'a Loops,
+    leaving: &[(Val, Block)],
     polys: &'a mut Polys,
     root: u32,
 ) -> Option<Nest> {
     // Only the counters of this nest are known as such.
     let mut l = lifter(ctx, f, cfg, dom, loops, polys);
     l.lift_loop(root, u32::MAX, NOR)?;
-    l.live_out(root)?;
+    l.live_out(root, leaving)?;
     l.edges_of_loops();
     l.same_place();
     let mut nest = l.nest;
@@ -990,7 +1016,10 @@ impl Lifter<'_> {
             if p != q {
                 continue;
             }
+            let Some(src) = crate::leaf::either_source(self.f, x.src, y.src) else { continue };
             let parent = lp.parent as usize;
+            let moved = &mut self.nest.nodes[first as usize];
+            (moved.src, moved.sub) = (src, Access::plain(x.align().min(y.align())).pack());
             self.nest.loops[c].before.retain(|&b| b != first);
             let items = &mut self.nest.loops[parent].items;
             items.retain(|i| *i != Item::Node(n.args[2]));
@@ -1054,31 +1083,17 @@ impl Lifter<'_> {
     }
 
     /// Values of the root loop used after it, and those of inner loops used after them.
-    fn live_out(&mut self, root: u32) -> Option<()> {
+    fn live_out(&mut self, root: u32, leaving: &[(Val, Block)]) -> Option<()> {
         // Inner loops first: a value of theirs used in the nest must be what a recurrence ends with. `operand` gave the node
         // of the last iteration: see `fix_uses`.
         self.fix_uses()?;
-        let lp = &self.loops.loops[root as usize];
-        let mut seen: Map<Val, ()> = Map::default();
-        for &b in &self.cfg.rpo {
-            if self.loops.contains(root, b) {
-                continue;
-            }
-            let mut outs = Vec::new();
-            for v in self.f.block_insts(b) {
-                self.f.each_operand(v, |o| {
-                    let d = self.f.block_of(o);
-                    if !d.is_none() && self.loops.contains(root, d) && seen.insert(o, ()).is_none() {
-                        outs.push(o);
-                    }
-                });
-            }
-            for o in outs {
+        let mut seen: Set<Val> = Set::default();
+        for &(o, b) in leaving {
+            if self.loops.contains(root, self.f.block_of(o)) && !self.loops.contains(root, b) && seen.insert(o) {
                 let live = self.after(o, 0)?;
                 self.nest.lives.push(live);
             }
         }
-        let _ = lp;
         Some(())
     }
 

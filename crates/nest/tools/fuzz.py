@@ -357,11 +357,11 @@ if __name__ == "__main__":
         sys.exit()
     if sys.argv[1:2] == ["-l"]:
         # Only these.
-        with ThreadPoolExecutor(8) as pool:
+        with ThreadPoolExecutor(5) as pool:
             for seed, bad in pool.map(one, [int(a) for a in sys.argv[2:]]):
                 print(seed, " ".join((bad or "right").split())[:230], flush=True)
         sys.exit()
-    first, count, jobs = (int(a) for a in (sys.argv[1:] + ["0", "400", "8"][len(sys.argv) - 1:]))
+    first, count, jobs = (int(a) for a in (sys.argv[1:] + ["0", "400", "5"][len(sys.argv) - 1:]))
     wrong = 0
     with ThreadPoolExecutor(jobs) as pool:
         for seed, bad in pool.map(one, range(first, first + count)):

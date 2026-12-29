@@ -16,11 +16,11 @@ says who does what, what must be green, and how to stop. When a step is done, ch
 | # | What | Who | Where | State |
 |---|---|---|---|---|
 | 1 | Wrong code: yarpgen 1542998661 and 1542225561, `i1` without `zeroext`, `pop rcx`, `naked`, `//` in assembly | agent x64 | this PC | done, 19:50, and four more found by reading |
-| 2 | `merged-store-alignment.ll` (crash), limits on the time of `vectorize`, checks of nest that were never run | agent nest | this PC | under way |
+| 2 | `merged-store-alignment.ll` (crash), limits on the time of `vectorize`, checks of nest that were never run | agent nest | this PC | done, 20:10: 19 s to 0.35 s, and a silent wrong result found by reading |
 | 3 | `crash-dce-index.ll` (loops), assembly deleted though it may write memory (ir) | coordinator | this PC | done, 19:45 |
 | 4 | Loops whose inner count depends on the outer counter, unrolled whole (rs-nbody 0.70) | coordinator | this PC | done, 20:00: 0.74 only, the rest is vectors. Block frequencies after loops were wrong: fixed |
-| 5 | Two loads and a jump into one load and a `cmov` (map-tree 0.79, every `std::map`) | coordinator | this PC | |
-| 6 | Everything of 1 to 5 together: gate, torture, unit, then an hour of random programs | coordinator | the three machines | |
+| 5 | Two loads and a jump into one load and a `cmov` (map-tree 0.79, every `std::map`) | coordinator | this PC | done, 20:15: 0.93 |
+| 6 | Everything of 1 to 5 together: gate, torture, unit, then an hour of random programs | coordinator | the three machines | suites done, nothing wrong, 341 of 341 programs link and are right. Random programs to do |
 | 7 | Quiet reference: `zeus-bench --all`, kept in `bench/results/<date>-reference.json`. All the agents stopped, theia not running here | coordinator | this PC, cores 0-7 | |
 | 8 | Integer code: coremark (IR), js-richards and ms-comd (x64), himeno and blake3 (what x64 makes of Zeus's own IR) | agents opt, x64 | this PC | |
 | 9 | C++ and Rust: rs-skia 0.65, tramp3d 0.66, then the list at the end of `docs/notes/perf.md` | agents opt, ipo | this PC | |

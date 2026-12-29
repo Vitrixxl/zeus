@@ -305,19 +305,61 @@ impl Flow {
         })
     }
 
-    /// The cost of all of `b` but its end, when it can run for nothing.
-    fn side(&self, ctx: &Ctx, f: &Func, b: Block) -> Option<u32> {
+    /// The cost of all of `b` but its end and `free`, when it can run for nothing.
+    fn side(&self, ctx: &Ctx, f: &Func, b: Block, free: Val) -> Option<u32> {
         let mut v = f.first(b);
         let t = f.term(b);
         let mut cost = 0;
         while v != t {
-            cost += self.price(ctx, f, v)?;
+            if v != free {
+                cost += self.price(ctx, f, v)?;
+            }
             if cost > 8 {
                 return None;
             }
             v = f.next(v);
         }
         Some(cost)
+    }
+
+    /// `x = c ? *p : *q`: a load on each side, read only by one phi of `m`. One of the two always runs, so a single load can take their
+    /// place, whose address is chosen: nothing is read that was not.
+    fn two_loads(&self, f: &Func, m: Block, y: Block, n: Block) -> Option<(Val, Val)> {
+        let mut v = f.first(m);
+        while f.op(v) == Op::Phi {
+            let (p, q) = (f.phi_from(v, y)?, f.phi_from(v, n)?);
+            let (i, j) = (f.inst(p), f.inst(q));
+            let plain = |i: &Inst| i.op == Op::Load && !i.flags.any(Fl::VOLATILE | Fl::NONTEMPORAL) && i.mem().order == Order::NotAtomic;
+            if plain(i) && plain(j) && i.ty == j.ty && f.block_of(p) == y && f.block_of(q) == n && self.count(p) == 1 && self.count(q) == 1 {
+                return Some((p, q));
+            }
+            v = f.next(v);
+        }
+        None
+    }
+
+    /// The address `c ? p : q`. Two neighbours are one address with `c` as its index.
+    fn either(&mut self, ctx: &Ctx, f: &mut Func, b: Block, c: Val, p: Val, q: Val) -> Val {
+        if p == q {
+            return p;
+        }
+        let place = |v: Val| {
+            let i = f.inst(v);
+            if i.op == Op::Gep && i.vb().is_none() { (i.va(), i.disp()) } else { (v, 0) }
+        };
+        let ((x, at), (y, or)) = (place(p), place(q));
+        let gap = at as i64 - or as i64;
+        if x == y && matches!(gap.abs(), 1 | 2 | 4 | 8) {
+            let far = if gap > 0 {
+                c
+            } else {
+                let yes = f.iconst(Ty::I1, 1);
+                self.emit(ctx, f, b, Inst::bin(Op::Xor, Ty::I1, c, yes))
+            };
+            let k = self.emit(ctx, f, b, Inst::un(Op::ZExt, Ty::I64, far));
+            return self.emit(ctx, f, b, Inst::gep(x, k, gap.unsigned_abs() as u16, at.min(or)));
+        }
+        self.emit(ctx, f, b, Inst::select(Ty::PTR, c, p, q))
     }
 
     /// `if (c) x = a; else x = b;` is `x = c ? a : b`.
@@ -351,8 +393,10 @@ impl Flow {
         if self.share_store(ctx, f, b, m, y_side, n_side) {
             return true;
         }
+        let loads = y_side.zip(n_side).and_then(|(y, n)| self.two_loads(f, m, y, n));
+        let (ly, ln) = loads.unwrap_or((Val::NONE, Val::NONE));
         let (Some(cy), Some(cn)) =
-            (y_side.map_or(Some(0), |s| self.side(ctx, f, s)), n_side.map_or(Some(0), |s| self.side(ctx, f, s)))
+            (y_side.map_or(Some(0), |s| self.side(ctx, f, s, ly)), n_side.map_or(Some(0), |s| self.side(ctx, f, s, ln)))
         else {
             return false;
         };
@@ -395,7 +439,9 @@ impl Flow {
             let mut v = f.first(s);
             while v != end {
                 let n = f.next(v);
-                f.move_before(t, v);
+                if v != ly && v != ln {
+                    f.move_before(t, v);
+                }
                 self.refresh(f, v);
                 v = n;
             }
@@ -403,6 +449,21 @@ impl Flow {
             self.drop_pred(m, s);
         }
         let c = i.va();
+        if loads.is_some() {
+            let (p, q) = (*f.inst(ly), *f.inst(ln));
+            let at = self.either(ctx, f, b, c, p.va(), q.va());
+            f.move_before(t, ly);
+            let k = f.inst_mut(ly);
+            k.a = at.0;
+            if p.c != q.c {
+                k.c = 0;
+            }
+            k.sub = Mem::plain(p.mem().align.min(q.mem().align)).pack();
+            k.flags = Fl(p.flags.0 & q.flags.0);
+            self.used(at, 1);
+            f.remove(ln);
+            self.fwd.set(ln, ly);
+        }
         let mut v = f.first(m);
         while f.op(v) == Op::Phi {
             let (x, y) = (from(f, v, y_side), from(f, v, n_side));
@@ -679,7 +740,7 @@ impl Flow {
                 continue;
             }
             // The rest of the second block runs for nothing: only the test, and something to feed it.
-            if self.side(ctx, f, second).is_none_or(|n| n > 2) {
+            if self.side(ctx, f, second, Val::NONE).is_none_or(|n| n > 2) {
                 continue;
             }
             // The phis of the common target must not tell the two ways apart.

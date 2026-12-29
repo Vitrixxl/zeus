@@ -12,13 +12,9 @@ The crate comes from `--verify` when a pass leaves invalid IR, else from the fir
 Last run (binary of 15:21, stopped with everything else at 15:35 on 2026-12-29): about 3 400 programs on three machines, 11 failures, all from
 yarpgen. csmith and our own generator (`ir`) found nothing more.
 
-## Open (binary of 15:21; nothing was retested on later builds)
+## Open
 
-| Crate | File | Command | Expected / obtained | Cause |
-|---|---|---|---|---|
-| **nest** | merged-store-alignment.ll | `zeus -O2` | 7 / SIGSEGV | Scalar stores merged into a vector take the largest alignment of the group (16) instead of that of the first one (offset 8, aligned on 8): `movaps` faults |
-| **nest** | slow-vectorize.ll | `zeus -O2 --time` | 1 s / more than 20 s in `vectorize`, for 170 KB | time in `system::System::feasible`, `Deps::pair_ok`, `sched::Estimator::region`, `lower::Data::end` (reallocations): a limit is missing. 7 of 344 yarpgen programs pass 40 s |
-| **nest** ? | crash-yarpgen-1542976766.ll, 1542998611, 1543028806, 1542978331 | `zeus -O2 --time` | compiles / 40 s limit reached (the first one: 24 s alone) | probably slow-vectorize again. 1542978331 has no note: its cause was not recorded |
+None known on 2026-12-29 at 20:20. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
 
 ## Fixed, retested with the binary of 15:21
 
@@ -39,6 +35,12 @@ yarpgen. csmith and our own generator (`ir`) found nothing more.
 
 | Crate | File | Cause |
 |---|---|---|
+| nest | merged-store-alignment.ll (`nest_group_store_align.ll`, `nest_group_load_align.ll`) | the vectors of a group of fields took the alignment of the access they are made with, not of the place where each one starts: `movaps` fault |
+| nest | (found by reading) `nest_if_arms_align.ll`, `nest_sure_load_align.ll` | same lie by other ways: two stores on both sides of an `if` made one, and a load made without its condition, kept an alignment only true under it |
+| nest | (same) `nest_if_arms_tbaa.ll` | that merged store also kept the TBAA tag of one side: no overlap check with loads of the other type, **silent wrong result** |
+| nest | (same, no program reaches it: unit test in `sched.rs`) | the turns left at the end of a widened loop could hold fewer iterations than the lanes of the code around an inner loop: iterations written twice or too far |
+| nest | slow-vectorize.ll, crash-yarpgen-1542976766, 1542998611, 1543028806, 1542978331 (`nest_deep_search.ll`) | one cause for the five: up to 1.7 million cost estimates for one nest, the same ones again and again. 1542978331: 242 nests of 6 or 7 loops around one access, no big one. Now 0.1 to 1 s in `vectorize`, with limits listed in `nest.md` |
+| ipo, driver | `ipo_available_externally.ll` | functions the module only has as a copy to inline were written in the object, at every level: "duplicate symbol" at link for C++ programs of several files (ms-hpccg, ms-minife, ms-pennant). **On the first day these failed links were taken for a fault of the test tool** ("22 links refused, harness"); only ten were |
 | opt | phi-with-poison.ll, phi-with-poison-2.ll, wrong-yarpgen-1542998351.min.ll (`opt_phi_of_poison.ll`) | `phi [poison, A], [%0, B]` replaced by `%0` where it does not dominate. Fixed in the afternoon, retested |
 | loops | crash-dce-index.ll (`loops_reader_made_later.ll`) | the readers of the values a loop leaves were listed once; a counter made for another loop was a new one, and the first loop was removed under it |
 | ir | `asm-without-sideeffect.ll` of `capi.md` (`ir_asm_without_sideeffect.ll`) | assembly without `sideeffect` was deleted when its result was unused, although the call did not say memory(none) |

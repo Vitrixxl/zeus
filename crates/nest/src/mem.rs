@@ -159,14 +159,6 @@ impl Mem {
         }
         r.ix() < self.escaped.words.len() * 64 && !self.escaped.has(r.ix())
     }
-    /// Can two Loads or Stores of the same run of straight code overlap?
-    pub fn may_overlap(&mut self, ctx: &Ctx, f: &Func, polys: &mut Polys, x: Val, y: Val) -> bool {
-        let (Some((p, n, _)), Some((q, m, _))) = (access(f, x), access(f, y)) else { return true };
-        if let Some(d) = polys.get(f, p).distance(&polys.get(f, q)) {
-            return d < m as i64 && -d < n as i64;
-        }
-        !self.distinct(ctx, f, p, q) && f.alias_info_may_overlap(ctx, x, y)
-    }
 }
 
 /// The only pointer among the atoms of an address, when the rest is offsets.

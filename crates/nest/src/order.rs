@@ -5,6 +5,8 @@ use crate::lift::{Item, Kind, Nest};
 use crate::mem::Mem;
 use crate::poly::{Atom, Mono, Poly, Polys};
 use crate::system::{FAR, System};
+use std::cell::{Cell, RefCell};
+use zeus_ir::util::Map;
 use zeus_ir::{Ctx, Func, Op, Val};
 
 /// A schedule: loops of the nest, in any order, several iterations at a time.
@@ -86,10 +88,18 @@ struct Pair {
     /// None: any two instances may meet.
     system: Option<System>,
     common: Vec<u32>,
+    /// Ways the program may have them in one order: bit `i` when the common loops up to `i` stand still and loop `i` goes forward (bit
+    /// `common.len()`: all stand still). First from `a` to `b`, then from `b` to `a`. Found when first asked for.
+    cases: Cell<Option<[u16; 2]>>,
 }
+
+/// Distances between two instances along their common loops, outermost first: bounds, both included.
+type Gap = [(i64, i64); MAX_DEPTH];
+const ANY: Gap = [(-FAR, FAR); MAX_DEPTH];
 
 pub struct Deps {
     pub refs: Vec<MemRef>,
+    /// Those that may meet at some iterations.
     pairs: Vec<Pair>,
     /// Different pointers that must be found apart at run time: pairs of base atoms.
     pub apart: Vec<(u32, u32)>,
@@ -97,9 +107,31 @@ pub struct Deps {
     pub assume: Vec<(Poly, Poly)>,
     /// Loops: at most this many iterations.
     pub most: Vec<i64>,
+    /// By node: 1 + its number in `refs`.
+    at: Vec<u32>,
+    /// Answers given on a pair and distances ([`pack`]): the same ones come back for every schedule that is tried.
+    known: RefCell<Map<(u32, u128), bool>>,
+    /// Systems solved so far to judge schedules.
+    pub solved: Cell<u32>,
 }
 
 const MAX_REFS: usize = 60;
+/// Loops one inside the other. The ones inside a deeper nest are tried alone.
+pub const MAX_DEPTH: usize = 8;
+/// Systems solved for one nest. Past that no schedule is legal any more: what was found before stands. The bench needs 700 at most.
+const MAX_SOLVED: u32 = 2000;
+
+/// `gap` in a few bytes, or None when it does not fit. Bounds that say nothing more than the loops do are all one.
+fn pack(gap: &Gap, n: usize, most: impl Fn(usize) -> i64) -> Option<u128> {
+    let mut key = 0;
+    for (i, &(lo, hi)) in gap[..n].iter().enumerate() {
+        let far = most(i) - 1;
+        let lo = if lo <= -far { i8::MIN } else { i8::try_from(lo).ok().filter(|&x| x != i8::MIN)? };
+        let hi = if hi >= far { i8::MAX } else { i8::try_from(hi).ok().filter(|&x| x != i8::MAX)? };
+        key = key << 16 | (lo as u8 as u128) << 8 | hi as u8 as u128;
+    }
+    Some(key)
+}
 
 /// The loops around each loop, outermost first.
 pub fn chain(nest: &Nest, mut l: u32) -> Vec<u32> {
@@ -176,9 +208,21 @@ impl Bounds<'_> {
 impl Deps {
     /// None when the nest is too big, or has accesses nothing can be said about.
     pub fn new(ctx: &Ctx, f: &Func, nest: &Nest, polys: &Polys, mem: &mut Mem, facts: &Facts) -> Option<Deps> {
+        if (0..nest.loops.len()).any(|l| chain(nest, l as u32).len() > MAX_DEPTH) {
+            return None;
+        }
         let (rank, loop_rank) = ranks(nest);
         let bounds = Bounds { nest, polys };
-        let mut d = Deps { refs: Vec::new(), pairs: Vec::new(), apart: Vec::new(), assume: Vec::new(), most: Vec::new() };
+        let mut d = Deps {
+            refs: Vec::new(),
+            pairs: Vec::new(),
+            apart: Vec::new(),
+            assume: Vec::new(),
+            most: Vec::new(),
+            at: vec![0; nest.nodes.len()],
+            known: RefCell::default(),
+            solved: Cell::default(),
+        };
         for l in &nest.loops {
             let m = l.trip.exact.map(|n| n as i64).or_else(|| {
                 let n = bounds.extreme(&l.trip.num, true)?.as_const()?;
@@ -199,6 +243,7 @@ impl Deps {
             for (k, &l) in around.iter().enumerate() {
                 path.push((l, around.get(k + 1).map_or(rank[id], |&c| loop_rank[c as usize])));
             }
+            d.at[id] = d.refs.len() as u32 + 1;
             d.refs.push(MemRef {
                 node: id as u32,
                 write: n.kind == Kind::Store,
@@ -243,16 +288,70 @@ impl Deps {
                             continue;
                         }
                     }
-                    let common = d.common(a, b);
-                    d.pairs.push(Pair { a, b, system: None, common });
+                    d.add(nest, a, b, None);
                     continue;
                 }
-                let common = d.common(a, b);
-                let system = d.system(nest, polys, a, b, &common);
-                d.pairs.push(Pair { a, b, system, common });
+                let system = d.system(nest, polys, a, b, &d.common(a, b));
+                d.add(nest, a, b, system);
             }
         }
         (d.apart.len() <= 16).then_some(d)
+    }
+
+    /// Notes a pair, unless it never meets: every pair of the list may.
+    fn add(&mut self, nest: &Nest, a: usize, b: usize, system: Option<System>) {
+        let p = Pair { a, b, system, common: self.common(a, b), cases: Cell::default() };
+        if self.meets(&p, &ANY, nest.loops.len() as u32, false, &mut Vec::new()) {
+            self.pairs.push(p);
+        }
+    }
+    fn cases(&self, pair: usize, n: u32, scratch: &mut Vec<(i64, i64)>) -> [u16; 2] {
+        let p = &self.pairs[pair];
+        if let Some(c) = p.cases.get() {
+            return c;
+        }
+        let deep = p.common.len();
+        let mut cases = [0; 2];
+        for (side, swapped) in [(0, false), (1, true)] {
+            for i in 0..=deep {
+                let possible = i < deep || p.a != p.b && self.textual(p) != swapped;
+                cases[side] |= ((possible && self.may(pair, &case(i, deep), n, swapped, scratch)) as u16) << i;
+            }
+        }
+        p.cases.set(Some(cases));
+        cases
+    }
+    /// Can the two accesses of this pair touch the same place this far apart? `swapped`: distances go from `b` to `a`.
+    fn meets(&self, p: &Pair, gap: &Gap, n: u32, swapped: bool, scratch: &mut Vec<(i64, i64)>) -> bool {
+        if gap[..p.common.len()].iter().any(|g| g.0 > g.1) {
+            return false;
+        }
+        let Some(s) = &p.system else { return true };
+        let mut extra = [(0, 0, 0); MAX_DEPTH];
+        for (x, (&l, &(lo, hi))) in extra.iter_mut().zip(p.common.iter().zip(gap)) {
+            *x = if swapped { (n + l, -hi, -lo) } else { (n + l, lo, hi) };
+        }
+        s.feasible(&extra[..p.common.len()], scratch)
+    }
+    /// Same thing, for a pair of the list, remembering the answers. When too many were asked for: yes.
+    fn may(&self, i: usize, gap: &Gap, n: u32, swapped: bool, scratch: &mut Vec<(i64, i64)>) -> bool {
+        let p = &self.pairs[i];
+        if p.system.is_none() {
+            return self.meets(p, gap, n, swapped, scratch);
+        }
+        let key = pack(gap, p.common.len(), |k| self.most[p.common[k] as usize]).map(|k| ((i as u32) << 1 | swapped as u32, k));
+        if let Some(yes) = key.as_ref().and_then(|k| self.known.borrow().get(k).copied()) {
+            return yes;
+        }
+        if self.solved.get() >= MAX_SOLVED {
+            return true;
+        }
+        self.solved.set(self.solved.get() + 1);
+        let yes = self.meets(p, gap, n, swapped, scratch);
+        if let Some(k) = key {
+            self.known.borrow_mut().insert(k, yes);
+        }
+        yes
     }
 
     fn common(&self, a: usize, b: usize) -> Vec<u32> {
@@ -534,7 +633,7 @@ impl Deps {
         fn walk(d: &Deps, s: &[Sched], (vloop, vf): (u32, u32), at: &mut Vec<Step>, out: &mut Vec<Vec<Vec<Step>>>) {
             let code = |nodes: &[u32], (vloop, vf): (u32, u32), at: &mut Vec<Step>, out: &mut Vec<Vec<Vec<Step>>>| {
                 for (j, n) in nodes.iter().enumerate() {
-                    if let Some(r) = d.refs.iter().position(|r| r.node == *n) {
+                    if let Some(r) = d.number(*n) {
                         at.push(Step::Last { rank: j as u32, vloop, vf });
                         out[r].push(at.clone());
                         at.pop();
@@ -569,16 +668,20 @@ impl Deps {
         out
     }
 
+    fn number(&self, node: u32) -> Option<usize> {
+        (self.at[node as usize] as usize).checked_sub(1)
+    }
+
     /// Does this schedule give every read the value it had, and leave the same memory?
     pub fn legal(&self, nest: &Nest, sched: &[Sched]) -> bool {
         let places = self.places(sched);
         let n = nest.loops.len() as u32;
         let mut scratch = Vec::new();
-        for p in &self.pairs {
+        for (i, p) in self.pairs.iter().enumerate() {
             for x in &places[p.a] {
                 for y in &places[p.b] {
                     // Both orders of the original program.
-                    if !self.pair_ok(p, x, y, n, false, &mut scratch) || !self.pair_ok(p, y, x, n, true, &mut scratch) {
+                    if !self.pair_ok(i, x, y, n, false, &mut scratch) || !self.pair_ok(i, y, x, n, true, &mut scratch) {
                         if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
                             eprintln!("  clash n{} n{} {:?}", self.refs[p.a].node, self.refs[p.b].node, p.system);
                         }
@@ -591,75 +694,55 @@ impl Deps {
     }
 
     /// `first` ran before `second`. `swapped`: `first` is `b` of the pair. Can the new order put `second` first?
-    fn pair_ok(&self, p: &Pair, first: &[Step], second: &[Step], n: u32, swapped: bool, scratch: &mut Vec<(i64, i64)>) -> bool {
-        // Distance along a loop from `first` to `second`, as bounds on the variable (which goes from a to b).
-        let along = |l: u32, lo: i64, hi: i64| if swapped { (n + l, -hi, -lo) } else { (n + l, lo, hi) };
-        let maybe = |extra: &[(u32, i64, i64)], scratch: &mut Vec<(i64, i64)>| match &p.system {
-            Some(s) => s.feasible(extra, scratch),
-            None => {
-                // Nothing known of the addresses: only the bounds themselves can clash.
-                let mut b: Vec<(u32, i64, i64)> = Vec::new();
-                extra.iter().all(|&(v, lo, hi)| {
-                    match b.iter_mut().find(|x| x.0 == v) {
-                        Some(x) => (x.1, x.2) = (x.1.max(lo), x.2.min(hi)),
-                        None => b.push((v, lo, hi)),
-                    }
-                    b.iter().all(|x| x.1 <= x.2)
-                })
-            }
-        };
+    fn pair_ok(&self, pair: usize, first: &[Step], second: &[Step], n: u32, swapped: bool, scratch: &mut Vec<(i64, i64)>) -> bool {
+        let p = &self.pairs[pair];
+        let deep = p.common.len();
+        let rank = |l: u32| p.common.iter().position(|&c| c == l);
+        let narrow = |g: &mut (i64, i64), lo: i64, hi: i64| *g = (g.0.max(lo), g.1.min(hi));
         // How the original program had them in that order: some loop went forward, or all stood still and the body did it.
-        let still = |upto: usize| p.common[..upto].iter().map(|&o| along(o, 0, 0)).collect::<Vec<_>>();
-        let mut cases: Vec<Vec<(u32, i64, i64)>> = Vec::new();
-        for (i, &l) in p.common.iter().enumerate() {
-            let mut c = still(i);
-            c.push(along(l, 1, FAR));
-            cases.push(c);
-        }
-        if p.a != p.b && self.textual(p) != swapped {
-            cases.push(still(p.common.len()));
-        }
-        for case in &cases {
+        let cases = self.cases(pair, n, scratch)[swapped as usize];
+        for i in (0..=deep).filter(|i| cases >> i & 1 != 0) {
             // How the new one could turn them round.
-            let mut extra = case.clone();
+            let mut gap = case(i, deep);
             for (x, y) in first.iter().zip(second) {
                 match (*x, *y) {
                     (Step::At(i), Step::At(j)) if i == j => {}
                     (Step::In { l, width }, Step::In { l: m, .. }) if l == m => {
-                        if !p.common.contains(&l) {
+                        let Some(k) = rank(l) else {
                             // An access repeated in a loop it was not in: in any order.
-                            if maybe(&extra, scratch) {
+                            if self.may(pair, &gap, n, swapped, scratch) {
                                 return false;
                             }
                             continue;
-                        }
-                        extra.push(along(l, -FAR, -1));
-                        if maybe(&extra, scratch) {
+                        };
+                        let was = gap[k];
+                        narrow(&mut gap[k], -FAR, -1);
+                        if self.may(pair, &gap, n, swapped, scratch) {
                             return false;
                         }
-                        extra.pop();
+                        gap[k] = was;
                         let w = width as i64 - 1;
-                        extra.push(along(l, -w, w));
+                        narrow(&mut gap[k], -w, w);
                     }
                     (Step::Last { rank: i, vloop, vf }, Step::Last { rank: j, .. }) => {
                         // One piece of code: only lanes can be out of order.
                         if j < i {
                             for s in first {
                                 if let Step::In { l, .. } = *s
-                                    && p.common.contains(&l)
+                                    && let Some(k) = rank(l)
                                 {
                                     let w = if l == vloop { vf as i64 - 1 } else { 0 };
-                                    extra.push(along(l, -w, w));
+                                    narrow(&mut gap[k], -w, w);
                                 }
                             }
-                            if maybe(&extra, scratch) {
+                            if self.may(pair, &gap, n, swapped, scratch) {
                                 return false;
                             }
                         }
                     }
                     (Step::At(i), Step::At(j)) if i < j => break,
                     _ => {
-                        if maybe(&extra, scratch) {
+                        if self.may(pair, &gap, n, swapped, scratch) {
                             return false;
                         }
                         break;
@@ -681,37 +764,47 @@ impl Deps {
 
     /// All along loop `m`, is the place this access touches touched by nothing else among `nodes` than accesses of exactly that place?
     pub fn alone(&self, nest: &Nest, node: u32, m: u32, nodes: &[u32]) -> bool {
-        let Some(r) = self.refs.iter().position(|r| r.node == node) else { return false };
+        let Some(r) = self.number(node) else { return false };
         let same = |a: u32, b: u32| nest.poly(&nest.nodes[a as usize]) == nest.poly(&nest.nodes[b as usize]) && nest.nodes[a as usize].ty == nest.nodes[b as usize].ty;
         let n = nest.loops.len() as u32;
         let mut scratch = Vec::new();
-        self.pairs.iter().all(|p| {
+        self.pairs.iter().enumerate().all(|(i, p)| {
             let other = if p.a == r { p.b } else if p.b == r { p.a } else { return true };
             let o = self.refs[other].node;
             if !nodes.contains(&o) || same(o, node) {
                 return true;
             }
             // At the same iteration of the loops around `m`.
-            let still: Vec<(u32, i64, i64)> = p.common.iter().filter(|&&l| l != m).map(|&l| (n + l, 0, 0)).collect();
-            p.system.as_ref().is_some_and(|s| !s.feasible(&still, &mut scratch))
+            let mut gap = ANY;
+            for (g, _) in gap.iter_mut().zip(&p.common).filter(|x| *x.1 != m) {
+                *g = (0, 0);
+            }
+            !self.may(i, &gap, n, false, &mut scratch)
         })
     }
 
     /// Can these two accesses meet at all?
     pub fn may_meet(&self, a: u32, b: u32) -> bool {
-        let mut scratch = Vec::new();
         self.pairs.iter().any(|p| {
             let (x, y) = (self.refs[p.a].node, self.refs[p.b].node);
-            ((x, y) == (a, b) || (y, x) == (a, b)) && p.system.as_ref().is_none_or(|s| s.feasible(&[], &mut scratch))
+            (x, y) == (a, b) || (y, x) == (a, b)
         })
     }
 
     /// Can this load be made again in loops that were not around it, or before others? Only if nothing in the nest writes there.
     pub fn untouched(&self, node: u32) -> bool {
-        let Some(r) = self.refs.iter().position(|r| r.node == node) else { return false };
-        let mut scratch = Vec::new();
-        self.pairs.iter().all(|p| p.a != r && p.b != r || p.system.as_ref().is_some_and(|s| !s.feasible(&[], &mut scratch)))
+        self.number(node).is_some_and(|r| self.pairs.iter().all(|p| p.a != r && p.b != r))
     }
+}
+
+/// The first `i` of `deep` loops stand still, and the next one goes forward.
+fn case(i: usize, deep: usize) -> Gap {
+    let mut gap = ANY;
+    gap[..i].fill((0, 0));
+    if i < deep {
+        gap[i] = (1, FAR);
+    }
+    gap
 }
 
 /// The schedule the program is written in.

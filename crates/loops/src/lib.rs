@@ -112,12 +112,18 @@ impl LoopOpt {
             self.timed("form", |_| form::run(f, an));
         }
         c |= self.go() && self.timed("licm", |s| s.licm.run(ctx, f, an, &mut s.fwd));
+        let mut split = false;
         for _ in 0..3 {
             if !self.go() || !self.timed("unswitch", |s| unswitch::run(ctx, f, an, &mut s.copier, &mut s.fwd)) {
                 break;
             }
-            c = true;
+            split = true;
             self.timed("form", |_| form::run(f, an));
+        }
+        // What a test in the loop kept there now runs at each turn: it can go out too.
+        if split {
+            c = true;
+            self.timed("licm", |s| s.licm.run(ctx, f, an, &mut s.fwd));
         }
         c |= self.go() && self.timed("indvars", |s| indvars::run(ctx, f, an, &mut s.se, &mut s.fwd));
         if self.go() && self.timed("idiom", |s| s.idiom.run(ctx, f, an, &mut s.se, target)) {

@@ -22,7 +22,8 @@ pub use version::{Changed, multiversion};
 use cost::Cost;
 use mem::Mem;
 use poly::Polys;
-use zeus_ir::{Cfg, Ctx, Dom, Feat, Func, Loops, Target};
+use std::cell::OnceCell;
+use zeus_ir::{Block, Cfg, Ctx, Dom, Feat, Func, Loops, Target, Val};
 
 /// Prints what is done and why not, on the standard error. For work on this crate.
 #[doc(hidden)]
@@ -31,6 +32,11 @@ pub static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Loops with an early exit, by vectors (`search.rs`). Off: right on `tools/leaf.c`, but never run through the fuzzer nor `zeus-gate`, and slower
 /// than scalar code when the answer comes within some 30 iterations (0.5 to 0.8 times).
 const SEARCH: bool = false;
+
+/// Each loop that changes makes the graph of the function be found again. Instructions read for that in one function: this many, plus this
+/// many times the function. The loops left over stay as they are. (Some 700 loops vectorized in one function.)
+const MAX_REBUILT: usize = 30_000_000;
+const MAX_CHANGES: usize = 200;
 
 /// Scratch memory, reused from one function to the next.
 #[derive(Default)]
@@ -53,7 +59,9 @@ impl Nest {
     pub fn loops(&mut self, ctx: &Ctx, f: &mut Func, target: &Target) -> bool {
         let cost = Cost::new(features(ctx, f, target));
         let mut changed = false;
-        let mut done: Vec<zeus_ir::Block> = Vec::new();
+        // By header.
+        let mut done: Vec<bool> = Vec::new();
+        let mut left = MAX_REBUILT + MAX_CHANGES * f.insts.len();
         // One nest at a time: the graph changes under our feet.
         loop {
             let cfg = Cfg::new(f);
@@ -62,18 +70,20 @@ impl Nest {
             if loops.loops.is_empty() || loops.irreducible {
                 return changed;
             }
-            let g = Graph { cfg, dom, loops };
+            let g = Graph::new(cfg, dom, loops);
             let mut mem = Mem::default();
             let mut again = false;
             // Whole nests from the outside in, then what is left: innermost loops alone.
-            let holds = |l: u32| g.loops.loops.iter().any(|x| x.parent == l);
             let n = g.loops.loops.len() as u32;
+            let mut holds = vec![false; n as usize];
+            g.loops.loops.iter().filter(|x| x.parent != u32::MAX).for_each(|x| holds[x.parent as usize] = true);
+            let holds = |l: u32| holds[l as usize];
             for l in (0..n).filter(|&l| holds(l)).chain((0..n).rev().filter(|&l| !holds(l))) {
                 let lp = &g.loops.loops[l as usize];
-                if done.contains(&lp.header) {
+                done.resize(f.blocks.len(), false);
+                if std::mem::replace(&mut done[lp.header.ix()], true) {
                     continue;
                 }
-                done.push(lp.header);
                 if lift::hopeless(f, &lp.blocks) {
                     continue;
                 }
@@ -82,21 +92,23 @@ impl Nest {
                 if ok {
                     f.counts.clear();
                     // The loops it made are done.
-                    done.extend((first..f.blocks.len()).map(|b| zeus_ir::Block(b as u32)));
+                    done.truncate(first);
+                    done.resize(f.blocks.len(), true);
                     changed = true;
                     again = true;
                     break;
                 }
             }
-            if !again {
+            if !again || left < f.insts.len() {
                 return changed;
             }
+            left -= f.insts.len();
         }
     }
 
     fn leaf(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
         let exits = g.loops.loops[l as usize].blocks.iter().flat_map(|&b| g.cfg.succs(b)).filter(|&&s| !g.loops.contains(l, s)).count();
-        let lifted = if exits > 1 { None } else { lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) };
+        let lifted = if exits > 1 { None } else { lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, g.leaving(f), &mut self.polys, l) };
         let Some(mut nest) = lifted else { return self.search(ctx, f, g, cost, l) };
         let Some(plan) = leaf::Leaf { ctx, f, polys: &self.polys, mem, cost }.plan(&mut nest, 0) else { return false };
         let before = f.clone();
@@ -142,7 +154,7 @@ type NestPlan = (lift::Nest, order::Deps, sched::Moves, sched::Choice);
 
 /// What would be done of the nest under loop `l`.
 fn plan_nest(ctx: &Ctx, f: &Func, g: &Graph, polys: &mut Polys, mem: &mut Mem, cost: Cost, l: u32) -> Option<NestPlan> {
-    let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, polys, l) else {
+    let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, g.leaving(f), polys, l) else {
         leaf::why("nest: not lifted");
         return None;
     };
@@ -162,6 +174,8 @@ fn plan_nest(ctx: &Ctx, f: &Func, g: &Graph, polys: &mut Polys, mem: &mut Mem, c
         eprintln!("{nest:?}");
     }
     let choice = sched::choose(&e, &deps, 0)?;
+    let work = (nest.loops.len(), deps.refs.len(), e.spent.get(), deps.solved.get());
+    leaf::why(&format!("nest: {} loops, {} accesses: {} nodes looked at, {} systems solved", work.0, work.1, work.2, work.3));
     let moves = e.moves;
     Some((nest, deps, moves, choice))
 }
@@ -170,6 +184,17 @@ struct Graph {
     cfg: Cfg,
     dom: Dom,
     loops: Loops,
+    leaving: OnceCell<Vec<(Val, Block)>>,
+}
+
+impl Graph {
+    fn new(cfg: Cfg, dom: Dom, loops: Loops) -> Graph {
+        Graph { cfg, dom, loops, leaving: OnceCell::new() }
+    }
+    /// [`lift::leaving`], if a loop is ever looked at.
+    fn leaving(&self, f: &Func) -> &[(Val, Block)] {
+        self.leaving.get_or_init(|| lift::leaving(f, &self.cfg, &self.loops))
+    }
 }
 
 /// Something could not be written after all.

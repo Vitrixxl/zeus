@@ -59,6 +59,23 @@ pub(crate) fn func_syms(f: &Func, mut out: impl FnMut(Sym)) {
     }
 }
 
+/// Forgets the functions that are only there to be copied (`available_externally`): another object has the real ones. For the end of the
+/// optimizer, or the object would define them a second time.
+pub fn drop_copies(m: &mut Module) {
+    let mut any = false;
+    for s in m.ctx.syms.iter_mut() {
+        // (Data stays: what a constant holds is still worth knowing, and it is not written.)
+        if s.linkage == Linkage::AvailableExternally && matches!(s.kind, SymKind::Func { body: Some(_), .. }) {
+            undefine(s);
+            any = true;
+        }
+    }
+    if any {
+        sweep(m);
+        remove_dead(m);
+    }
+}
+
 /// Removes what nothing visible reaches. True if something went away.
 pub fn remove_dead(m: &mut Module) -> bool {
     let ctx = &mut m.ctx;

@@ -13,6 +13,6 @@ one() {
 export -f one
 mkdir -p target/nest/tmp/corpus
 for d in target/bench/bc/*/; do ls -d $d*/ | head -1; done | while read d; do ls $d*.bc 2>/dev/null | grep -v '\.any\.'; done |
-  awk -v n=${part%/*} -v m=${part#*/} 'NR % m == n' | awk -v n=${part%/*} '{print $0, "target/nest/tmp/corpus/" n "_" NR}' | xargs -P ${JOBS:-8} -L 1 bash -c 'one $0 $1' > target/nest/tmp/corpus/out.${part%/*}
+  awk -v n=${part%/*} -v m=${part#*/} 'NR % m == n' | awk -v n=${part%/*} '{print $0, "target/nest/tmp/corpus/" n "_" NR}' | xargs -P ${JOBS:-5} -L 1 bash -c 'one $0 $1' > target/nest/tmp/corpus/out.${part%/*}
 sort target/nest/tmp/corpus/out.${part%/*} | sed 's/^\([^ ]*\) /\1\n    /' | awk '/^    /{print f; print; next}{f=$0}' | head -${LINES:-40}
 echo "$(wc -l < target/nest/tmp/corpus/out.${part%/*}) failures"

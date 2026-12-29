@@ -104,6 +104,11 @@ pub struct Gen<'a> {
     pub failed: Option<&'static str>,
 }
 
+/// Alignment (log2) of an address `by` bytes away from one aligned to `align`.
+pub fn align_past(align: u8, by: i64) -> u8 {
+    if by == 0 { align } else { align.min(by.trailing_zeros() as u8) }
+}
+
 pub const VECTOR: u8 = 1;
 pub const LANES: u8 = 2;
 
@@ -903,7 +908,7 @@ impl<'a> Gen<'a> {
         }
     }
     pub fn mem_inst(&mut self, n: &Node, ty: Ty, p: Val) -> Inst {
-        let align = Access::unpack(n.sub).align;
+        let align = n.align();
         let mut c = self.f.inst(n.src).c;
         if self.nest.scoped && c != 0 {
             // Scopes declared in the loop say nothing of two iterations.
@@ -1044,6 +1049,17 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Alignment (log2) of what is `at` bytes after the start of a group. Each member only says it of its own address, at each of the
+    /// iterations that run together: the start of a group, or a vector further on, may be the place of a less aligned one.
+    fn group_align(&self, g: &Group, at: i64) -> u8 {
+        let known = g.members.iter().enumerate().filter(|m| *m.1 != NOR).map(|(j, &m)| (j, &self.nest.nodes[m as usize]));
+        let all = known.flat_map(|(j, n)| {
+            let (size, own) = (n.ty.store_bytes() as i64, n.align());
+            let first = at - j as i64 * size;
+            (0..self.vf as i64).map(move |i| align_past(own, first - i * g.members.len() as i64 * size))
+        });
+        all.max().unwrap_or(0)
+    }
     fn group_alias(&mut self, g: &Group) -> u32 {
         let srcs: Vec<Val> = g.members.iter().filter(|&&m| m != NOR).map(|&m| self.nest.nodes[m as usize].src).collect();
         if self.nest.scoped { 0 } else { merge_alias(self.f, &srcs) }
@@ -1058,10 +1074,10 @@ impl<'a> Gen<'a> {
         let size = first.ty.store_bytes() as i64;
         let k = g.members.len();
         let alias = self.group_alias(&g);
-        let align = Access::unpack(first.sub).align;
         let at = |j: u32| j as i64 * size;
         if g.raw {
             for j in 0..k as u32 {
+                let align = self.group_align(&g, at(j * self.vf));
                 let a = self.address(&g.start, &c, at(j * self.vf));
                 let v = self.here(Inst { c: alias, ..Inst::load(ty, a, Access::plain(align)) });
                 self.rows.insert((gi, c, j), v);
@@ -1076,11 +1092,13 @@ impl<'a> Gen<'a> {
         let small = Ty::vec(piece, first.ty).unwrap();
         let rows: Vec<Val> = (0..k as u32)
             .map(|j| {
-                let half = |g: &mut Self, h: u32, start: &Poly| {
-                    let a = g.address(start, &c, at((h * k as u32 + j) * piece));
-                    g.here(Inst { c: alias, ..Inst::load(small, a, Access::plain(align)) })
+                let half = |s: &mut Self, h: u32| {
+                    let off = at((h * k as u32 + j) * piece);
+                    let align = s.group_align(&g, off);
+                    let a = s.address(&g.start, &c, off);
+                    s.here(Inst { c: alias, ..Inst::load(small, a, Access::plain(align)) })
                 };
-                let mut v: Vec<Val> = (0..self.vf / piece).map(|h| half(self, h, &g.start)).collect();
+                let mut v: Vec<Val> = (0..self.vf / piece).map(|h| half(self, h)).collect();
                 while v.len() > 1 {
                     let n = 2 * self.f.ty(v[0]).lanes();
                     v = v.chunks(2).map(|p| self.shuffle(p[0], p[1], &(0..n).collect::<Vec<_>>())).collect();
@@ -1128,12 +1146,13 @@ impl<'a> Gen<'a> {
         let first = self.nest.nodes[id as usize];
         let size = first.ty.store_bytes() as i64;
         let alias = self.group_alias(&g);
-        let align = Access::unpack(first.sub).align;
         if g.rolled {
             let vals: Vec<R> = g.members.iter().map(|&m| self.nest.nodes[m as usize].args[0]).collect();
             for j in 0..g.members.len() as u32 {
                 let v = self.row(&vals, c, j);
-                let a = self.address(&g.start, &c, j as i64 * self.vf as i64 * size);
+                let off = j as i64 * self.vf as i64 * size;
+                let align = self.group_align(&g, off);
+                let a = self.address(&g.start, &c, off);
                 self.here(Inst { c: alias, ..Inst::store(v, a, Access::plain(align)) });
             }
             return;
@@ -1144,7 +1163,9 @@ impl<'a> Gen<'a> {
         for h in 0..self.vf / piece {
             for (j, &v) in rows.iter().enumerate() {
                 let part = if piece < self.vf { self.shuffle(v, v, &(h * piece..(h + 1) * piece).collect::<Vec<_>>()) } else { v };
-                let a = self.address(&g.start, &c, ((h * k + j as u32) * piece) as i64 * size);
+                let off = ((h * k + j as u32) * piece) as i64 * size;
+                let align = self.group_align(&g, off);
+                let a = self.address(&g.start, &c, off);
                 self.here(Inst { c: alias, ..Inst::store(part, a, Access::plain(align)) });
             }
         }

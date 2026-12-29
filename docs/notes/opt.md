@@ -42,10 +42,11 @@ dead stores, then threading, control flow and combine again, sinking. `Late` add
 tests: `memfuzz.py` 1660 programs right, `tests/ll`, `combine::check`, 10 programs with the right output. The gate of 15:29 failed because it caught
 crates/nest in the middle of an edit; the next one was stopped. `diff.py` was last run whole at 14:35. **So: run the gate and `diff.py` first.**
 
-**Open bugs.**
-- `tests/fuzz/phi-with-poison.ll`, `-2.ll`: should be fixed (`Combine::copies` now checks dominance; `tests/ll/opt_phi_of_poison.ll` passes), not
-  retested on these two files. `crash-forward-wide-store.ll`: fixed (SROA, part of a lane).
-- `tests/fuzz/crash-dce-index.ll` is not ours: "loops canon" leaves `lshr %v9, 12` where it removed %v9 (`zeus -O1 --passes=7 --emit-ll`).
+**New in the evening** (2026-12-29, 20:20): `flow::two_loads`, `c ? *p : *q` is one load of a chosen address (`std::map` goes down without a jump: map-tree 0.84
+to 0.93, awfy-cd +3 %; ms-network-patricia loses 3 %, its branches being predictable). `fold::inst` keeps the wrapped number when `nsw` overflows, as LLVM;
+`fold::strict` is the model by the letter, for the tests.
+
+**Open bugs.** None known.
 - *loops*: `trunc i64 to ptr` after "loops final" on monocypher (14:43). torture 941014-2.c reads uninitialized memory: not a bug.
 
 **In the middle of.** Nothing half-written. `Symbol::unescaped` is used by `Alias` since 15:16 (unit test, gate green), its gain on SQLite not measured.

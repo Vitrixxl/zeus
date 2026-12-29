@@ -7,7 +7,7 @@ use crate::mem::Mem;
 use crate::poly::{Atom, Poly, Polys};
 use crate::slp::const_vector;
 use zeus_ir::util::Map;
-use zeus_ir::{Block, Ctx, Feat, Fl, Func, IPred, Inst, Intrinsic, Op, Ty, Val};
+use zeus_ir::{Block, Ctx, Feat, Fl, Func, IPred, Inst, Intrinsic, Mem as Access, Op, Ty, Val};
 
 /// What a recurrence is, when its iterations can run side by side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -357,6 +357,15 @@ pub fn poly_nodes(nest: &Nest, p: u32) -> &[u32] {
     &nest.poly_nodes[p as usize]
 }
 
+/// Of two accesses to one place, the one whose alias information is true of both. None: they say different things.
+pub fn either_source(f: &Func, a: Val, b: Val) -> Option<Val> {
+    let (x, y) = (f.inst(a).c, f.inst(b).c);
+    if x == 0 {
+        return Some(a);
+    }
+    (y == 0 || f.alias[x as usize - 1] == f.alias[y as usize - 1]).then_some(b)
+}
+
 /// Accesses of which the range is compared at run time.
 #[derive(Clone, Debug)]
 pub struct Span {
@@ -463,9 +472,12 @@ impl Leaf<'_> {
             return None;
         }
         // Conditional loads that are known to be fine: the same place is read or written anyway.
-        for a in &accs {
-            if a.pred != NOR && !a.write && accs.iter().any(|b| b.pred == NOR && b.size >= a.size && b.rest == a.rest && b.coef == a.coef) {
-                nest.nodes[a.node as usize].pred = NOR;
+        for a in accs.iter().filter(|a| a.pred != NOR && !a.write) {
+            let sure = accs.iter().filter(|b| b.pred == NOR && b.size >= a.size && b.rest == a.rest && b.coef == a.coef);
+            // Its own alignment was only promised under its condition.
+            if let Some(align) = sure.map(|b| nest.nodes[b.node as usize].align()).max() {
+                let n = &mut nest.nodes[a.node as usize];
+                (n.pred, n.sub) = (NOR, Access::plain(align).pack());
             }
         }
         let bit = 1u32 << l;
@@ -705,8 +717,8 @@ impl Leaf<'_> {
                     // The first one moves down to the second one: nothing in between may touch that place.
                     let accs = accesses(self.f, nest, self.polys, l, &nodes[i..j]);
                     let clear = accs[1..].iter().all(|x| crate::dep::apart(self.ctx, self.f, self.mem, nest.scoped, most, &accs[0], x));
-                    if clear {
-                        let a = nest.nodes[nodes[i] as usize];
+                    let a = nest.nodes[nodes[i] as usize];
+                    if clear && let Some(src) = either_source(self.f, a.src, b.src) {
                         let args = if nb { [cb, a.args[0], b.args[0]] } else { [cb, b.args[0], a.args[0]] };
                         let vary = args.iter().fold(0, |m, &r| m | nest.node(r).map_or(0, |n| n.vary));
                         nest.nodes.push(crate::lift::Node {
@@ -723,7 +735,9 @@ impl Leaf<'_> {
                         let pick = nest.nodes.len() as u32 - 1;
                         let at = nodes[j];
                         nest.nodes[at as usize].args[0] = pick;
-                        nest.nodes[at as usize].pred = rb;
+                        // Only what both of them promise is true of the one that is left.
+                        let n = &mut nest.nodes[at as usize];
+                        (n.pred, n.src, n.sub) = (rb, src, Access::plain(a.align().min(b.align())).pack());
                         nodes.insert(j, pick);
                         // Gone: a value nobody asks for.
                         let first = nodes.remove(i);

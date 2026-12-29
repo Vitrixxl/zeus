@@ -152,7 +152,8 @@ impl Licm {
             }
             Op::Call => {
                 let a = call_attrs(h.ctx, f, v);
-                runs && a.has(FnAttr::NOUNWIND | FnAttr::WILLRETURN)
+                // It is about to run in any case. If it never returns, that must not hide what the loop writes before it.
+                runs && a.has(FnAttr::NOUNWIND) && (a.has(FnAttr::WILLRETURN) || self.writes.is_empty())
                     && (a.has(FnAttr::READNONE) || a.has(FnAttr::READONLY) && self.writes.is_empty())
                     && !a.any(FnAttr::RETURNS_TWICE | FnAttr::ALLOC)
             }

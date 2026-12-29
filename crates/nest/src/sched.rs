@@ -4,9 +4,10 @@ use crate::cost::{Cost, NEVER};
 use crate::emit::Way;
 use crate::leaf::{Red, reduction};
 use crate::lift::{Item, Kind, NOR, Nest, Node, R, outer};
-use crate::order::{Deps, SLoop, Sched, as_written, chain};
+use crate::order::{Deps, MAX_DEPTH, SLoop, Sched, as_written, chain};
 use crate::poly::Polys;
-use zeus_ir::util::Set;
+use std::cell::{Cell, RefCell};
+use zeus_ir::util::{Map, Set};
 use zeus_ir::{Func, Op, Ty};
 
 /// What an access does along each loop of the nest.
@@ -24,18 +25,22 @@ pub struct Walk {
     pub loose: bool,
     /// Nothing in the nest writes what it reads.
     pub calm: bool,
+    /// The only one of its class.
+    lone: bool,
 }
 
 /// How the accesses and the recurrences of a nest behave.
 pub struct Moves {
     pub walks: Vec<Walk>,
+    /// By node: 1 + its number in `walks`.
+    at: Vec<u32>,
     /// By loop: reductions among its recurrences (None: in order only).
     pub reds: Vec<Vec<Option<Red>>>,
 }
 
 impl Moves {
     pub fn walk(&self, node: u32) -> Option<&Walk> {
-        self.walks.iter().find(|w| w.node == node)
+        self.walks.get((self.at[node as usize] as usize).wrapping_sub(1))
     }
     /// Accesses to one place all along loop `m` that can stay in a register: nothing else in there touches it.
     pub fn stays(&self, nest: &Nest, w: &Walk, m: u32, nodes: &[u32], deps: &Deps) -> bool {
@@ -65,23 +70,61 @@ pub struct Estimator<'a> {
     pub moves: Moves,
     /// By loop: iterations we expect.
     pub turns: Vec<f64>,
-    pub evals: std::cell::Cell<u32>,
+    /// Nodes looked at so far to estimate costs.
+    pub spent: Cell<u32>,
+    /// Pieces of straight code (nodes, and recurrences of their loop) in the schedules tried, numbered: most are in several of them.
+    pieces: RefCell<Map<(Vec<u32>, u32), u32>>,
+    /// Their numbers by place in the schedule being searched: key of the loop, and rank in its body, or `BEFORE` and `AFTER` it.
+    ids: RefCell<Map<(u32, u32), u32>>,
+    /// What each one costs, by loops that run together and lanes ([`Open::pack`]).
+    costs: RefCell<Map<(u32, u64), f64>>,
+    /// Accesses that stay in a register: piece, node, innermost loop.
+    quiet: RefCell<Map<(u32, u32, u32), bool>>,
+    scratch: RefCell<Scratch>,
 }
 
-/// Iterations of the loops around a piece of code that run together.
-#[derive(Clone, Debug, Default)]
-pub struct Open {
-    pub loops: Vec<(u32, u32)>,
+const BEFORE: u32 = u32::MAX - 1;
+const AFTER: u32 = u32::MAX;
+
+/// Memory of [`Estimator::straight`], kept from one call to the next.
+#[derive(Default)]
+struct Scratch {
+    /// Places read and written: class, bytes from the first one, written.
+    seen: Set<(u32, i64, bool)>,
+    touched: Set<(u32, i64)>,
+    shared: Vec<i64>,
+    need: Vec<u8>,
+    todo: Vec<(R, u8)>,
+}
+
+/// The loops around a piece of code, outermost first, each with its iterations that run together.
+#[derive(Clone, Copy, Debug, Default)]
+struct Open {
+    all: [(u32, u32); MAX_DEPTH],
+    n: usize,
 }
 
 impl Open {
-    pub fn width(&self, l: u32) -> u32 {
-        self.loops.iter().find(|x| x.0 == l).map_or(1, |x| x.1)
+    fn loops(&self) -> &[(u32, u32)] {
+        &self.all[..self.n]
     }
-    fn with(&self, l: u32, w: u32) -> Open {
-        let mut o = self.clone();
-        o.loops.push((l, w));
-        o
+    fn with(mut self, l: u32, w: u32) -> Open {
+        self.all[self.n] = (l, w);
+        self.n += 1;
+        self
+    }
+    /// All that the cost of a piece of code depends on: widths by loop (in any order), the innermost loop, and the lanes. None: too many
+    /// wide loops.
+    fn pack(&self, vloop: u32, vf: u32) -> Option<u64> {
+        let mut wide = [(0, 0); 3];
+        let mut n = 0;
+        for &x in self.loops().iter().filter(|x| x.1 > 1) {
+            *wide.get_mut(n)? = x;
+            n += 1;
+        }
+        wide[..n].sort_unstable();
+        let key = (vloop & 63) as u64 | (vf as u64) << 6 | (self.loops().last()?.0 as u64) << 14;
+        Some(wide.iter().enumerate().fold(key, |k, (i, &(l, w))| k | (l as u64 | (w as u64) << 5) << (20 + 14 * i)))
     }
 }
 
@@ -107,11 +150,18 @@ const NEAR_LINE: f64 = 0.5;
 const FAR_LINE: f64 = 4.0;
 /// Times the straight code of a loop can be written side by side.
 const MAX_COPIES: u32 = 16;
+/// Loops exchanged, or run several iterations at a time: this many from an innermost one outwards. What is further out runs too seldom to
+/// matter, and each level multiplies the schedules to try.
+const MAX_BAND: usize = 3;
+/// Nodes looked at to estimate the schedules of one nest (a few milliseconds). Past that no loop is widened any more: what was found
+/// before stands. The largest nests of the bench need 25 000, all but heat-3d.
+const MAX_SPENT: u32 = 40_000;
 
 impl<'a> Estimator<'a> {
     pub fn new(f: &'a Func, nest: &'a Nest, polys: &'a Polys, cost: Cost, deps: &Deps) -> Estimator<'a> {
         let mut classes: Vec<Vec<(crate::poly::Mono, i64)>> = Vec::new();
         let mut walks = Vec::new();
+        let mut at = vec![0; nest.nodes.len()];
         for r in &deps.refs {
             let n = &nest.nodes[r.node as usize];
             let p = nest.poly(n);
@@ -124,6 +174,7 @@ impl<'a> Estimator<'a> {
                 classes.push(p.terms.clone());
                 classes.len() - 1
             });
+            at[r.node as usize] = walks.len() as u32 + 1;
             walks.push(Walk {
                 node: r.node,
                 write: r.write,
@@ -133,8 +184,12 @@ impl<'a> Estimator<'a> {
                 k: p.k,
                 loose: !nest.poly_nodes[n.poly as usize].is_empty(),
                 calm: !r.write && deps.untouched(r.node),
+                lone: true,
             });
         }
+        let mut users = vec![0; classes.len()];
+        walks.iter().for_each(|w| users[w.class as usize] += 1);
+        walks.iter_mut().for_each(|w| w.lone = users[w.class as usize] == 1);
         let reds = (0..nest.loops.len() as u32)
             .map(|l| {
                 let nodes = crate::leaf::body(nest, l);
@@ -150,7 +205,7 @@ impl<'a> Estimator<'a> {
                 None => 200.0,
             })
             .collect();
-        Estimator { f, nest, polys, cost, moves: Moves { walks, reds }, turns, evals: Default::default() }
+        Estimator { f, nest, polys, cost, moves: Moves { walks, at, reds }, turns, spent: Cell::default(), pieces: RefCell::default(), ids: RefCell::default(), costs: RefCell::default(), quiet: RefCell::default(), scratch: RefCell::default() }
     }
     pub fn walk(&self, node: u32) -> Option<&Walk> {
         self.moves.walk(node)
@@ -159,38 +214,69 @@ impl<'a> Estimator<'a> {
         outer(r).map_or_else(|| self.nest.nodes[r as usize].ty, |v| self.f.ty(v))
     }
 
-    /// Cycles of one turn of the straight code `nodes`, all copies together.
-    pub fn region(&self, deps: &Deps, nodes: &[u32], open: &Open, vloop: u32, vf: u32, recs: u32) -> f64 {
-        self.evals.set(self.evals.get() + 1);
-        let nest = self.nest;
-        let &(m, m_width) = open.loops.last().unwrap();
-        let bit = |l: u32| 1u32 << l;
-        let wide: Vec<(u32, u32)> = open.loops.iter().copied().filter(|x| x.1 > 1).collect();
-        // Copies of something that changes in these loops, by scalars and by vectors.
-        let sides = wide.iter().map(|x| x.1).product::<u32>() / vf;
+    /// Cycles of one turn of the straight code `nodes`, all copies together. `recs`: recurrences of the loop it takes care of.
+    fn region(&self, deps: &Deps, place: (u32, u32), nodes: &[u32], open: &Open, vloop: u32, vf: u32, recs: u32) -> f64 {
+        let sides = open.loops().iter().map(|x| x.1).product::<u32>() / vf;
         if sides > MAX_COPIES || sides as usize * nodes.len() > 600 {
             return IMPOSSIBLE;
         }
+        let id = self.ids.borrow()[&place];
+        let key = open.pack(vloop, vf).map(|k| (id, k));
+        if let Some(t) = key.and_then(|k| self.costs.borrow().get(&k).copied()) {
+            return t;
+        }
+        let t = self.straight(deps, id, nodes, open, vloop, vf, recs);
+        if let Some(k) = key {
+            self.costs.borrow_mut().insert(k, t);
+        }
+        t
+    }
+    /// Gives its number to each piece of code of a schedule about to be searched.
+    fn number(&self, s: &SLoop) {
+        let one = |rank: u32, nodes: &Vec<u32>, recs: u32| {
+            let mut all = self.pieces.borrow_mut();
+            let next = all.len() as u32;
+            self.ids.borrow_mut().insert((s.key(), rank), *all.entry((nodes.clone(), recs)).or_insert(next));
+        };
+        one(BEFORE, &s.before, 0);
+        one(AFTER, &s.after, 0);
+        for (i, b) in s.body.iter().enumerate() {
+            match b {
+                Sched::Nodes(n) => one(i as u32, n, s.recs),
+                Sched::Loop(c) => self.number(c),
+            }
+        }
+    }
+    fn straight(&self, deps: &Deps, id: u32, nodes: &[u32], open: &Open, vloop: u32, vf: u32, recs: u32) -> f64 {
+        let nest = self.nest;
+        let &(m, m_width) = open.loops().last().unwrap();
+        let bit = |l: u32| 1u32 << l;
+        let wide: Vec<(u32, u32)> = open.loops().iter().copied().filter(|x| x.1 > 1).collect();
+        // Copies of something that changes in these loops, by scalars and by vectors.
         let copies = |vary: u32| wide.iter().filter(|x| vary & bit(x.0) != 0).map(|x| x.1 as i32).product::<i32>();
         let in_lanes = |vary: u32| vf > 1 && vary & bit(vloop) != 0;
         let count = |vary: u32, vector: bool| if vector && in_lanes(vary) { copies(vary) / vf as i32 } else { copies(vary) };
         let inner = |vary: u32| vary & bit(m) != 0;
 
         // What is asked for: (node, as a vector).
-        let mut need = vec![0u8; nest.nodes.len()];
-        let mut todo: Vec<(R, u8)> = Vec::new();
+        let Scratch { seen, touched, shared, need, todo } = &mut *self.scratch.borrow_mut();
+        need.clear();
+        need.resize(nest.nodes.len(), 0);
+        todo.clear();
         let (mut total, mut flops, mut lines) = (3i32, 0i32, 0f64);
         let (mut kept, mut latency) = (0i32, 0f64);
-        let mut seen: Set<(u32, i64, bool)> = Set::default();
-        let mut touched: Set<(u32, i64)> = Set::default();
+        seen.clear();
+        touched.clear();
+        let mut streams = 0;
         let is_leaf = !nest.loops[m as usize].items.iter().any(|i| matches!(i, Item::Loop(_)));
         let mut chains: Vec<(R, u32)> = Vec::new();
-        for &id in nodes {
-            let n = &nest.nodes[id as usize];
+        let mut visited = nodes.len() as u32;
+        for &node in nodes {
+            let n = &nest.nodes[node as usize];
             if !matches!(n.kind, Kind::Load | Kind::Store) {
                 continue;
             }
-            let w = self.walk(id).unwrap();
+            let w = self.walk(node).unwrap();
             let write = w.write;
             let way = if vf > 1 { way(w, vloop, vf, m, m_width) } else { Way::Each };
             let vary = self.moves.along(nest, w);
@@ -198,7 +284,7 @@ impl<'a> Estimator<'a> {
             if n.pred != NOR && !(vector && self.cost.avx2() && matches!(n.ty.bits(), 32 | 64) && matches!(way, Way::Row | Way::Back)) {
                 return IMPOSSIBLE;
             }
-            let quiet = is_leaf && self.moves.stays(nest, w, m, nodes, deps);
+            let quiet = is_leaf && *self.quiet.borrow_mut().entry((id, node, m)).or_insert_with(|| self.moves.stays(nest, w, m, nodes, deps));
             if write {
                 if !vector && in_lanes(n.vary) && !quiet && vf > 1 && self.lanes_of(n.args[0]) & bit(vloop) != 0 {
                     // Lanes that all write one place: sums across lanes, not for now.
@@ -220,16 +306,18 @@ impl<'a> Estimator<'a> {
                 todo.push((n.pred, 1));
             }
             // Different addresses among the copies.
-            let elements = copies(vary);
-            let shared = self.offsets(w, &wide, if vector { Some((vloop, vf)) } else { None });
-            let mut fresh = 0;
-            for o in &shared {
-                fresh += seen.insert((w.class, o + w.k, write)) as i32;
-            }
-            for &o in &shared {
+            visited += 1;
+            self.offsets(w, &wide, if vector { Some((vloop, vf)) } else { None }, shared);
+            let fresh = if w.lone { shared.len() } else { shared.iter().filter(|&o| seen.insert((w.class, o + w.k, write))).count() } as i32;
+            let mut last = None;
+            for &o in shared.iter() {
                 // Neighbours on the same line come together.
                 let line = (o + w.k).div_euclid(64);
-                if touched.insert((w.class, line)) && !quiet {
+                if last.replace(line) == Some(line) || !w.lone && !touched.insert((w.class, line)) {
+                    continue;
+                }
+                streams += 1;
+                if !quiet {
                     lines += match w.steps[m as usize] {
                         Some(0) => 0.0,
                         Some(s) if s.abs() < 64 => s.abs() as f64 * m_width as f64 / 64.0 * NEAR_LINE,
@@ -237,7 +325,6 @@ impl<'a> Estimator<'a> {
                     };
                 }
             }
-            let _ = elements;
             let regs = self.cost.regs(n.ty, vf);
             if quiet {
                 kept += if write { 0 } else { fresh * if vector { regs } else { 1 } };
@@ -264,14 +351,12 @@ impl<'a> Estimator<'a> {
             if vf > 1 && vloop == m && red.is_none() {
                 return IMPOSSIBLE;
             }
-            let ty = nest.nodes[r.node as usize].ty;
             let around = nest.nodes[r.node as usize].vary & !bit(m);
             let parts = if red.is_some() { m_width as i32 / if vloop == m { vf as i32 } else { 1 } } else { 1 };
             kept += parts * count(around, true).max(1);
             let one = self.latency(r.next, r.node, 0).unwrap_or(1.0);
             let in_order = if red.is_some() { 1.0 } else { m_width as f64 };
             latency = latency.max(one * in_order);
-            let _ = ty;
         }
         for (value, load) in chains {
             latency = latency.max(self.latency(value, load, 0).unwrap_or(0.0) * m_width as f64);
@@ -296,6 +381,7 @@ impl<'a> Estimator<'a> {
                 continue;
             }
             need[r as usize] |= what;
+            visited += 1;
             if n.kind != Kind::Op {
                 if n.kind == Kind::Affine && inner(n.vary) {
                     total += if what == 1 { 2 * self.cost.regs(n.ty, vf) } else { 2 } * count(n.vary, what == 1);
@@ -320,22 +406,23 @@ impl<'a> Estimator<'a> {
                 flops += times * self.cost.regs(n.ty, lanes) * if matches!(n.op, Op::FDiv) { 4 } else { 1 };
             }
         }
+        self.spent.set(self.spent.get() + visited);
         // Registers: sums that run through the loop, values it reuses, and a few to work with.
         let live = kept + splats.min(8) + 2;
         if live > 16 {
             total += 3 * (live - 16);
         }
         // More places read and written at once than the caches and the prefetchers follow.
-        let streams = touched.len() as f64;
-        lines += (streams - 12.0).max(0.0) * 0.7;
+        lines += (streams as f64 - 12.0).max(0.0) * 0.7;
         (total as f64 / 10.0).max(flops as f64 / 2.0).max(latency) + lines
     }
     fn lanes_of(&self, r: R) -> u32 {
         self.nest.node(r).map_or(0, |n| n.vary)
     }
     /// Distances from the first copy, one per vector when there are lanes. Strides that are not numbers count as different places.
-    fn offsets(&self, w: &Walk, wide: &[(u32, u32)], lanes: Option<(u32, u32)>) -> Vec<i64> {
-        let mut out = vec![0i64];
+    fn offsets(&self, w: &Walk, wide: &[(u32, u32)], lanes: Option<(u32, u32)>, out: &mut Vec<i64>) {
+        out.clear();
+        out.push(0);
         for &(l, width) in wide {
             let step = match w.steps[l as usize] {
                 _ if w.loose => 1 << 40,
@@ -346,14 +433,15 @@ impl<'a> Estimator<'a> {
                 continue;
             }
             let by = lanes.filter(|v| v.0 == l).map_or(1, |v| v.1);
-            let base = std::mem::take(&mut out);
-            for i in 0..(width / by) as i64 {
-                out.extend(base.iter().map(|b| b + i * by as i64 * step));
+            let n = out.len();
+            for i in 1..(width / by) as i64 {
+                out.extend_from_within(..n);
+                let at = out.len() - n;
+                out[at..].iter_mut().for_each(|o| *o += i * by as i64 * step);
             }
         }
         out.sort_unstable();
         out.dedup();
-        out
     }
     /// Cycles from `from` to the value `r`, along the slowest path. None if it does not depend on it.
     fn latency(&self, r: R, from: u32, depth: u32) -> Option<f64> {
@@ -389,63 +477,118 @@ impl<'a> Estimator<'a> {
         self.cost.op(Shape { op: n.op, sub: n.sub, ty: n.ty, from, n: lanes, arg })
     }
 
-    /// Cycles of a whole schedule, per run of what is around it.
-    pub fn total(&self, deps: &Deps, s: &SLoop, open: &Open) -> f64 {
-        self.edges(deps, s, open) + self.turning(deps, s, open)
+    /// Cycles of a whole schedule, per run of what is around it. `cut`: loops (by bit) done one by one, that give no lanes any more.
+    fn total(&self, deps: &Deps, s: &SLoop, picks: &[Pick], open: &Open, cut: u32) -> f64 {
+        let p = picks.iter().find(|p| p.key == s.key()).unwrap().without(cut);
+        let turning = self.turning(deps, s, &p, open, |l| lanes(s, picks, cut, l), |w, c| {
+            self.total(deps, c, picks, &open.with(s.l, w), cut | if w == 1 { 1 << s.l } else { 0 })
+        });
+        self.edges(deps, s, p.edge, open) + turning
     }
     /// What is made once before and after a loop.
-    fn edges(&self, deps: &Deps, s: &SLoop, open: &Open) -> f64 {
-        let one = |n: &[u32]| if n.is_empty() || open.loops.is_empty() { 0.0 } else { self.region(deps, n, open, s.edge.0, s.edge.1, 0) };
-        one(&s.before) + one(&s.after)
+    fn edges(&self, deps: &Deps, s: &SLoop, edge: (u32, u32), open: &Open) -> f64 {
+        let one = |id: u32, n: &[u32]| {
+            if n.is_empty() || open.loops().is_empty() { 0.0 } else { self.region(deps, (s.key(), id), n, open, edge.0, edge.1, 0) }
+        };
+        one(BEFORE, &s.before) + one(AFTER, &s.after)
     }
-    fn turning(&self, deps: &Deps, s: &SLoop, open: &Open) -> f64 {
-        let once = |w: u32, vf: u32| {
+    /// The turns of a loop. `lanes`: how many come from it, in the loops inside; `inside`: cost of one of these, for so many iterations
+    /// of this one at a time.
+    fn turning(
+        &self,
+        deps: &Deps,
+        s: &SLoop,
+        p: &Pick,
+        open: &Open,
+        lanes: impl Fn(u32) -> u32,
+        mut inside: impl FnMut(u32, &SLoop) -> f64,
+    ) -> f64 {
+        let mut once = |w: u32, vf: u32| {
             let o = open.with(s.l, w);
             s.body
                 .iter()
-                .map(|b| match b {
-                    Sched::Nodes(n) => self.region(deps, n, &o, if vf > 1 { s.vloop } else { u32::MAX }, vf, s.recs),
-                    Sched::Loop(c) => {
-                        let mut c = c.clone();
-                        if w == 1 {
-                            narrow(&mut c, s.l);
-                        }
-                        self.total(deps, &c, &o)
+                .enumerate()
+                .map(|(i, b)| match b {
+                    Sched::Nodes(n) => {
+                        self.region(deps, (s.key(), i as u32), n, &o, if vf > 1 { p.vloop } else { u32::MAX }, vf, s.recs)
                     }
+                    Sched::Loop(c) => inside(w, c),
                 })
                 .sum::<f64>()
                 + 0.5
         };
         let n = self.turns[s.l as usize];
-        let main = once(s.width, s.vf);
-        if s.width == 1 {
+        let main = once(p.width, p.vf);
+        if p.width == 1 {
             return n * main;
         }
         let exact = self.nest.loops[s.l as usize].trip.exact;
-        let left = exact.map_or((s.width - 1) as f64 / 2.0, |n| (n % s.width as u64) as f64).min(n);
-        let whole = ((n - left) / s.width as f64).max(0.0);
+        let left = exact.map_or((p.width - 1) as f64 / 2.0, |n| (n % p.width as u64) as f64).min(n);
+        let whole = ((n - left) / p.width as f64).max(0.0);
         if left == 0.0 {
             return whole * main;
         }
         // The last iterations go one by one, or by vectors when a part is one.
-        let lanes = if self.lanes_in(s, s.l) { self.vf_in(s, s.l) } else { 1 };
-        let rest = if lanes > 1 && s.width > lanes {
+        let lanes = p.lanes(s.l).max(lanes(s.l));
+        let own = |w: u32| if p.vloop == s.l && w == 1 { 1 } else { p.vf };
+        let rest = if lanes > 1 && p.width > lanes {
             let v = (left / lanes as f64).floor();
-            v * once(lanes, if s.vloop == s.l { lanes } else { s.vf }) + (left - v * lanes as f64) * once(1, 1)
+            v * once(lanes, own(lanes)) + (left - v * lanes as f64) * once(1, own(1))
         } else {
-            left * once(1, if s.vloop == s.l { 1 } else { s.vf })
+            left * once(1, own(1))
         };
         whole * main + rest
     }
-    fn lanes_in(&self, s: &SLoop, l: u32) -> bool {
-        s.vloop == l || s.body.iter().any(|b| matches!(b, Sched::Loop(c) if self.lanes_in(c, l)))
+}
+
+/// What is decided for one loop of a schedule.
+#[derive(Clone, Copy, Debug)]
+struct Pick {
+    key: u32,
+    width: u32,
+    vloop: u32,
+    vf: u32,
+    edge: (u32, u32),
+}
+
+impl Pick {
+    fn plain(s: &SLoop) -> Pick {
+        Pick { key: s.key(), width: 1, vloop: u32::MAX, vf: 1, edge: (u32::MAX, 1) }
     }
-    fn vf_in(&self, s: &SLoop, l: u32) -> u32 {
-        if s.vloop == l {
-            return s.vf;
+    fn lanes(&self, l: u32) -> u32 {
+        let of = |x: (u32, u32)| if x.0 == l { x.1 } else { 1 };
+        of((self.vloop, self.vf)).max(of(self.edge))
+    }
+    fn without(mut self, cut: u32) -> Pick {
+        if self.vloop != u32::MAX && cut >> self.vloop & 1 != 0 {
+            (self.vloop, self.vf) = (u32::MAX, 1);
         }
-        s.body.iter().map(|b| if let Sched::Loop(c) = b { self.vf_in(c, l) } else { 1 }).max().unwrap_or(1)
+        if self.edge.0 != u32::MAX && cut >> self.edge.0 & 1 != 0 {
+            self.edge = (u32::MAX, 1);
+        }
+        self
     }
+}
+
+/// Lanes taken from loop `l` in the loops inside of `s`, or around them.
+fn lanes(s: &SLoop, picks: &[Pick], cut: u32, l: u32) -> u32 {
+    let inside = s.body.iter().filter_map(|b| if let Sched::Loop(c) = b { Some(c) } else { None });
+    inside.fold(1, |n, c| {
+        let p = picks.iter().find(|p| p.key == c.key()).unwrap().without(cut);
+        n.max(p.lanes(l)).max(lanes(c, picks, cut, l))
+    })
+}
+/// Lanes that some code of `s` takes along `l`: its turns must hold at least as many iterations.
+pub fn lanes_along(s: &SLoop, l: u32) -> u32 {
+    let of = |x: (u32, u32)| if x.0 == l { x.1 } else { 1 };
+    let inside = s.body.iter().filter_map(|b| if let Sched::Loop(c) = b { Some(lanes_along(c, l)) } else { None });
+    inside.fold(of((s.vloop, s.vf)).max(of(s.edge)), u32::max)
+}
+/// The schedule with these decisions.
+fn decide(s: &SLoop, picks: &[Pick]) -> SLoop {
+    let p = picks.iter().find(|p| p.key == s.key()).unwrap();
+    let body = s.body.iter().map(|b| if let Sched::Loop(c) = b { Sched::Loop(decide(c, picks)) } else { b.clone() }).collect();
+    SLoop { width: p.width, vloop: p.vloop, vf: p.vf, edge: p.edge, body, ..s.clone() }
 }
 
 /// No lanes along `l` any more.
@@ -474,44 +617,61 @@ struct Search<'a, 'b> {
 }
 const EDGE: u32 = 1 << 16;
 
-impl Search<'_, '_> {
+impl<'a, 'b> Search<'a, 'b> {
+    fn new(e: &'b Estimator<'a>, deps: &'b Deps, widths: Vec<Vec<u32>>, vfs: &[u32], bans: Vec<(u32, u32, u32)>) -> Search<'a, 'b> {
+        Search { e, deps, widths, vfs: vfs.to_vec(), bans }
+    }
+    /// The best way to run the whole schedule, and its cost.
+    fn run(&self, s: &SLoop) -> (f64, SLoop) {
+        self.e.ids.borrow_mut().clear();
+        self.e.number(s);
+        let (t, picks) = self.best(s, &Open::default());
+        (t, decide(s, &picks))
+    }
     /// Chooses lanes for what is made around loop `s`, among those of the loops outside.
-    fn edge(&self, s: &mut SLoop, open: &Open) -> f64 {
-        s.edge = (u32::MAX, 1);
-        if s.before.is_empty() && s.after.is_empty() || open.loops.is_empty() {
-            return 0.0;
+    fn edge(&self, s: &SLoop, open: &Open) -> (f64, (u32, u32)) {
+        let mut best = (0.0, (u32::MAX, 1));
+        if s.before.is_empty() && s.after.is_empty() || open.loops().is_empty() {
+            return best;
         }
-        let mut best = (self.e.edges(self.deps, s, open), s.edge);
+        best.0 = self.e.edges(self.deps, s, best.1, open);
         for &vf in &self.vfs {
-            for &(l, _) in open.loops.iter().filter(|x| x.1 % vf == 0) {
+            for &(l, _) in open.loops().iter().filter(|x| x.1 % vf == 0) {
                 if self.bans.contains(&(EDGE + s.key(), l, vf)) {
                     continue;
                 }
-                s.edge = (l, vf);
-                let t = self.e.edges(self.deps, s, open);
+                let t = self.e.edges(self.deps, s, (l, vf), open);
                 if t < best.0 {
-                    best = (t, s.edge);
+                    best = (t, (l, vf));
                 }
             }
         }
-        s.edge = best.1;
-        best.0
+        best
     }
-    /// Best way to run `s` inside of `open`.
-    fn best(&self, s: &SLoop, open: &Open) -> (f64, SLoop) {
+    /// Two loops at most run several iterations at a time around the innermost one, and then by powers of two, or all their iterations.
+    fn pairs_well(&self, l: u32, w: u32, open: &Open) -> bool {
+        let round = |l: u32, w: u32| w.is_power_of_two() || self.e.nest.loops[l as usize].trip.exact == Some(w as u64);
+        let mut wide = open.loops().iter().filter(|o| o.1 > 1);
+        match (wide.next(), wide.next()) {
+            (None, _) => true,
+            (Some(o), None) => round(l, w) && round(o.0, o.1),
+            _ => false,
+        }
+    }
+    /// Best way to run `s` inside of `open`: its cost, and what is decided for it and for the loops inside.
+    fn best(&self, s: &SLoop, open: &Open) -> (f64, Vec<Pick>) {
         let leaf = !s.body.iter().any(|b| matches!(b, Sched::Loop(_)));
-        let mut best = (f64::MAX, s.clone());
+        let (edges, edge) = self.edge(s, open);
+        let plain = Pick { edge, ..Pick::plain(s) };
         if leaf {
-            let mut plain = s.clone();
-            (plain.width, plain.vf, plain.vloop) = (1, 1, u32::MAX);
-            let edges = self.edge(&mut plain, open);
-            best = (self.e.turning(self.deps, &plain, open) + edges, plain.clone());
+            let cost = |p: &Pick| self.e.turning(self.deps, s, p, open, |_| 1, |_, _| unreachable!()) + edges;
+            let mut best = (cost(&plain), plain);
             let mut try_one = |width: u32, vloop: u32, vf: u32| {
                 if self.bans.contains(&(s.key(), vloop, vf)) {
                     return;
                 }
-                let c = SLoop { width, vloop, vf, ..plain.clone() };
-                let t = self.e.turning(self.deps, &c, open) + edges;
+                let c = Pick { width, vloop, vf, ..plain };
+                let t = cost(&c);
                 if t < best.0 * 0.98 {
                     best = (t, c);
                 }
@@ -520,7 +680,7 @@ impl Search<'_, '_> {
                 for u in [1, 2, 4] {
                     try_one(u * vf, s.l, vf);
                 }
-                for &(l, w) in &open.loops {
+                for &(l, w) in open.loops() {
                     if w % vf == 0 {
                         try_one(1, l, vf);
                         try_one(vf, l, vf);
@@ -530,33 +690,45 @@ impl Search<'_, '_> {
             }
             try_one(2, u32::MAX, 1);
             try_one(4, u32::MAX, 1);
-            return best;
+            return (best.0, vec![best.1]);
         }
+        let mut best = (f64::MAX, Vec::new());
+        let own = s.body.iter().any(|b| matches!(b, Sched::Nodes(n) if n.iter().any(|&n| self.e.walk(n).is_some())));
         for &w in &self.widths[s.l as usize] {
-            // Two loops at most run several iterations at a time around the innermost one.
-            if w > 1 && open.loops.iter().filter(|o| o.1 > 1).count() >= 2 {
+            if w > 1 && (!self.pairs_well(s.l, w, open) || self.e.spent.get() > MAX_SPENT) {
                 continue;
             }
-            let mut c = SLoop { width: w, vloop: u32::MAX, vf: 1, ..s.clone() };
-            self.edge(&mut c, open);
             let o = open.with(s.l, w);
-            for b in &mut c.body {
+            let mut picks = vec![Pick { width: w, ..plain }];
+            // Costs of the loops inside, by iterations of this one that run together.
+            let mut known: Vec<(u32, u32, f64)> = Vec::new();
+            for b in &s.body {
                 if let Sched::Loop(x) = b {
-                    *x = self.best(x, &o).1;
+                    let (t, p) = self.best(x, &o);
+                    known.push((w, x.key(), t));
+                    picks.extend(p);
                 }
             }
             // The code between the loops takes the lanes of the loops, or its own.
             let mut options = vec![(u32::MAX, 1)];
-            if c.body.iter().any(|b| matches!(b, Sched::Nodes(n) if n.iter().any(|&n| self.e.walk(n).is_some()))) {
+            if own {
                 for &vf in &self.vfs {
-                    options.extend(o.loops.iter().filter(|x| x.1 % vf == 0 && !self.bans.contains(&(s.key(), x.0, vf))).map(|x| (x.0, vf)));
+                    options.extend(o.loops().iter().filter(|x| x.1 % vf == 0 && !self.bans.contains(&(s.key(), x.0, vf))).map(|x| (x.0, vf)));
                 }
             }
             for (vloop, vf) in options {
-                let c = SLoop { vloop, vf, ..c.clone() };
-                let t = self.e.total(self.deps, &c, open);
+                (picks[0].vloop, picks[0].vf) = (vloop, vf);
+                let turning = self.e.turning(self.deps, s, &picks[0], open, |l| lanes(s, &picks, 0, l), |w, c| {
+                    if let Some(k) = known.iter().find(|k| (k.0, k.1) == (w, c.key())) {
+                        return k.2;
+                    }
+                    let t = self.e.total(self.deps, c, &picks, &open.with(s.l, w), if w == 1 { 1 << s.l } else { 0 });
+                    known.push((w, c.key(), t));
+                    t
+                });
+                let t = edges + turning;
                 if t < best.0 {
-                    best = (t, c);
+                    best = (t, picks.clone());
                 }
             }
         }
@@ -645,6 +817,17 @@ pub struct Choice {
     pub best: Option<(SLoop, f64)>,
 }
 
+/// By loop: how many levels of loops it holds.
+fn heights(nest: &Nest) -> Vec<usize> {
+    let mut high = vec![0; nest.loops.len()];
+    for l in 0..nest.loops.len() as u32 {
+        for (up, &o) in chain(nest, l).iter().rev().enumerate() {
+            high[o as usize] = high[o as usize].max(up);
+        }
+    }
+    high
+}
+
 /// The schedule for the nest, if anything clearly beats doing the innermost loops alone.
 pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
     let nest = e.nest;
@@ -658,14 +841,17 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
     let written = as_written(nest, root);
     // Baseline: what vectorizing innermost loops alone gives.
     let alone = {
-        let bans = banned(nest, deps, &written, &vfs, true);
-        let s = Search { e, deps, widths: vec![vec![1]; nest.loops.len()], vfs: vfs.clone(), bans };
-        s.best(&written, &Open::default()).0
+        let bans = banned(nest, deps, &written, &vfs, None);
+        Search::new(e, deps, vec![vec![1]; nest.loops.len()], &vfs, bans).run(&written).0
     };
     // How many iterations of each loop could run together, if that loop alone was widened.
     let mut wide = vec![vec![1u32]; nest.loops.len()];
+    let high = heights(nest);
     for l in 0..nest.loops.len() as u32 {
         let lp = &nest.loops[l as usize];
+        if high[l as usize] >= MAX_BAND {
+            continue;
+        }
         let holds: Vec<u32> = (0..nest.loops.len() as u32).filter(|&c| c != l && chain(nest, c).contains(&l)).collect();
         // Loops inside must run as many times for all copies, and recurrences go through them in order.
         let uniform = holds.iter().all(|&c| nest.loops[c as usize].depends >> l & 1 == 0);
@@ -686,8 +872,8 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
             continue;
         }
         let mut b = band(nest, deps, l);
-        if b.len() > 3 {
-            b.drain(..b.len() - 3);
+        if b.len() > MAX_BAND {
+            b.drain(..b.len() - MAX_BAND);
         }
         if b.len() < 2 {
             continue;
@@ -709,17 +895,20 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
         }
         let mut widths = wide.clone();
         for l in 0..widths.len() {
-            widths[l].retain(|&w| {
-                w == 1 || {
-                    let mut s = o.clone();
-                    widen(&mut s, l as u32, w);
-                    deps.legal(nest, std::slice::from_ref(&Sched::Loop(s)))
-                }
-            });
+            let fine = |&w: &u32| {
+                let mut s = o.clone();
+                widen(&mut s, l as u32, w);
+                deps.legal(nest, std::slice::from_ref(&Sched::Loop(s)))
+            };
+            // More iterations together only bring more accesses together: the widest first, which is often fine or often not even two.
+            if !widths[l].last().is_none_or(|w| *w == 1 || fine(w)) {
+                let n = 1 + widths[l][1..].iter().take_while(|w| fine(w)).count();
+                widths[l].truncate(n);
+            }
         }
-        let bans = banned(nest, deps, &o, &vfs, false);
-        let s = Search { e, deps, widths, vfs: vfs.clone(), bans };
-        let b = s.best(&o, &Open::default());
+        let bans = banned(nest, deps, &o, &vfs, Some(&widths));
+        let s = Search::new(e, deps, widths, &vfs, bans);
+        let b = s.run(&o);
         if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
             eprintln!("  try {:.0}: {} bans {:?}", b.0, show(&b.1), s.bans);
         }
@@ -741,14 +930,16 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
     Some(Choice { alone, best: None })
 }
 
-/// Lanes that the dependences rule out, for each piece of code taken alone.
-fn banned(nest: &Nest, deps: &Deps, s: &SLoop, vfs: &[u32], leaves_only: bool) -> Vec<(u32, u32, u32)> {
-    fn walk(s: &SLoop, path: &mut Vec<u32>, out: &mut Vec<(u32, bool, Vec<u32>)>) {
+/// Lanes that the dependences rule out, for each piece of code taken alone. `widths`: what is tried of each loop; None: innermost loops
+/// alone.
+fn banned(nest: &Nest, deps: &Deps, s: &SLoop, vfs: &[u32], widths: Option<&[Vec<u32>]>) -> Vec<(u32, u32, u32)> {
+    fn walk(s: &SLoop, path: &mut Vec<u32>, out: &mut Vec<(u32, bool, bool, Vec<u32>)>) {
         if !s.before.is_empty() || !s.after.is_empty() {
-            out.push((s.key(), true, path.clone()));
+            out.push((s.key(), true, false, path.clone()));
         }
         path.push(s.l);
-        out.push((s.key(), false, path.clone()));
+        let leaf = !s.body.iter().any(|b| matches!(b, Sched::Loop(_)));
+        out.push((s.key(), false, leaf, path.clone()));
         for b in &s.body {
             if let Sched::Loop(c) = b {
                 walk(c, path, out);
@@ -769,19 +960,26 @@ fn banned(nest: &Nest, deps: &Deps, s: &SLoop, vfs: &[u32], leaves_only: bool) -
     let mut places = Vec::new();
     walk(s, &mut Vec::new(), &mut places);
     let mut out = Vec::new();
-    for (l, edge, path) in places {
+    for (l, edge, leaf, path) in places {
         for &v in &path {
-            if leaves_only && v != l & 255 {
+            // An innermost loop is always tried by lanes of its own.
+            let own = leaf && v == l & 255;
+            if widths.is_none() && !own {
                 continue;
             }
-            for &vf in vfs {
-                // More lanes than what is already too many.
-                let tag = if edge { EDGE + l } else { l };
-                let worse = out.iter().any(|b: &(u32, u32, u32)| b.0 == tag && b.1 == v && b.2 < vf);
+            // More lanes than what is already too many are too many as well: the most first.
+            let tag = if edge { EDGE + l } else { l };
+            let mut fine = false;
+            for &vf in vfs.iter().rev() {
+                // Nobody will ask when the loop is never that wide.
+                if !own && widths.is_some_and(|w| w[v as usize].iter().all(|w| w % vf != 0)) {
+                    continue;
+                }
                 let mut t = s.clone();
                 widen(&mut t, v, vf);
                 lanes(&mut t, l, edge, v, vf);
-                if worse || !deps.legal(nest, std::slice::from_ref(&Sched::Loop(t))) {
+                fine = fine || deps.legal(nest, std::slice::from_ref(&Sched::Loop(t)));
+                if !fine {
                     out.push((tag, v, vf));
                 }
             }
@@ -916,6 +1114,11 @@ pub fn show(s: &SLoop) -> String {
     if s.vf > 1 {
         t += &format!("(lanes of L{} by {})", s.vloop, s.vf);
     }
+    if s.edge.1 > 1 {
+        t += &format!("(around: L{} by {})", s.edge.0, s.edge.1);
+    } else if !s.before.is_empty() || !s.after.is_empty() {
+        t += "(around)";
+    }
     let inner: Vec<String> = s.body.iter().map(|b| if let Sched::Loop(c) = b { show(c) } else { "..".into() }).collect();
     if inner.iter().any(|x| x != "..") {
         t += &format!(" {{ {} }}", inner.join(" "));
@@ -943,4 +1146,41 @@ pub fn calm(f: &Func, nest: &Nest, polys: &Polys, cost: Cost, deps: &Deps) -> Ve
             (w.node, nest.poly_nodes[n.poly as usize].iter().fold(own, |m, &a| m | nest.nodes[a as usize].vary))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_around_loops_has_lanes_too() {
+        let one = |l, width, vloop, vf, edge, body| SLoop {
+            l,
+            width,
+            vloop,
+            vf,
+            body,
+            before: vec![0],
+            after: Vec::new(),
+            edge,
+            recs: !0,
+            part: 0,
+        };
+        // The code of loop 0 goes by 2, what is around loop 1 by 4: turns of 2 iterations would write two too many.
+        let inner = one(1, 8, 1, 8, (0, 4), vec![Sched::Nodes(vec![1])]);
+        let outer = one(0, 8, 0, 2, (u32::MAX, 1), vec![Sched::Nodes(vec![2]), Sched::Loop(inner)]);
+        assert_eq!((lanes_along(&outer, 0), lanes_along(&outer, 1)), (4, 8));
+        let picks = [Pick { key: 0, width: 8, vloop: 0, vf: 2, edge: (u32::MAX, 1) }, Pick { key: 1, width: 8, vloop: 1, vf: 8, edge: (0, 4) }];
+        assert_eq!((lanes(&outer, &picks, 0, 0), lanes(&outer, &picks, 1, 0)), (4, 1));
+    }
+
+    #[test]
+    fn costs_are_kept_by_width_whatever_the_order() {
+        let a = Open::default().with(2, 1).with(0, 4).with(1, 128).with(3, 1);
+        let b = Open::default().with(1, 128).with(0, 4).with(3, 1);
+        assert_eq!(a.pack(0, 4), b.pack(0, 4));
+        assert_ne!(a.pack(0, 4), a.pack(0, 2));
+        assert_ne!(a.pack(0, 4), a.with(1, 1).pack(0, 4));
+        assert_eq!(a.with(5, 2).with(6, 2).pack(0, 4), None);
+    }
 }

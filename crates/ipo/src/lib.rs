@@ -24,7 +24,7 @@ mod tests;
 pub use bottom::{InlineStats, bottom_up, inline_only};
 pub use calls::{CallGraph, Site, refresh};
 pub use copy::compact;
-pub use dead::remove_dead;
+pub use dead::{drop_copies, remove_dead};
 pub use link::{internalize, link};
 pub use par::{for_each_func, map_funcs, threads};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

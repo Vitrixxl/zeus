@@ -242,7 +242,8 @@ fn execute(c: &Config, r: &Ready, base: &Path) -> Result<Outcome, Verdict> {
     a.extend(objs.iter().map(|o| o.into()));
     a.extend(r.link.iter().cloned());
     if r.program.as_ref().is_some_and(|p| p.cpp()) {
-        a.push("-lstdc++".into());
+        // clang++ would add both.
+        a.extend(["-lstdc++".into(), "-lm".into()]);
     }
     a.extend([OsString::from("-o"), exe.clone().into()]);
     let o = Run::new(a).go();

@@ -49,7 +49,7 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
     if loops.irreducible {
         return out;
     }
-    let g = crate::Graph { cfg, dom, loops };
+    let g = crate::Graph::new(cfg, dom, loops);
     let (cfg, dom, loops) = (&g.cfg, &g.dom, &g.loops);
     let mut polys = Polys::default();
     let mut mem = Mem::default();
@@ -72,8 +72,8 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
             }
             continue;
         }
-        let Some(mut nest) = lift::lift(ctx, f, cfg, dom, loops, &mut polys, l as u32) else { continue };
-        let Some(mut again) = lift::lift(ctx, f, cfg, dom, loops, &mut polys, l as u32) else { continue };
+        let Some(mut nest) = lift::lift(ctx, f, cfg, dom, loops, g.leaving(f), &mut polys, l as u32) else { continue };
+        let Some(mut again) = lift::lift(ctx, f, cfg, dom, loops, g.leaving(f), &mut polys, l as u32) else { continue };
         let turns = nest.loops[0].trip.exact.unwrap_or(256) as i64;
         let mut plan = |feat, nest: &mut lift::Nest| Leaf { ctx, f, polys: &polys, mem: &mut mem, cost: Cost::new(feat) }.plan(nest, 0);
         let Some(new) = plan(feat | EXTRA, &mut nest) else { continue };
@@ -162,7 +162,14 @@ pub fn split_off(m: &mut Module, found: &[(usize, Vec<Block>)]) -> Changed {
     let flag = flag(m);
     for (i, headers) in found {
         let mut any = false;
+        // Each one makes the graph of the function be found again, twice.
+        let mut left = (crate::MAX_REBUILT + crate::MAX_CHANGES * m.funcs[*i].insts.len()) / 2;
         for (k, &h) in headers.iter().enumerate() {
+            let size = m.funcs[*i].insts.len();
+            if left < size {
+                break;
+            }
+            left -= size;
             any |= outline(m, *i, h, flag, k).is_some();
         }
         if any {

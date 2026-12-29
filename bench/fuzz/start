@@ -18,8 +18,9 @@ zeus=${ZEUS:-$(ls -t target/{,coord/}{release,fast}/zeus 2>/dev/null | head -1)}
 # A frozen copy: the binary may be rebuilt while this runs.
 pack="$root/target/bench/fuzz/pack-$$"
 mkdir -p "$pack" tests/fuzz
-cp "$zeus" "$pack/zeus"
-cp target/bench/runner/release/fuzz "$pack/fuzz"
+# Without symbols and compressed, 38 MB become 5: the network is shared too. (Panics still say their file and line.)
+strip -o "$pack/zeus" "$zeus"
+strip -o "$pack/fuzz" target/bench/runner/release/fuzz
 trap 'rm -rf "$pack"' EXIT
 
 # LLVM's tools and the generators, sent once.
@@ -38,7 +39,7 @@ work_on() {
     echo "$h: sending LLVM's tools, once"
     tar -c "${base[@]}" | zstd -q -T0 -6 | on "$h" "cd ~/$far && zstd -dcq | tar -x && touch base-$stamp" || { echo "$h: copy failed"; return; }
   fi
-  tar -C "$pack" -c zeus fuzz | on "$h" "cd ~/$far && rm -rf new && mkdir new && tar -x -C new" || return
+  tar -C "$pack" -c zeus fuzz | zstd -q -15 | on "$h" "cd ~/$far && rm -rf new && mkdir new && zstd -dcq | tar -x -C new" || return
   # One run at a time on a machine; the lowest priority, eight processes at most, four when it is already busy.
   local jobs; jobs=$(on "$h" "awk -v n=\$(nproc) \"{ print (\\\$1 > n) ? 4 : 8 }\" /proc/loadavg")
   [[ $jobs == [48] ]] || jobs=4

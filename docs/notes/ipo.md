@@ -18,6 +18,7 @@ order::run  remove_dead(m)  refresh(m, threads)  heap::run(&Ctx, &mut Func)  com
 profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Profile::read(&bytes)?) -> Applied
 ```
 
+- **`drop_copies(m)`**: at the end of the optimizer, `available_externally` functions become declarations. The driver does it at every level.
 - **`Options.whole`**: set it when the module is the whole executable (all code but shared libraries). It lets main's variables become locals
   and math functions be pure when nothing can read errno. Wrong for a `.o`, a shared library, or if some objects were not bitcode. **The driver does not set it yet.**
 - **`native`** (call `link` even for one module): our weak/linkonce definitions of these names become `available_externally` (ODR) or declarations.

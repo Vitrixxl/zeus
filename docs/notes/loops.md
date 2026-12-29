@@ -44,6 +44,8 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 **New in the evening**: `unroll::nested` removes at once two short loops when the count of the inner one depends on the outer one (`for i in 0..5 { for j in
 i + 1..5 {} }`), up to 300 instructions left, 600 when they are inside another loop. `weigh` no longer counts reads and writes at known places of
 local variables. `indvars::Outside` follows the instructions made since it was filled (`grow`, `note`), and a dead loop something still reads stays.
+`Phase::Canon` runs LICM again after unswitching, and a call that only reads memory leaves a loop that writes nothing even if it may not return (Olden's
+treeadd: 0.03 of clang's speed, now 1.00).
 Checked: c-testsuite, torture, kernels with both pass orders, 240 random programs, the gate, LLVM's unit tests. Not run again: `big.py`.
 
 **Works**: all five groups of passes. Last full round, on the sources as they are: 2974 small programs and 266 whole ones right with both pass orders, 552

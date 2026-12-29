@@ -1,6 +1,6 @@
 #!/bin/bash
 # poly.sh [-t] [-s SIZE] kernel...: PolyBench kernels through the same pipelines as run.sh. Without -t: compares the arrays each version
-# prints with those of the scalar one (bit for bit, contraction off). With -t: user cycles of clang -O3, clang v3, and ours.
+# prints with those of the scalar one (bit for bit, contraction off). JOBS=5: processes at once. With -t: user cycles of clang -O3, clang v3, and ours.
 cd "$(dirname "$0")/../../.."
 . outils/env.sh 2>/dev/null
 P=corpus/src/polybench-c-4.2.1
@@ -25,15 +25,15 @@ build() {
   for v in $all; do (
     a=; m=; case $v in zeus3) a=-v3 m=-mcpu=x86-64-v3;; zeusm) a=-mv;; ref) a=-none;; esac
     $nest $a -v $t.bc $t.$v.ll 2> $t.$v.log || { echo "$k $v: $(grep -a panicked -A1 $t.$v.log | tr '\n' ' ' | cut -c1-300)"; exit; }
-    llc -O2 -relocation-model=pic $m -filetype=obj $t.$v.ll -o $t.$v.o && clang $t.$v.o $dir/polybench.o -o $t.$v -lm ) &
+    llc -O2 -relocation-model=pic $m -filetype=obj $t.$v.ll -o $t.$v.o && clang $t.$v.o $dir/polybench.o -o $t.$v -lm )
   done; wait
 }
 export -f build; export dir P nest flags time VERSIONS
-printf '%s\n' $list | xargs -P 6 -I{} bash -c 'build {}'
+printf '%s\n' $list | xargs -P ${JOBS:-5} -I{} bash -c 'build {}'
 if [ -z "$time" ]; then
   try() { t=$dir/$1; timeout 60 $t.ref 2> $t.ref.out; for v in $VERSIONS; do timeout 60 $t.$v 2> $t.$v.out; cmp -s $t.ref.out $t.$v.out && echo "$1 $v ok" || echo "$1 $v DIFFERENT"; done; }
   export -f try
-  printf '%s\n' $list | xargs -P 6 -I{} bash -c 'try {}' > $dir/results
+  printf '%s\n' $list | xargs -P ${JOBS:-5} -I{} bash -c 'try {}' > $dir/results
   grep -c ok $dir/results; grep DIFF $dir/results | sort
 else
   cyc() { for i in ${RUNS:-1 2 3}; do taskset -c ${CORE:-6} "$@"; done | sort -n | head -1; }
