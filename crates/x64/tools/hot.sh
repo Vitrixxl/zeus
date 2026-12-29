@@ -1,8 +1,8 @@
 #!/bin/bash
 # hot.sh programme [n] : instructions et cycles par fonction, zllc contre llc -O2 (meme IR)
-R=/home/vitrix/.t3/scratch/2026-12-29-je-veux-que-tu-creer-ee86ee76/zeus; cd $R; . outils/env.sh; W=$R/target/x64/cg.sh; export ZLLC=${ZLLC:-$R/target/x64/fast/examples/zllc}
+. "$(dirname "${BASH_SOURCE[0]}")/env.sh"; cd $R; G=$T/cg.sh
 d=$(mktemp -d target/x64/hot.XXXX); core=${CORE:-4}
-bench/zeus-bench --only $1 --config "z=$W z {in} {out}" --build --fresh 2>/dev/null | head -1 | cut -f3 > $d/zc; bench/zeus-bench --only $1 --config "llc2=$W llc {in} {out}" --build 2>/dev/null | head -1 | cut -f3 > $d/lc
+bench/zeus-bench --only $1 --config "z=$G z {in} {out}" --build --fresh 2>/dev/null | head -1 | cut -f3 > $d/zc; bench/zeus-bench --only $1 --config "llc2=$G llc {in} {out}" --build 2>/dev/null | head -1 | cut -f3 > $d/lc
 for v in z l; do c=$(cat $d/${v}c)
 (eval "${c%% && *}"; eval "taskset -c $core perf record -q -m 64 -c 200003 -e cpu_core/instructions/u -o $R/$d/$v.i -- ${c#* && }" >/dev/null 2>&1; eval "taskset -c $core perf record -q -m 64 -c 200003 -e cpu_core/cycles/u -o $R/$d/$v.c -- ${c#* && }" >/dev/null 2>&1)
 for e in i c; do perf report -i $d/$v.$e --stdio --sort symbol -F sample,symbol 2>/dev/null | grep -v "^#\|^ *$" | sed 's/ *\[[.k]\] */\t/; s/^ *//; s/ *$//' > $d/$v.$e.t; done; done

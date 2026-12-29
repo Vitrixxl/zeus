@@ -622,7 +622,9 @@ impl Isel<'_> {
         // x == c ? c : y needs no other c than x.
         let k = *self.f.inst(self.origin(c));
         let (mut t, mut e) = (t, e);
-        if k.op == Op::ICmp && self.f.as_iconst(k.vb()).is_some() && self.f.ty(k.va()) == i.ty {
+        // (But a narrow x can have anything above its type, and the constant has not.)
+        let clean = |x: Val| i.ty.bits() >= 32 || self.bits(x, 0) <= i.ty.bits();
+        if k.op == Op::ICmp && self.f.as_iconst(k.vb()).is_some() && self.f.ty(k.va()) == i.ty && clean(k.va()) {
             match k.ipred() {
                 IPred::Eq if t == k.vb() => t = k.va(),
                 IPred::Ne if e == k.vb() => e = k.va(),
@@ -641,10 +643,10 @@ impl Isel<'_> {
             Cond::Cc(cc) => self.emit(MInst::new(O::CMOV, sz).d(d).a(a).src(b).cc(cc)),
             Cond::Const(true) => match b {
                 Src::M(m) => self.emit(MInst::new(O::LD, sz).d(d).mem(m)),
-                Src::R(b) => self.emit(MInst::copy(d, b)),
+                Src::R(b) => self.copy_low(d, b, sz),
                 Src::I(_) => unreachable!(),
             },
-            Cond::Const(false) => self.emit(MInst::copy(d, a)),
+            Cond::Const(false) => self.copy_low(d, a, sz),
             Cond::Oeq | Cond::Une => {
                 // Une: b if NE, b if P. Oeq is the same with the operands exchanged.
                 if k == Cond::Oeq {

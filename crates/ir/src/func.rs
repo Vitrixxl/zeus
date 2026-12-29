@@ -1248,7 +1248,8 @@ impl Func {
                 a.any(FnAttr::READNONE | FnAttr::READONLY) && a.has(FnAttr::NOUNWIND | FnAttr::WILLRETURN)
             }
             Op::Intrin => crate::Intrinsic::from(i.sub).is_removable(),
-            Op::Asm => !self.asms[i.c as usize].side_effect,
+            // Without `sideeffect`, assembly can still write memory: only what the call says rules it out.
+            Op::Asm => !self.asms[i.c as usize].side_effect && i.call_attrs().any(FnAttr::READNONE | FnAttr::READONLY),
             _ => false,
         }
     }

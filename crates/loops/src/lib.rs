@@ -126,16 +126,34 @@ impl LoopOpt {
             self.timed("indvars", |s| indvars::run(ctx, f, an, &mut s.se, &mut s.fwd));
         }
         c |= self.small_loops(ctx, f, an, unroll::Limits::EARLY);
+        // The loops around may have become short in turn.
+        if self.go() && self.timed("nested", |s| s.nested(ctx, f, an)) {
+            self.small_loops(ctx, f, an, unroll::Limits::EARLY);
+            c = true;
+        }
         if self.go() && self.timed("split", |s| fork::split_checks(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
             c = true;
             self.timed("form", |_| form::run(f, an));
         }
         c
-    }    /// Full unrolling and peeling, from the inside out.
+    }
+    /// Short loops around loops whose count depends on them: both go.
+    fn nested(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
+        let chosen = unroll::nested(ctx, f, an, &mut self.se, &mut self.copier, &mut self.fwd);
+        if chosen.is_empty() {
+            return false;
+        }
+        form::run(f, an);
+        self.se.invalidate();
+        unroll::small(ctx, f, an, &mut self.se, &mut self.copier, &mut self.fwd, unroll::Limits::EARLY, &chosen);
+        form::run(f, an);
+        true
+    }
+    /// Full unrolling and peeling, from the inside out.
     fn small_loops(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses, lim: unroll::Limits) -> bool {
         let mut c = false;
         for _ in 0..3 {
-            if !self.go() || !self.timed("small", |s| unroll::small(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd, lim)) {
+            if !self.go() || !self.timed("small", |s| unroll::small(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd, lim, &[])) {
                 break;
             }
             c = true;

@@ -702,8 +702,8 @@ impl Out<'_> {
                 if m.disp == 0 { self.a.mov(Size::Q, RSP, RBP) } else { self.a.lea(Size::Q, RSP, m) }
             }
         } else if n != 0 {
-            // One byte instead of four; rcx never holds a result here.
-            if n == 8 && ret { self.a.pop(RCX) } else { self.a.alu_i(Alu::Add, Size::Q, RSP, n) }
+            // One byte instead of four; rsi never holds a result (rax, rdx and rcx can).
+            if n == 8 && ret { self.a.pop(RSI) } else { self.a.alu_i(Alu::Add, Size::Q, RSP, n) }
             if self.cfi {
                 self.a.cfi(Cfi::CfaOffset(cfa));
             }
@@ -848,7 +848,12 @@ impl Emit {
         saved: Mask,
     ) -> Result<(), String> {
         let slots = self.slots(m, l, fin);
-        let fp = m.frame_pointer || m.dynamic;
+        // Nothing but the body: no prologue, no epilogue.
+        let naked = f.attrs.has(FnAttr::NAKED);
+        if naked && (m.dynamic || slots as u32 + m.alloca_size + m.args_size > 0) {
+            return Err("x64: naked function that needs a frame".into());
+        }
+        let fp = (m.frame_pointer || m.dynamic) && !naked;
         let saved = saved | if fp { 1 << RBP.0 } else { 0 };
         let pushed = saved.count_ones() as i32;
         let args = (m.args_size as i32 + 15) & !15;
@@ -858,7 +863,7 @@ impl Emit {
         let leaf = !m.calls_any && !m.dynamic && !f.attrs.has(FnAttr::NOREDZONE);
         let red_zone = leaf && size <= 128 - 8 && size > 0;
         // Keep rsp a multiple of 16 when something needs it.
-        if size > 0 || m.calls_any {
+        if size > 0 || m.calls_any && !naked {
             let mis = (8 + 8 * pushed + size) & 15;
             if m.calls_any || mis != 0 {
                 size += (16 - mis) & 15;

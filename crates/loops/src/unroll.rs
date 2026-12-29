@@ -1,6 +1,6 @@
 //! Copies of the body of loops: all of them for short constant counts, the first ones apart when they are special, several per turn when
 //! the overhead of the loop is what costs.
-use crate::an::{Analyses, Cx};
+use crate::an::{Analyses, Cx, NO_LOOP};
 use crate::copy::Copier;
 use crate::expr::Scev;
 use crate::fork::{Fork, Plan, copy_simplified, counted_exits, expected_turns, is_cold, rarely_loops};
@@ -25,32 +25,41 @@ impl Limits {
     pub const LATE: Limits = Limits { turns: 64, size: 200, peel: 0 };
 }
 
-/// What is known of the instructions of a loop when its counter is a constant.
-struct Weight {
-    /// Instructions left in one copy.
-    left: u32,
-}
+/// The same for two loops at once, when the turns of the inner one depend on the outer one: no vectorizer does anything with so few, and
+/// a small array they work on ends in registers.
+const NEST_TURNS: u64 = 8;
+/// Instructions left: more when the two are themselves repeated.
+const NEST_SIZE: u64 = 300;
+const NEST_SIZE_INSIDE: u64 = 600;
 
-fn weigh(cx: Cx, l: u32, pre: Block) -> Weight {
+/// Instructions that all the copies of a loop leave, its counter and those of the loops inside being constants in each. `times` tells how many
+/// copies of a block there will be.
+fn weigh(cx: Cx, l: u32, times: impl Fn(Block) -> u64) -> u64 {
     let f = cx.f;
     let mut fixed: Vec<Val> = Vec::new();
-    let mut blocks = cx.an.loops.loops[l as usize].blocks.clone();
-    blocks.sort_unstable_by_key(|b| cx.an.cfg.order[b.ix()]);
-    let h = cx.an.header(l);
-    let latch = cx.an.latch(l).unwrap();
-    // Phis that start from a constant and move by constants.
-    for p in f.block_insts(h).take_while(|&v| f.op(v) == Op::Phi) {
-        let (Some(s), Some(n)) = (f.phi_from(p, pre), f.phi_from(p, latch)) else { continue };
-        let i = f.inst(n);
-        if f.op(s).is_const() && (i.op.is_int_bin() || i.op == Op::Gep) && (i.va() == p || i.vb() == p) {
-            let o = if i.va() == p { i.vb() } else { i.va() };
-            if o.is_none() || f.op(o).is_const() {
-                fixed.push(p);
+    // Places in local variables: what is written there is then known where it is read.
+    let mut cells: Vec<Val> = Vec::new();
+    let blocks = sorted(cx.an, l);
+    let calls = blocks.iter().any(|&b| f.block_insts(b).any(|v| matches!(f.op(v), Op::Call | Op::Invoke)));
+    let mut sum = 0;
+    for b in blocks {
+        // Phis that start from a constant and move by constants.
+        let m = cx.an.loops.of[b.ix()];
+        if cx.an.header(m) == b
+            && let (Some(pre), Some(latch)) = (cx.an.preheader(m), cx.an.latch(m))
+        {
+            for p in f.block_insts(b).take_while(|&v| f.op(v) == Op::Phi) {
+                let (Some(s), Some(n)) = (f.phi_from(p, pre), f.phi_from(p, latch)) else { continue };
+                let i = f.inst(n);
+                if (f.op(s).is_const() || fixed.contains(&s)) && (i.op.is_int_bin() || i.op == Op::Gep) && (i.va() == p || i.vb() == p) {
+                    let o = if i.va() == p { i.vb() } else { i.va() };
+                    if o.is_none() || f.op(o).is_const() {
+                        fixed.push(p);
+                    }
+                }
             }
         }
-    }
-    let mut left = 0;
-    for &b in &blocks {
+        let mut left = 0;
         for v in f.block_insts(b) {
             let i = f.inst(v);
             if matches!(i.op, Op::Phi | Op::Br) {
@@ -69,14 +78,23 @@ fn weigh(cx: Cx, l: u32, pre: Block) -> Weight {
                 }
                 continue;
             }
+            let local = |p: Val| !calls && (f.op(p) == Op::Alloca || cells.contains(&p));
             // An address at a constant offset costs nothing.
-            if i.op == Op::Gep && some {
+            if i.op == Op::Gep && (some || local(i.va())) {
+                let at = i.vb();
+                if cells.len() < 64 && local(i.va()) && (at.is_none() || f.op(at).is_const() || fixed.contains(&at)) {
+                    cells.push(v);
+                }
+                continue;
+            }
+            if i.op == Op::Load && local(i.va()) || i.op == Op::Store && local(i.vb()) {
                 continue;
             }
             left += if i.op == Op::Call { 8 } else { 1 };
         }
+        sum += left * times(b);
     }
-    Weight { left }
+    sum
 }
 
 /// Blocks and values made by [`full`] and [`peel`], put together at the end.
@@ -85,6 +103,8 @@ struct Work {
     placed: Vec<(Block, Block, bool)>,
     repair: Repair,
     out: Option<BitSet>,
+    /// Copies of the headers of the loops inside.
+    inner: Vec<Block>,
 }
 
 impl Work {
@@ -116,8 +136,18 @@ impl Work {
 }
 
 /// Unrolls completely the short loops, peels the iterations that are not like the others. Run it again while it changes something: a
-/// loop that disappears can make the one around it short.
-pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd, lim: Limits) -> bool {
+/// loop that disappears can make the one around it short. The loops whose header is in `chosen` were weighed by [`nested`].
+#[allow(clippy::too_many_arguments)]
+pub fn small(
+    ctx: &Ctx,
+    f: &mut Func,
+    an: &mut Analyses,
+    se: &mut Scev,
+    copier: &mut Copier,
+    fwd: &mut Fwd,
+    lim: Limits,
+    chosen: &[Block],
+) -> bool {
     se.start(f);
     let mut w = Work::default();
     let mut freq = None;
@@ -128,20 +158,18 @@ pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: 
         }
         let (Some(pre), Some(_)) = (an.preheader(l), an.latch(l)) else { continue };
         let cx = Cx { ctx, f, an };
-        let consts: Vec<(Block, Block, u64)> = {
-            let exits = se.trip(cx, l).exits.clone();
-            exits.iter().filter(|e| e.always).filter_map(|e| Some((e.from, e.to, se.as_const(e.count?)?))).collect()
-        };
+        let consts = constant_exits(cx, se, l);
         let turns = consts.iter().map(|e| e.2).min().map(|n| n.saturating_add(1));
+        let agreed = chosen.contains(&an.header(l));
         if let Some(n) = turns
             && n <= lim.turns
             && total < 4000
             && let Some(size) = copy_size(ctx, f, an, l, 400)
         {
-            let left = weigh(cx, l, pre).left;
-            let grows = left * n as u32 > size;
-            if (left * n as u32 <= lim.size.max(size) || n == 1) && !(grows && is_cold(ctx, f, an, l, &mut freq)) {
-                total += left * n as u32;
+            let left = weigh(cx, l, |_| n) as u32;
+            let grows = left > size;
+            if agreed || (left <= lim.size.max(size) || n == 1) && !(grows && is_cold(ctx, f, an, l, &mut freq)) {
+                total += left;
                 w.out.get_or_insert_with(|| escaping(f, an));
                 full(ctx, f, an, l, pre, n, &consts, copier, &mut w);
                 continue;
@@ -161,6 +189,94 @@ pub fn small(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: 
         }
     }
     w.finish(f, an, fwd)
+}
+
+/// Exits met at each turn and taken after a constant number of them.
+fn constant_exits(cx: Cx, se: &mut Scev, l: u32) -> Vec<(Block, Block, u64)> {
+    let exits = se.trip(cx, l).exits.clone();
+    exits.iter().filter(|e| e.always).filter_map(|e| Some((e.from, e.to, se.as_const(e.count?)?))).collect()
+}
+
+/// Unrolls completely `for i in 0..5 { for j in i + 1..5 {} }`: the turns of the inner loop are only known once the outer one is gone. Returns
+/// the headers of the inner loops left, all short: for [`small`], after [`crate::form`].
+pub fn nested(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd) -> Vec<Block> {
+    // (loop, loop right inside), sorted.
+    let mut pairs: Vec<(u32, u32)> = (0..).zip(&an.loops.loops).filter(|(_, x)| x.parent != NO_LOOP).map(|(m, x)| (x.parent, m)).collect();
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    pairs.sort_unstable();
+    let kids = |l: u32| {
+        let a = pairs.partition_point(|p| p.0 < l);
+        &pairs[a..a + pairs[a..].partition_point(|p| p.0 == l)]
+    };
+    se.start(f);
+    let mut w = Work::default();
+    let mut freq = None;
+    let mut total = 0;
+    for l in 0..an.loops.loops.len() as u32 {
+        let inside = kids(l);
+        if inside.is_empty() || inside.len() > 4 || inside.iter().any(|&(_, m)| !kids(m).is_empty() || an.latch(m).is_none()) {
+            continue;
+        }
+        let (Some(pre), Some(_)) = (an.preheader(l), an.latch(l)) else { continue };
+        let cx = Cx { ctx, f, an };
+        let consts = constant_exits(cx, se, l);
+        let Some(n) = consts.iter().map(|e| e.2 + 1).min().filter(|n| (2..=NEST_TURNS).contains(n)) else { continue };
+        // Those with a constant count of their own do not need this.
+        if inside.iter().all(|&(_, m)| !constant_exits(cx, se, m).is_empty()) {
+            continue;
+        }
+        let turns = inside.iter().map(|&(_, m)| (0..n).map(|k| turns_at(cx, se, l, m, k)).sum()).collect::<Option<Vec<u64>>>();
+        let Some(turns) = turns else { continue };
+        let max = if an.loops.loops[l as usize].parent == NO_LOOP { NEST_SIZE } else { NEST_SIZE_INSIDE };
+        if copy_size(ctx, f, an, l, max as u32).is_none() {
+            continue;
+        }
+        let size = weigh(cx, l, |b| match an.loops.of[b.ix()] {
+            m if m == l => n,
+            m => turns[inside.iter().position(|p| p.1 == m).unwrap()],
+        });
+        if size > max || size + total > 2 * NEST_SIZE_INSIDE || is_cold(ctx, f, an, l, &mut freq) {
+            continue;
+        }
+        total += size;
+        w.out.get_or_insert_with(|| escaping(f, an));
+        full(ctx, f, an, l, pre, n, &consts, copier, &mut w);
+    }
+    let made = std::mem::take(&mut w.inner);
+    w.finish(f, an, fwd);
+    made
+}
+
+/// How many times the loop `m` turns during turn `k` of `l`, the one around it. `None` when this is not known, or too many.
+fn turns_at(cx: Cx, se: &mut Scev, l: u32, m: u32, k: u64) -> Option<u64> {
+    let turn = se.konst(cx, k, 64);
+    let value = |se: &mut Scev, e| se.replace_recs(cx, e, l, turn).and_then(|e| se.as_const(e));
+    // Not at all, when a test on the way there says no.
+    let mut x = cx.an.preheader(m)?;
+    for _ in 0..8 {
+        if x == cx.an.header(l) {
+            break;
+        }
+        let d = cx.an.dom.idom[x.ix()];
+        let t = cx.f.inst(cx.f.term(d));
+        if t.op == Op::CondBr && t.b != t.c && cx.an.cfg.preds(x) == [d] {
+            let c = *cx.f.inst(t.va());
+            if c.op == Op::ICmp && Scev::handles(cx.f, c.va()) {
+                let (a, b) = (se.at(cx, c.va(), d), se.at(cx, c.vb(), d));
+                if let (Some(p), Some(q)) = (value(se, a), value(se, b))
+                    && c.ipred().eval(p, q, se.bits(a) as u32) != (t.b == x.0)
+                {
+                    return Some(0);
+                }
+            }
+        }
+        x = d;
+    }
+    let exits = se.trip(cx, m).exits.clone();
+    let count = exits.iter().filter(|e| e.always).filter_map(|e| value(se, e.count?)).min()?;
+    (count < NEST_TURNS).then_some(count + 1)
 }
 
 fn sorted(an: &Analyses, l: u32) -> Vec<Block> {
@@ -224,6 +340,8 @@ fn full(
     let mut hook = (pre, h);
     for k in 0..turns {
         let (head, latch) = one_copy(ctx, f, an, l, &blocks, &phis, dropped, &mut vals, copier, w, &mut prev);
+        let inside = blocks[1..].iter().filter(|&&b| an.header(an.loops.of[b.ix()]) == b);
+        w.inner.extend(inside.map(|&b| copier.block(b)));
         let t = f.term(hook.0);
         f.map_succs(t, |s| if s == hook.1 { head } else { s });
         for &(b, x, n) in counts {

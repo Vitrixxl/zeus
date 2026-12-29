@@ -55,7 +55,7 @@ struct Form {
 pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd) -> bool {
     se.start(f);
     fwd.reset();
-    let outside = Outside::new(f, an);
+    let mut outside = Outside::new(f, an);
     let mut changed = false;
     for l in (0..an.loops.loops.len() as u32).rev() {
         if an.preheader(l).is_none() || an.latch(l).is_none() || an.loops.loops[l as usize].blocks.len() > 150 {
@@ -64,6 +64,7 @@ pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd)
         if one(ctx, f, an, se, l, &outside, fwd) {
             changed = true;
             se.reset(f);
+            outside.grow(f, an);
         }
     }
     fwd.apply(f);

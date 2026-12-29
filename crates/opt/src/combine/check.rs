@@ -184,7 +184,7 @@ fn compute(ctx: &Ctx, f: &Func, args: &[u64]) -> Option<u64> {
             return f.as_iconst(i.va());
         }
         // A frozen poison is any value: 0 here, on both sides... which is only one of the choices.
-        let x = fold::inst(ctx, &mut f, &i).unwrap_or_else(|| panic!("cannot compute {}", print_inst(ctx, &f, v)));
+        let x = fold::strict(ctx, &mut f, &i).unwrap_or_else(|| panic!("cannot compute {}", print_inst(ctx, &f, v)));
         now[v.ix()] = x;
         v = next;
     }
@@ -205,7 +205,7 @@ fn vague(ctx: &Ctx, f: &Func, args: &[u64]) -> bool {
         if i.op == Op::Freeze && g.op(i.va()) == Op::Poison {
             return true;
         }
-        now[v.ix()] = fold::inst(ctx, &mut g, &i).unwrap();
+        now[v.ix()] = fold::strict(ctx, &mut g, &i).unwrap();
         v = next;
     }
     false
@@ -262,7 +262,7 @@ fn undefined(ctx: &Ctx, f: &Func, args: &[u64]) -> bool {
         let next = g.next(v);
         g.map_operands(v, |o| if o.ix() < now.len() { now[o.ix()] } else { o });
         let i = *g.inst(v);
-        let x = fold::inst(ctx, &mut g, &i).unwrap();
+        let x = fold::strict(ctx, &mut g, &i).unwrap();
         if i.op.is_div() {
             let zero = g.op(i.vb()) == Op::Poison || g.as_iconst(i.vb()) == Some(0);
             let wraps = matches!(i.op, Op::SDiv | Op::SRem) && g.as_sconst(i.vb()) == Some(-1);

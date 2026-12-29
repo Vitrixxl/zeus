@@ -118,12 +118,14 @@ impl Isel<'_> {
                 live |= 1 << r;
             }
         }
-        if self.sig.vararg {
+        // (A naked function saves nothing: what it does with its arguments is up to its assembly.)
+        let vararg = self.sig.vararg && !self.f.attrs.has(FnAttr::NAKED);
+        if vararg {
             live |= 1 | ARG_GPRS | ARG_XMMS;
         }
         let entry = self.s.mb[self.f.entry().ix()] as usize;
         self.s.blocks[entry].live_in = live;
-        if self.sig.vararg {
+        if vararg {
             let save = self.m.alloca_size as i32;
             self.m.alloca_size += 176;
             self.va = Some(VaInfo { save, gp: 8 * a.gp as u32, fp: 48 + 16 * a.fp as u32, stack: a.stack });
@@ -165,8 +167,8 @@ impl Isel<'_> {
                         pairs.push((r, R::phys(p0)));
                     }
                 }
-                Loc::Stack(at) => loads.push((r, ty, at)),
-                Loc::ByVal(at, _) => loads.push((r, Ty::VOID, at)),
+                Loc::Stack(at) => loads.push((r, ty, at, k)),
+                Loc::ByVal(at, _) => loads.push((r, Ty::VOID, at, k)),
             }
         }
         // (The pointer to the result comes back in rax: kept in its own register until each return.)
@@ -174,7 +176,7 @@ impl Isel<'_> {
         for i in fix {
             self.emit(i);
         }
-        for (r, ty, at) in loads {
+        for (r, ty, at, k) in loads {
             let m = Addr::base(R::INARG, at);
             if ty.is_void() {
                 let i = MInst::new(O::LEA, Size::Q).d(r).mem(m);
@@ -184,8 +186,12 @@ impl Isel<'_> {
                 let i = self.load_op(ty, true).d(r).mem(m);
                 self.remat(r, i);
                 self.emit(i);
-            } else if ty == Ty::I1 {
+            } else if ty == Ty::I1 && self.sig.attr(k).attrs.has(ParamAttr::ZEXT) {
                 self.emit(MInst::new(O::MOVZX, Size::B).d(r).mem(m));
+            } else if ty == Ty::I1 {
+                let t = self.gpr(Size::D);
+                self.emit(MInst::new(O::MOVZX, Size::B).d(t).mem(m));
+                self.emit(MInst::new(O::AND, Size::D).d(r).a(t).i(1));
             } else {
                 let i = MInst::new(O::LD, if ty.bits() <= 32 { Size::D } else { Size::Q }).d(r).mem(m);
                 self.remat(r, i);
@@ -237,7 +243,7 @@ impl Isel<'_> {
                     continue;
                 }
                 let attrs = self.sig.ret_attr.attrs;
-                if ty.is_int() && ty.bits() < 32 && ty != Ty::I1 && attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && regs.len() == 1 {
+                if ty.is_int() && ty.bits() < 32 && (attrs.has(ParamAttr::SEXT) || ty != Ty::I1 && attrs.has(ParamAttr::ZEXT)) && regs.len() == 1 {
                     let x = if attrs.has(ParamAttr::ZEXT) { self.zero_extended(whole)? } else { self.sign_extended(whole, Size::D)? };
                     pairs.push((R::phys(r), x));
                     continue;
@@ -252,7 +258,9 @@ impl Isel<'_> {
             for c in consts {
                 self.emit(c);
             }
-        } else if let Some(k) = (0..self.f.nparams as usize).find(|&k| self.sig.attr(k).attrs.has(ParamAttr::SRET)) {
+        } else if let Some(k) = (0..self.f.nparams as usize).find(|&k| self.sig.attr(k).attrs.has(ParamAttr::SRET))
+            && !self.f.attrs.has(FnAttr::NAKED)
+        {
             let r = self.reg(Val(k as u32))?;
             self.pcopy(&[(R::phys(0), r)]);
             mask = 1;
@@ -336,6 +344,34 @@ impl Isel<'_> {
 
     // ---- caller side ----
 
+    /// An argument in a register, extended to 32 bits as its attributes promise to the callee.
+    fn pass_extended(&mut self, x: Val, p: Param, to: R, pairs: &mut Vec<(R, R)>, consts: &mut Vec<MInst>) -> Res {
+        if let (Some(c), true) = (self.f.as_sconst(x), self.f.ty(x).bits() < 32 && p.attrs.has(ParamAttr::SEXT)) {
+            consts.push(MInst::movi(to, c as u32 as u64));
+            return Ok(());
+        }
+        if self.f.op(x).is_const() || !self.extends(x, p) {
+            return self.pass(x, to, pairs, consts);
+        }
+        let y = self.extended(x, p)?;
+        pairs.push((to, y));
+        Ok(())
+    }
+    /// Does passing `x` this way ask for more than its register holds? (An i1 is 0 or 1 there: already zero-extended.)
+    fn extends(&self, x: Val, p: Param) -> bool {
+        let ty = self.f.ty(x);
+        ty.is_int() && ty.bits() < 32 && (p.attrs.has(ParamAttr::SEXT) || ty != Ty::I1 && p.attrs.has(ParamAttr::ZEXT))
+    }
+    fn extended(&mut self, x: Val, p: Param) -> Res<R> {
+        if !self.extends(x, p) {
+            self.reg(x)
+        } else if p.attrs.has(ParamAttr::SEXT) {
+            self.sign_extended(x, Size::D)
+        } else {
+            self.zero_extended(x)
+        }
+    }
+
     pub(super) fn call(&mut self, v: Val) -> Res {
         self.call_with(v, NONE, 0)
     }
@@ -348,7 +384,7 @@ impl Isel<'_> {
         let mut a = Assign::new();
         let mut pairs = Vec::new();
         let mut consts = Vec::new();
-        let mut stack: Vec<(Val, i32, u32)> = Vec::new();
+        let mut stack: Vec<(Val, i32, Param)> = Vec::new();
         let mut uses = 0;
         let mut ymm = false;
         for (k, &x) in args.iter().enumerate() {
@@ -358,17 +394,9 @@ impl Isel<'_> {
                 Loc::Reg(r) => {
                     uses |= 1 << r;
                     ymm |= class_of(ty).1 == 5;
-                    if ty.is_int() && ty.bits() < 32 && ty.bits() > 1 && p.attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && !self.f.op(x).is_const() {
-                        let y = if p.attrs.has(ParamAttr::ZEXT) { self.zero_extended(x)? } else { self.sign_extended(x, Size::D)? };
-                        pairs.push((R::phys(r), y));
-                    } else if let (Some(c), true) = (self.f.as_sconst(x), p.attrs.has(ParamAttr::SEXT)) {
-                        consts.push(MInst::movi(R::phys(r), c as u32 as u64));
-                    } else {
-                        self.pass(x, R::phys(r), &mut pairs, &mut consts)?;
-                    }
+                    self.pass_extended(x, p, R::phys(r), &mut pairs, &mut consts)?;
                 }
-                Loc::Stack(at) => stack.push((x, at, 0)),
-                Loc::ByVal(at, n) => stack.push((x, at, n)),
+                Loc::Stack(at) | Loc::ByVal(at, _) => stack.push((x, at, p)),
             }
         }
         self.m.args_size = self.m.args_size.max(a.stack as u32);
@@ -417,10 +445,11 @@ impl Isel<'_> {
         }
         Ok(())
     }
-    fn stack_args(&mut self, stack: &[(Val, i32, u32)]) -> Res {
-        for &(x, at, bytes) in stack {
+    fn stack_args(&mut self, stack: &[(Val, i32, Param)]) -> Res {
+        for &(x, at, p) in stack {
             let to = Addr::base(R::ARGS, at);
-            if bytes > 0 {
+            if p.attrs.has(ParamAttr::BYVAL) {
+                let bytes = p.size;
                 let from = self.addr(x)?;
                 let max = self.vec_bytes();
                 if bytes <= 8 * max {
@@ -446,12 +475,12 @@ impl Isel<'_> {
                 let r = self.reg(x)?;
                 let l = self.load_op(ty, true);
                 self.emit(MInst { op: O::v(Shape::Store, l.op.vop()), ..l }.a(r).mem(to));
-            } else if let Some(c) = self.stored_const(x)
+            } else if let Some(c) = (if p.attrs.has(ParamAttr::ZEXT) { self.f.as_iconst(x).map(|c| c as i64) } else { self.stored_const(x) })
                 && c as i32 as i64 == c
             {
                 self.emit(MInst::new(O::ST, Size::Q).mem(to).i(c as i32));
             } else {
-                let r = self.reg(x)?;
+                let r = self.extended(x, p)?;
                 self.emit(MInst::new(O::ST, wide(ty)).a(r).mem(to));
             }
         }
@@ -480,6 +509,7 @@ impl Isel<'_> {
     pub(super) fn results(&mut self, v: Val) -> Res {
         let ty = self.f.ty(v);
         let regs = result_regs(&self.ctx.types, ty)?;
+        let sig = self.ctx.get_sig(SigId(self.f.inst(v).c));
         let mut pairs = Vec::new();
         let mut fix = Vec::new();
         for (k, &(t, r)) in regs.iter().enumerate() {
@@ -493,7 +523,9 @@ impl Isel<'_> {
             if t == Ty::I1 {
                 let u = self.gpr(Size::D);
                 pairs.push((u, R::phys(r)));
-                fix.push(MInst::new(O::MOVZX, Size::B).d(d).b(u));
+                // Without zeroext, the callee only promises bit 0; with it, the whole byte.
+                let zext = !ty.is_agg() && sig.ret_attr.attrs.has(ParamAttr::ZEXT);
+                fix.push(if zext { MInst::new(O::MOVZX, Size::B).d(d).b(u) } else { MInst::new(O::AND, Size::D).d(d).a(u).i(1) });
             } else {
                 pairs.push((d, R::phys(r)));
             }
@@ -628,19 +660,14 @@ impl Isel<'_> {
             match l {
                 Loc::Reg(r) => {
                     uses |= 1 << r;
-                    if ty.is_int() && ty.bits() < 32 && ty.bits() > 1 && p.attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && !self.f.op(x).is_const() {
-                        let y = if p.attrs.has(ParamAttr::ZEXT) { self.zero_extended(x)? } else { self.sign_extended(x, Size::D)? };
-                        pairs.push((R::phys(r), y));
-                    } else {
-                        self.pass(x, R::phys(r), &mut pairs, &mut consts)?;
-                    }
+                    self.pass_extended(x, p, R::phys(r), &mut pairs, &mut consts)?;
                 }
                 Loc::Stack(at) => {
                     // Over our own arguments: all read before the first is written.
                     if ty == Ty::F80 || class_of(ty).1 == 5 {
                         return no("with such an argument on the stack");
                     }
-                    let r = self.reg(x)?;
+                    let r = self.extended(x, p)?;
                     let t = self.new_reg(ty);
                     self.emit(MInst::copy(t, r));
                     stores.push((t, ty, at));

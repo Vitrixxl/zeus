@@ -68,6 +68,8 @@ impl Freq {
     /// Wu and Larus: inner loops first, each one's scale is known when an outer one walks through its header.
     fn propagate(&mut self, f: &Func, cfg: &Cfg, loops: &Loops, heat: &[Heat]) {
         let mut scale = vec![1.0f32; loops.loops.len()];
+        // What enters a loop leaves it. When the scale does not come from the probabilities of the exits, these are off by that much.
+        let mut leave = vec![1.0f32; loops.loops.len()];
         let mut cases = vec![0u32; loops.loops.len()];
         for &b in &cfg.rpo {
             let (l, t) = (loops.of[b.ix()], f.inst(f.term(b)));
@@ -91,8 +93,9 @@ impl Freq {
             order.clear();
             order.extend(lp.blocks.iter().map(|b| cfg.order[b.ix()]));
             order.sort_unstable();
-            let back = self.sweep(cfg, loops, &scale, &order, l as u32);
-            let guess = (1.0 / (1.0 - back.min(1.0 - 1.0 / MAX_SCALE))).max((cases[l] as f32 * PER_CASE).min(MAX_SCALE));
+            let back = self.sweep(cfg, loops, &scale, &leave, &order, l as u32);
+            let out = 1.0 - back.min(1.0 - 1.0 / MAX_SCALE);
+            let guess = (1.0 / out).max((cases[l] as f32 * PER_CASE).min(MAX_SCALE));
             scale[l] = match constant_trips(f, loops, l as u32) {
                 Some((n, at)) => {
                     let n = (n as f32).clamp(1.0, MAX_SCALE);
@@ -104,13 +107,14 @@ impl Freq {
                 }
                 None => guess,
             };
+            leave[l] = 1.0 / (scale[l] * out);
         }
         order.clear();
         order.extend(0..cfg.rpo.len() as u32);
-        self.sweep(cfg, loops, &scale, &order, NONE);
+        self.sweep(cfg, loops, &scale, &leave, &order, NONE);
     }
     /// Pushes a frequency of 1 from the header of `l` (or the entry) through the blocks at `order`. Returns what comes back.
-    fn sweep(&mut self, cfg: &Cfg, loops: &Loops, scale: &[f32], order: &[u32], l: u32) -> f32 {
+    fn sweep(&mut self, cfg: &Cfg, loops: &Loops, scale: &[f32], leave: &[f32], order: &[u32], l: u32) -> f32 {
         for &i in order {
             self.block[cfg.rpo[i as usize].ix()] = 0.0;
         }
@@ -128,7 +132,12 @@ impl Freq {
             }
             let w = self.block[b.ix()];
             for (e, &s) in (cfg.succ_at[b.ix()]..).zip(cfg.succs(b)) {
-                let w = w * self.edge[e as usize];
+                let mut w = w * self.edge[e as usize];
+                let mut m = inner;
+                while m != l && m != NONE && !loops.contains(m, s) {
+                    w *= leave[m as usize];
+                    m = loops.loops[m as usize].parent;
+                }
                 if s == head {
                     back += w;
                 } else if cfg.order[s.ix()] > i && (l == NONE || loops.contains(l, s)) {
@@ -417,6 +426,41 @@ mod tests {
         assert!((q.of(b[1]) - 10.0).abs() < 0.01, "{}", q.of(b[1]));
         assert!(q.of(b[3]) < 0.001);
         assert_eq!((weight(0, 10), weight(5, 5), weight(0, 0)), (1, 32768, 0));
+    }
+
+    /// What follows a loop runs as often as what precedes it, whatever its number of turns.
+    #[test]
+    fn after_constant_loops() {
+        for turns in [1, 3, 24, 1000] {
+            let (ctx, mut f, b) = func(6);
+            f.push(b[0], Inst::br(b[1]));
+            let (zero, one, end) = (f.iconst(Ty::I32, 0), f.iconst(Ty::I32, 1), f.iconst(Ty::I32, turns));
+            for (from, at, to) in [(0, 1, 2), (2, 3, 4)] {
+                let next = f.detached(Inst::NOP);
+                let phi = f.phi(Ty::I32, &[(zero, b[from]), (next, b[at])]);
+                let phi = f.push(b[at], phi);
+                *f.inst_mut(next) = Inst::bin(Op::Add, Ty::I32, phi, one);
+                f.place_last(b[at], next);
+                let c = f.push(b[at], Inst::icmp(IPred::Slt, next, end));
+                f.push(b[at], Inst::cond_br(c, b[at], b[to]));
+            }
+            f.push(b[2], Inst::br(b[3]));
+            // Both around again.
+            f.push(b[4], Inst::cond_br(Val(1), b[5], b[0]));
+            f.push(b[5], Inst::ret(Val::NONE));
+            let entry = f.add_block();
+            f.push(entry, Inst::br(b[0]));
+            let last = f.layout.pop().unwrap();
+            f.layout.insert(0, last);
+            let q = freq(&ctx, &f);
+            let near = |b: Block, x: f32| assert!((q.of(b) / x - 1.0).abs() < 0.01, "{turns} turns, {:?}: {} for {x}", b, q.of(b));
+            near(b[0], 24.0);
+            near(b[1], 24.0 * turns as f32);
+            near(b[2], 24.0);
+            near(b[3], 24.0 * turns as f32);
+            near(b[4], 24.0);
+            near(b[5], 1.0);
+        }
     }
 
     #[test]

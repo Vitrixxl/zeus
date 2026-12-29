@@ -178,7 +178,9 @@ impl Isel<'_> {
                 if let Some(n) = self.f.as_iconst(args[2]) {
                     let n = (n % bits as u64) as u32;
                     if n == 0 {
-                        return self.renamed(v, args[if left { 0 } else { 1 }]);
+                        let a = self.reg(args[if left { 0 } else { 1 }])?;
+                        self.copy_low(d, a, sz);
+                        return Ok(());
                     }
                     let n = if left { n } else { bits - n };
                     if bits < 32 && args[0] != args[1] {

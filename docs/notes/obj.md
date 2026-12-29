@@ -31,7 +31,8 @@ let from = a.here(); a.call(sym); a.call_site(from, Some((pad_label, action))); 
 
 Inline assembly (`inline.rs`): `inline::assemble(&mut a, &ctx, &template, intel, &args)?`; `args: &[inline::Arg]` are what registers or
 memory you gave to each constraint, in LLVM's order: `Reg(r, size)`, `Vec(r, ymm)`, `St(i)`, `Mem(m, size)`, `Imm(v)`, `Sym(sym, off)`, `Label(l)`.
-Constraint parsing and register choice belong to x64. AT&T and Intel, numeric labels, `.pushsection`, data directives.
+Constraint parsing and register choice belong to x64. AT&T and Intel, numeric labels, `.pushsection`, data directives;
+comments as LLVM takes them: `#`, `//` and `/* */`.
 
 Object: `write_object(&ctx, &target, &Options { function_sections, data_sections }, &codes, &[]) -> Result<Vec<u8>, String>`.
 **`Ctx::module_asm` is assembled by `write_object` itself**: nothing to do in the driver but to stop refusing it. (The last argument is for

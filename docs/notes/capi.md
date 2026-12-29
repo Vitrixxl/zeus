@@ -22,8 +22,8 @@ A program that uses LLVM's C++ API (rustc, clang, c3c, ldc) cannot: those symbol
 | obj (inline.rs) | `//` starts a comment in AT&T assembly for LLVM | Crystal, same function |
 | ll and bc | `asm` without `sideeffect` is deleted when its result is unused. LLVM only does that if the call is also `memory(none)`: `InlineAsm::side_effect` must be true for any other call (`asm-without-sideeffect.ll`) | Crystal `--release`, same function |
 
-The first, third, fourth and fifth rows were still in the sources at 15:13 on 2026-12-29. Every Crystal result below was obtained with a private
-copy of the other crates where they were patched like this; with the real crates Crystal stops on `naked function`:
+**All five are fixed in the real crates since 2026-12-29, 20:00** (tests in `tests/ll/`), but Crystal was not run again. Every Crystal result below was
+obtained before that, with a private copy of the other crates patched like this:
 
 - `x64/src/emit.rs`: the `if n == 8 && ret { pop(RCX) }` shortcut switched off;
 - `x64/src/lib.rs`: the refusal of `FnAttr::NAKED` switched off (enough for a body that is only `asm` then `ret`, not a real fix);

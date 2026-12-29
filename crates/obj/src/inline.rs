@@ -501,18 +501,20 @@ impl<'a> Asmr<'a> {
                     i += 3;
                 }
                 b'/' if text.get(i + 1) == Some(&b'*') => {
+                    i += 2;
                     while i < text.len() && !(text[i] == b'*' && text.get(i + 1) == Some(&b'/')) {
                         i += 1;
                     }
                     i += 1;
                     line.push(b' ');
                 }
-                b'\n' | b';' | b'#' => {
+                // (LLVM takes `//` like `#`, in both syntaxes: up to the end of the line, `;` included.)
+                b'\n' | b';' | b'#' | b'/' if c != b'/' || text.get(i + 1) == Some(&b'/') => {
                     let is_repeat = {
                         let mut p = P::new(&line);
                         p.word() == b".rept"
                     };
-                    if c == b'#' {
+                    if matches!(c, b'#' | b'/') {
                         while text.get(i).is_some_and(|c| *c != b'\n') {
                             i += 1;
                         }

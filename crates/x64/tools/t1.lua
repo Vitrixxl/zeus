@@ -1,0 +1,7 @@
+local t={} for i=1,2000 do t[i]=(i*7919)%1009 end table.sort(t)
+local s=0 for i,v in ipairs(t) do s=s+v*i end print(s)
+print(string.format("%5.2f %d %s", 3.14159, 42, "x"), ("abc"):rep(3,"-"), #t)
+local function fib(n) if n<2 then return n end return fib(n-1)+fib(n-2) end print(fib(22))
+print(pcall(function() error("boom") end)); print(string.gsub("hello world","o","0"))
+local co=coroutine.wrap(function(a) for i=1,3 do a=coroutine.yield(a*i) end end) print(co(2),co(3),co(4))
+print(tostring(1e15),2^53,7//2,7.5%2,1/0,math.sin(1))

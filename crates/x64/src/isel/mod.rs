@@ -579,7 +579,7 @@ impl<'a> Isel<'a> {
     fn phi_input(&mut self, v: Val) -> Res<R> {
         let i = *self.f.inst(v);
         Ok(match i.op {
-            Op::Undef | Op::Poison => R::NONE,
+            Op::Undef | Op::Poison if i.ty != Ty::I1 => R::NONE,
             op if op.is_const() => {
                 // Made on the edge. (`seq` only serves to build the instruction.)
                 let n = self.s.seq.len();
@@ -606,6 +606,10 @@ impl<'a> Isel<'a> {
     #[inline]
     fn emit(&mut self, i: MInst) {
         self.s.seq.push(i);
+    }
+    /// A copy as the result of an operation of this size: a 32-bit one leaves nothing in the top half, as `bits` says.
+    fn copy_low(&mut self, d: R, a: R, sz: Size) {
+        self.emit(if sz == Size::D { MInst::new(O::MOVZX, Size::D).d(d).b(a) } else { MInst::copy(d, a) });
     }
     fn new_reg(&mut self, ty: Ty) -> R {
         let (x, s) = class_of(ty);
@@ -635,6 +639,7 @@ impl<'a> Isel<'a> {
     fn same(&self, v: Val) -> Option<Val> {
         let i = self.f.inst(v);
         match i.op {
+            Op::Freeze if self.freezes_undef(v) => None,
             Op::Freeze | Op::PtrToInt | Op::IntToPtr => {
                 let s = i.va();
                 let k = self.f.ty(s);
@@ -658,6 +663,11 @@ impl<'a> Isel<'a> {
             },
             _ => None,
         }
+    }
+    /// Is it a freeze of nothing? All its users must see one value, although each use of an undefined constant takes any register.
+    fn freezes_undef(&self, v: Val) -> bool {
+        let i = self.f.inst(v);
+        i.op == Op::Freeze && !i.ty.is_agg() && !self.is_mask(i.ty) && i.ty != Ty::F80 && matches!(self.f.op(self.origin(i.va())), Op::Undef | Op::Poison)
     }
     /// Follows [`Isel::same`].
     fn origin(&self, mut v: Val) -> Val {
@@ -697,7 +707,7 @@ impl<'a> Isel<'a> {
     /// are scarce.
     fn const_reg(&mut self, v: Val) -> Res<R> {
         let i = self.f.inst(v);
-        if matches!(i.op, Op::Undef | Op::Poison) {
+        if matches!(i.op, Op::Undef | Op::Poison) && i.ty != Ty::I1 {
             let d = self.new_reg(i.ty);
             self.emit(MInst::new(O::UNDEF, Size::D).d(d));
             return Ok(d);
@@ -757,6 +767,14 @@ impl<'a> Isel<'a> {
             Op::IConst => {
                 let d = self.new_reg(i.ty);
                 let i = MInst::movi(d, i.imm());
+                self.remat(d, i);
+                self.emit(i);
+                d
+            }
+            // An i1 is 0 or 1 in its register, even when nobody knows which.
+            Op::Undef | Op::Poison if i.ty == Ty::I1 => {
+                let d = self.new_reg(i.ty);
+                let i = MInst::movi(d, 0);
                 self.remat(d, i);
                 self.emit(i);
                 d
@@ -956,6 +974,7 @@ impl<'a> Isel<'a> {
             Op::Trunc if n == 1 => 1,
             Op::Trunc => go(i.va()),
             Op::Freeze => go(i.va()),
+            Op::Select if self.select_wraps(i) => whole,
             Op::Select => go(i.vb()).max(go(i.vc())).min(whole),
             Op::Phi => {
                 if n == 1 {
@@ -977,7 +996,18 @@ impl<'a> Isel<'a> {
             Op::Call | Op::Invoke | Op::ExtractValue | Op::Asm | Op::CmpXchg | Op::AtomicRmw if n == 1 => 1,
             Op::ExtractValue if self.f.op(i.va()) == Op::Intrin && n == 32 => 32,
             Op::ExtractElt if n < 32 => n,
+            // Between two integers it is only another name: see `same`.
+            Op::BitCast if self.f.ty(i.va()).is_int() => go(i.va()),
             _ => if self.clears(i) { whole } else { 64 },
+        }
+    }
+    /// Is this a choice between two narrow constants that `select` makes with an addition that carries out of the type
+    /// (`c ? 3 : 255` on 8 bits is 255 + 4 * c)?
+    fn select_wraps(&self, i: &Inst) -> bool {
+        let n = i.ty.bits();
+        match (self.f.as_iconst(i.vb()), self.f.as_iconst(i.vc())) {
+            (Some(x), Some(y)) if n > 1 && n < 32 => (sext(trunc(x.wrapping_sub(y), n), n) > 0) != (x > y),
+            _ => false,
         }
     }
     /// The same for an input of phi `p`: what comes from adding a constant to the phi itself stays a 32-bit result.
@@ -1034,6 +1064,10 @@ impl<'a> Isel<'a> {
                 self.set_bool(v, d)?;
             }
             Op::Select => self.select(v)?,
+            Op::Freeze if self.freezes_undef(v) => {
+                let d = self.vreg_of(v);
+                self.emit(if class_of(i.ty).0 { MInst::new(O::VZERO, Size::D).d(d) } else { MInst::movi(d, 0) });
+            }
             Op::Freeze | Op::PtrToInt | Op::IntToPtr => self.copy_of(v)?,
             Op::Trunc => self.trunc(v)?,
             Op::ZExt | Op::SExt => self.extend(v)?,

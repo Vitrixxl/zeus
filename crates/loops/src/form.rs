@@ -1,6 +1,6 @@
 //! The loop form other passes start from: a preheader, one latch, exits of its own.
-use crate::an::{Analyses, NO_LOOP};
-use zeus_ir::{Block, Func, Inst, Op, Val};
+use crate::an::Analyses;
+use zeus_ir::{Block, Func, Inst, Op};
 
 /// Gives every loop that can have them a preheader, a single latch and dedicated exits (blocks only entered from the loop).
 /// Loops entered or left by an indirect branch or a landing pad may miss some: passes check with [`Analyses::preheader`],
@@ -234,10 +234,4 @@ pub(crate) fn append_block(f: &mut Func, a: Block, b: Block, fwd: &mut zeus_opt:
     for s in succs {
         f.rename_phi_pred(s, b, a);
     }
-}
-
-/// Is the value used outside of the loop?
-pub(crate) fn loop_of(an: &Analyses, f: &Func, v: Val) -> u32 {
-    let b = f.block_of(v);
-    if b.is_none() { NO_LOOP } else { an.loops.of[b.ix()] }
 }

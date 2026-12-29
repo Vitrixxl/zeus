@@ -779,6 +779,15 @@ pub fn too_wide(f: &Func, i: &Inst) -> bool {
 
 /// The result of an instruction whose operands are all constants.
 pub fn inst(ctx: &Ctx, f: &mut Func, i: &Inst) -> Option<Val> {
+    // Past what `nsw` and `nuw` promise, poison would do. But C programs that overflow by mistake work with LLVM, which keeps the result.
+    match i.op {
+        Op::Add | Op::Sub | Op::Mul | Op::Shl => strict(ctx, f, &i.with(i.flags.without(Fl::NSW | Fl::NUW))),
+        _ => strict(ctx, f, i),
+    }
+}
+
+/// The same by the letter of LLVM's rules: what an overflow gives is poison. The model the tests compare with.
+pub fn strict(ctx: &Ctx, f: &mut Func, i: &Inst) -> Option<Val> {
     if too_wide(f, i) {
         return None;
     }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """bis.py PROGRAMME [none|O2] [args zllc] : trouve le fichier puis la fonction que zllc compile mal (le reste par clang -O0/llc)."""
 import subprocess as sp, sys, os, shutil, re, concurrent.futures as cf
-R='/home/vitrix/.t3/scratch/2026-12-29-je-veux-que-tu-creer-ee86ee76/zeus'
+R=os.path.dirname(os.path.abspath(__file__))
+while not os.path.exists(R+'/Cargo.lock'): R=os.path.dirname(R)
 os.chdir(R); prog=sys.argv[1]; opt=sys.argv[2] if len(sys.argv)>2 else 'none'; extra=sys.argv[3:]
 os.environ['PATH']=R+'/outils/llvm/usr/bin:'+os.environ['PATH']; os.environ['LD_LIBRARY_PATH']=R+'/outils/llvm/usr/lib'
 Z=os.environ.get('ZLLC',R+'/target/x64/fast/examples/zllc')
@@ -16,11 +17,11 @@ man=open('corpus/programs.txt').read()
 ld=['-lm','-lpthread']
 def ll(k):
     o=f'{D}/{k}.ll'; run(['llvm-dis',bcs[k],'-o',o] if opt=='none' else ['opt','-'+opt,'-S',bcs[k],'-o',o]); return o
-with cf.ThreadPoolExecutor(8) as ex: lls=list(ex.map(ll,range(len(bcs))))
+with cf.ThreadPoolExecutor(5) as ex: lls=list(ex.map(ll,range(len(bcs))))
 def L(k): run(['clang','-w','-c','-O0' if opt=='none' else '-O1',lls[k],'-o',f'{D}/{k}.l.o']); return f'{D}/{k}.l.o'
 def zc(k):
     r=run([Z,*extra,'-keep',lls[k],'-o',f'{D}/{k}.z.o']); return f'{D}/{k}.z.o'
-with cf.ThreadPoolExecutor(8) as ex: lo=list(ex.map(L,range(len(bcs)))); zo=list(ex.map(zc,range(len(bcs))))
+with cf.ThreadPoolExecutor(5) as ex: lo=list(ex.map(L,range(len(bcs)))); zo=list(ex.map(zc,range(len(bcs))))
 def link(objs,name):
     r=run(['clang++','-w',*objs,'-o',f'{D}/{name}',*ld]); 
     if r.returncode: return None
@@ -29,7 +30,7 @@ def link(objs,name):
 ref=link(lo,'ref'); print('ref',ref and ref[0])
 if ref is None: sys.exit('reference: edition des liens impossible')
 def bad(k): return link([zo[j] if j==k else lo[j] for j in range(len(bcs))],f't{k}')!=ref
-with cf.ThreadPoolExecutor(6) as ex: b=[k for k,x in enumerate(ex.map(bad,range(len(bcs)))) if x]
+with cf.ThreadPoolExecutor(5) as ex: b=[k for k,x in enumerate(ex.map(bad,range(len(bcs)))) if x]
 print('fichiers fautifs',[os.path.basename(bcs[k]) for k in b])
 for k in b[:3]:
     names=[x for x in run(['llvm-nm','--defined-only','--format=just-symbols',bcs[k]]).stdout.decode().split()]

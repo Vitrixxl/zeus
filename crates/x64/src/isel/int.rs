@@ -606,7 +606,8 @@ impl Isel<'_> {
         if let Some(n) = self.f.as_iconst(y) {
             let n = n as u32;
             if n >= bits {
-                self.emit(MInst::new(O::UNDEF, Size::D).d(d));
+                // (Undefined, but if it is frozen it still has nothing above its type.)
+                self.emit(MInst::movi(d, 0));
                 return Ok(());
             }
             // Extracting a field that ends at the top of a narrower load.
@@ -643,7 +644,7 @@ impl Isel<'_> {
             }
             let sz = if short { Size::D } else { sz };
             if n == 0 {
-                self.emit(MInst::copy(d, a));
+                self.copy_low(d, a, sz);
             } else {
                 self.emit(MInst::new(op, sz).d(d).a(a).i(n as i32));
             }
@@ -745,7 +746,7 @@ impl Isel<'_> {
         if c.is_power_of_two() {
             let n = c.trailing_zeros() as i32;
             if n == 0 {
-                self.emit(if rem { MInst::movi(d, 0) } else { MInst::copy(d, x) });
+                if rem { self.emit(MInst::movi(d, 0)) } else { self.copy_low(d, x, sz) }
             } else if rem {
                 let y = MInst::new(O::AND, sz).d(d).a(x);
                 if c - 1 <= i32::MAX as u64 {
@@ -764,7 +765,7 @@ impl Isel<'_> {
         // Known to be smaller than the divisor.
         let zeros = known + bits - 64;
         if zeros >= bits || c > u64::MAX >> known {
-            self.emit(if rem { MInst::copy(d, x) } else { MInst::movi(d, 0) });
+            if rem { self.copy_low(d, x, sz) } else { self.emit(MInst::movi(d, 0)) }
             return Ok(());
         }
         let q = if rem { self.gpr(sz) } else { d };
@@ -880,13 +881,13 @@ impl Isel<'_> {
         let wbits = 8 * sz.bytes();
         let abs = c.unsigned_abs();
         if abs == 1 {
-            self.emit(if rem {
-                MInst::movi(d, 0)
+            if rem {
+                self.emit(MInst::movi(d, 0));
             } else if c == 1 {
-                MInst::copy(d, x)
+                self.copy_low(d, x, sz);
             } else {
-                MInst::new(O::NEG, sz).d(d).a(x)
-            });
+                self.emit(MInst::new(O::NEG, sz).d(d).a(x));
+            }
             return Ok(());
         }
         // The most negative value of a narrow type is a power of two like another on 32 bits.

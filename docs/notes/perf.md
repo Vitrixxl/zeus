@@ -36,7 +36,15 @@ No fix was made, and the baseline of all C++ and Rust programs was cut before it
 | Crate | `.ll` in tests/perf/ | What clang does | What Zeus does | Slows |
 |---|---|---|---|---|
 | **opt** (likely): if-conversion | tree_descent_select.ll | `cond ? n->right : n->left`: one load from a chosen address, result picked by `cmov`; the only jumps are the test for null at the start and the loop | a jump for each side: 5 jumps, no `cmov`. The way down a tree is a coin toss: 4.1 M mispredictions against 1.0 M, with 5 % fewer instructions | map-tree (326 M cycles against 258 M: 0.79), any `std::map`/`set` |
-| **loops** (likely): full unroll | triangular_nest_unroll.ll | unrolls a nest whose inner count depends on the outer counter (`for i in 0..5 { for j in i+1..5 }`): no loop left, the array lives in registers, then vectorized two by two | both loops stay, each access goes to the stack: 951 M instructions against 725 M | rs-nbody (273 M cycles against 190 M: 0.70) |
+| **loops**: full unroll. **Done in the evening**, rs-nbody 0.70 to 0.74 only: see below | triangular_nest_unroll.ll | unrolls a nest whose inner count depends on the outer counter (`for i in 0..5 { for j in i+1..5 }`): no loop left, the array lives in registers, then vectorized two by two | both loops stay, each access goes to the stack: 951 M instructions against 725 M | rs-nbody (273 M cycles against 190 M: 0.70) |
 
-**To take up again**: not looked at yet, worst first (ratios of the 15:21 build): rs-skia 0.65, ms-tramp3d 0.66, rs-chess 0.85, rs-wasmi 0.85, rs-json 0.87,
-rs-regex 0.88, rs-collections 0.88, rs-deflate 0.88, rs-markdown 0.90, lulesh 0.91. `bench/zeus-hot PROGRAM O3` then `… zeus` shows both hot loops.
+**rs-nbody, what is left**: no loop remains on either side, but clang computes two pairs of bodies at once (`sqrtpd`, `divpd`),
+and nest's SLP only joins x and y of one body, one `sqrtsd` and one `divsd` per pair. Owner: **nest** (SLP across two independent chains).
+
+**Run of 20:00** (default subset, 4 at a time, load 8; before the evening's changes / after, against clang -O3): all 1.019 / 1.020; float 1.384 / 1.385, vectors
+1.029 / 1.028, integers 0.957 / 0.951, C++ 0.926 / 0.935, Rust 0.841 / 0.843. The right frequencies (`freq.rs`) gave lulesh +11 % and ms-comd +2 %, and took
+3 % from ms-health and md4c, not looked at. Far more instructions than clang, so the first to look at: himeno 2.7 times, rs-skia 1.9, tramp3d 1.6,
+coremark 1.4, rs-collections 1.4, rs-deflate 1.3.
+
+**To take up again**: not looked at yet, worst first (20:00): ms-tramp3d 0.63, rs-skia 0.65, himeno 0.67, tsvc-packing 0.77, coremark 0.77, map-tree 0.84,
+rs-wasmi 0.85, rs-chess 0.85, stb-image 0.87, rs-json 0.88, rs-deflate 0.88, llama2 0.88, rs-regex 0.89, js-richards 0.89. `bench/zeus-hot PROGRAM O3` then `… zeus` shows both hot loops.

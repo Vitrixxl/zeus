@@ -14,11 +14,14 @@ const CHEAP: u32 = 4;
 /// The same when it makes the loop useless.
 const CLOSED_FORM: u32 = 24;
 
-/// (value, instruction that reads it out of its loop), sorted.
+/// Who reads values out of the loop they come from. The blocks must not change while it is used.
 pub(crate) struct Outside {
+    /// (value, instruction that reads it), sorted.
     uses: Vec<(Val, Val)>,
-    /// The ones made since.
+    /// The ones made since, sorted too.
     new: Vec<(Val, Val)>,
+    /// Instructions from this number on have not been looked at.
+    seen: usize,
 }
 
 impl Outside {
@@ -26,39 +29,66 @@ impl Outside {
         let mut uses = Vec::new();
         for &b in &f.layout {
             for v in f.block_insts(b) {
-                let mut see = |o: Val, at: Block| {
-                    let home = f.block_of(o);
-                    if !home.is_none() && home != at {
-                        let l = an.loops.of[home.ix()];
-                        if l != NO_LOOP && !an.loops.contains(l, at) {
-                            uses.push((o, v));
-                        }
-                    }
-                };
-                if f.op(v) == Op::Phi {
-                    // The value leaves on the edge: it is the phi's block that counts.
-                    f.phi_pairs(v).for_each(|(o, _)| see(o, b));
-                } else {
-                    f.each_operand(v, |o| see(o, b));
-                }
+                escapes(f, an, v, |o| uses.push((o, v)));
             }
         }
         uses.sort_unstable();
         uses.dedup();
-        Outside { uses, new: Vec::new() }
+        Outside { uses, new: Vec::new(), seen: f.insts.len() }
+    }
+    /// Takes in the instructions added since: what one loop is rewritten with may read a value of another.
+    pub(crate) fn grow(&mut self, f: &Func, an: &Analyses) {
+        for v in (self.seen..f.insts.len()).map(|n| Val(n as u32)) {
+            if !f.block_of(v).is_none() {
+                self.note(f, an, v);
+            }
+        }
+        self.seen = f.insts.len();
+    }
+    /// Looks at an instruction again after its operands changed.
+    fn note(&mut self, f: &Func, an: &Analyses, v: Val) {
+        let new = &mut self.new;
+        escapes(f, an, v, |o| {
+            if let Err(at) = new.binary_search(&(o, v)) {
+                new.insert(at, (o, v));
+            }
+        });
+    }
+    /// Is anything of this loop still read out of it?
+    fn reads(&self, f: &Func, an: &Analyses, l: u32) -> bool {
+        an.loops.loops[l as usize]
+            .blocks
+            .iter()
+            .any(|&b| f.block_insts(b).any(|v| self.of(f, v).any(|u| !an.loops.contains(l, f.block_of(u)))))
     }
     /// The instructions that read `v` out of its loop.
     pub(crate) fn of<'a>(&'a self, f: &'a Func, v: Val) -> impl Iterator<Item = Val> + 'a {
-        let a = self.uses.partition_point(|u| u.0 < v);
-        let n = self.uses[a..].partition_point(|u| u.0 == v);
-        let list = self.uses[a..a + n].iter().chain(self.new.iter().filter(move |u| u.0 == v)).map(|u| u.1);
+        let list = |all: &'a [(Val, Val)]| {
+            let a = all.partition_point(|u| u.0 < v);
+            all[a..].iter().take_while(move |u| u.0 == v).map(|u| u.1)
+        };
         // Some have been rewritten since.
-        list.filter(move |&u| {
+        list(&self.uses).chain(list(&self.new)).filter(move |&u| {
             let mut reads = false;
             f.each_operand(u, |o| reads |= o == v);
             reads && !f.block_of(u).is_none()
         })
     }
+}
+
+/// The operands of `v` that come from a loop it is not in.
+fn escapes(f: &Func, an: &Analyses, v: Val, mut out: impl FnMut(Val)) {
+    let at = f.block_of(v);
+    // The value a phi takes leaves on the edge: it is the phi's block that counts.
+    f.each_operand(v, |o| {
+        let home = f.block_of(o);
+        if !home.is_none() && home != at {
+            let l = an.loops.of[home.ix()];
+            if l != NO_LOOP && !an.loops.contains(l, at) {
+                out(o);
+            }
+        }
+    });
 }
 
 /// Loops must be in form. The blocks stay, but for loops that disappear; `an` is up to date after.
@@ -71,8 +101,9 @@ pub fn run(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, fwd: &mut 
     for l in (0..an.loops.loops.len() as u32).rev() {
         let (Some(pre), Some(latch)) = (an.preheader(l), an.latch(l)) else { continue };
         changed |= decide_tests(ctx, f, an, se, l, fwd);
-        changed |= widen(ctx, f, an, se, l, fwd);
+        changed |= widen(ctx, f, an, se, l, &mut outside, fwd);
         changed |= merge_counters(ctx, f, an, se, l, latch, fwd);
+        outside.grow(f, an);
         match exit_values(ctx, f, an, se, l, pre, &mut outside) {
             Exits::Dead => {
                 dead.push(l);
@@ -84,8 +115,12 @@ pub fn run(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, fwd: &mut 
     }
     fwd.apply(f);
     if !dead.is_empty() {
+        // An expression can also have found its value already made in a loop that goes: that loop stays.
+        outside = Outside::new(f, an);
         for &l in &dead {
-            delete(f, an, l);
+            if !outside.reads(f, an, l) {
+                delete(f, an, l);
+            }
         }
     }
     if changed {
@@ -248,7 +283,7 @@ fn next_counter(cx: Cx, se: &mut Scev, list: &[Counter], e: Ex, at: Val, l: u32)
 }
 
 /// 32-bit counters extended at each iteration are replaced by 64-bit ones.
-fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mut Fwd) -> bool {
+fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &mut Outside, fwd: &mut Fwd) -> bool {
     let h = an.header(l);
     let mut exts: Vec<(Val, Ex)> = Vec::new();
     let mut narrow: Vec<Counter>;
@@ -324,7 +359,7 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mu
             }
     }
     if replaced {
-        widen_tests(ctx, f, an, se, l, &wide);
+        widen_tests(ctx, f, an, se, l, &wide, outside);
     }
     replaced
 }
@@ -337,7 +372,7 @@ fn can_start(cx: Cx, se: &mut Scev, e: Ex, l: u32) -> bool {
 }
 
 /// Comparisons of narrow counters with something that does not change now read the wide ones.
-fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wide: &[Counter]) {
+fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wide: &[Counter], outside: &mut Outside) {
     let h = an.header(l);
     let Some(pre) = an.preheader(l) else { return };
     let mut work: Vec<(Val, Val, Val, IPred)> = Vec::new();
@@ -395,6 +430,8 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
             } else if let Some(n) = from_counter(ctx, f, an, se, wide, wa, v) {
                 *f.inst_mut(v) = Inst::icmp(p, n, k);
             }
+            // `k` may come straight from another loop.
+            outside.note(f, an, v);
             break;
         }
     }
@@ -502,10 +539,7 @@ fn exit_values(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, pr
             f.map_operands(u, |o| if o == v { n } else { o });
             changed = true;
             // The new value may itself leave a loop around.
-            let home = crate::form::loop_of(an, f, n);
-            if home != NO_LOOP && !an.loops.contains(home, ub) && !outside.of(f, n).any(|x| x == u) {
-                outside.new.push((n, u));
-            }
+            outside.note(f, an, u);
         }
     }
     if changed {

@@ -39,7 +39,12 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 - Compile time, SQLite after SROA, one thread: 663 M instructions, 323 M cycles. Measured 118 ms at 2.75 GHz (loaded machine); 63 ms if at 5.1 GHz.
 - Not done: strlen/memchr loops, splitting a sum in several when unrolling, checks whose counter moves by a variable step, irreducible cycles.
 
-## State and next steps (stopped on 2026-12-29 about 15:40, nothing under way)
+## State and next steps (2026-12-29, 20:05)
+
+**New in the evening**: `unroll::nested` removes at once two short loops when the count of the inner one depends on the outer one (`for i in 0..5 { for j in
+i + 1..5 {} }`), up to 300 instructions left, 600 when they are inside another loop. `weigh` no longer counts reads and writes at known places of
+local variables. `indvars::Outside` follows the instructions made since it was filled (`grow`, `note`), and a dead loop something still reads stays.
+Checked: c-testsuite, torture, kernels with both pass orders, 240 random programs, the gate, LLVM's unit tests. Not run again: `big.py`.
 
 **Works**: all five groups of passes. Last full round, on the sources as they are: 2974 small programs and 266 whole ones right with both pass orders, 552
 random ones right, `bench/zeus-gate` green, `cargo test -p zeus-loops` green. The widened counters carry nsw/nuw (nest's request).
@@ -65,6 +70,7 @@ checked since: Whetstone (corpus `ss-whetstone`) and `zeus-fuzz gen ir 30076`. `
 - A value removed or forwarded in a pass has no block, so it looks like a constant ("defined out of the loop"): apply `fwd` to the operands before deciding.
 - Dead code can sit where it does not dominate anything: do not deduce dominance from "used outside".
 - The displacement of a Gep is an i32: check before the cast. Subtracting pointers gives a number (`Node::ptr` counts them).
+- An expression can name a value of another loop: what is written for one loop may be a new reader of the other (`Outside::grow`).
 - `Scev` is kept between passes while they answer "nothing changed": a pass that changes something must return true.
 - Flags of an expression hold while the value read is not poison; prove those of a *new* instruction from ranges, as `exact_sum` does.
 - `opt` hides bugs: always check `-canon -unroll -final` as well as `-real`. Two LSR bugs only showed there.
