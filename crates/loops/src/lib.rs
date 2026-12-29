@@ -16,8 +16,10 @@ mod range;
 mod rotate;
 pub mod scev;
 mod ssa;
+mod still;
 mod unroll;
 mod unswitch;
+mod web;
 
 pub use an::{Analyses, Cx, NO_LOOP};
 pub use expand::{available, set_phi_from};
@@ -49,6 +51,8 @@ pub struct LoopOpt {
     licm: licm::Licm,
     idiom: idiom::Idiom,
     alias: zeus_opt::alias::Alias,
+    /// A loop that read a table of pointers was unrolled whole.
+    tables: bool,
     uses: Vec<u32>,
     stack: Vec<zeus_ir::Val>,
     /// Passes left to run, to find the one that breaks something. `None`: all.
@@ -114,6 +118,8 @@ impl LoopOpt {
             self.timed("guards", |_| fold_guards(f, an));
             self.timed("form", |_| form::run(f, an));
         }
+        c |= self.go() && self.timed("still", |s| still::run(ctx, f, an, &mut s.fwd));
+        c |= self.go() && self.timed("positive", |_| still::positive(f, an));
         c |= self.go() && self.timed("licm", |s| s.licm.run(ctx, f, an, &mut s.fwd));
         let mut split = false;
         for _ in 0..3 {
@@ -129,12 +135,17 @@ impl LoopOpt {
             self.timed("licm", |s| s.licm.run(ctx, f, an, &mut s.fwd));
         }
         c |= self.go() && self.timed("indvars", |s| indvars::run(ctx, f, an, &mut s.se, &mut s.fwd));
+        c |= self.go() && self.timed("web", |s| web::run(ctx, f, an, &mut s.se, &mut s.fwd));
         if self.go() && self.timed("idiom", |s| s.idiom.run(ctx, f, an, &mut s.se, target)) {
             c = true;
             // The loops it emptied go.
             self.timed("indvars", |s| indvars::run(ctx, f, an, &mut s.se, &mut s.fwd));
         }
+        self.tables = false;
         c |= self.small_loops(ctx, f, an, unroll::Limits::EARLY);
+        if self.tables {
+            self.hoist(ctx, f, an);
+        }
         // The loops around may have become short in turn.
         if self.go() && self.timed("nested", |s| s.nested(ctx, f, an)) {
             self.small_loops(ctx, f, an, unroll::Limits::EARLY);
@@ -145,6 +156,13 @@ impl LoopOpt {
             self.timed("form", |_| form::run(f, an));
         }
         c
+    }
+    /// After loops were unrolled whole: what each turn read at a place of its own no longer moves in the loops around, as `m[0]`, `m[1]`...
+    /// of `m[k][j]`.
+    fn hoist(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) {
+        if !an.loops.loops.is_empty() && self.go() {
+            self.timed("licm", |s| s.licm.run(ctx, f, an, &mut s.fwd));
+        }
     }
     /// Loops of a few turns known in advance: gone before anybody weighs the function.
     fn tiny(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
@@ -163,7 +181,7 @@ impl LoopOpt {
         }
         form::run(f, an);
         self.se.invalidate();
-        unroll::small(ctx, f, an, &mut self.se, &mut self.copier, &mut self.fwd, unroll::Limits::EARLY, &chosen);
+        unroll::small(ctx, f, an, &mut self.se, &mut self.copier, &mut self.fwd, unroll::Limits::EARLY, &chosen, &mut false);
         form::run(f, an);
         true
     }
@@ -171,7 +189,7 @@ impl LoopOpt {
     fn small_loops(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses, lim: unroll::Limits) -> bool {
         let mut c = false;
         for _ in 0..3 {
-            if !self.go() || !self.timed("small", |s| unroll::small(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd, lim, &[])) {
+            if !self.go() || !self.timed("small", |s| unroll::small(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd, lim, &[], &mut s.tables)) {
                 break;
             }
             c = true;
@@ -193,7 +211,10 @@ impl LoopOpt {
             c = true;
             self.timed("form", |_| form::run(f, an));
         }
-        c |= self.small_loops(ctx, f, an, unroll::Limits::LATE);
+        if self.small_loops(ctx, f, an, unroll::Limits::LATE) {
+            c = true;
+            self.hoist(ctx, f, an);
+        }
         c |= self.go() && self.timed("carry", |s| carry::run(ctx, f, an, &mut s.se, &mut s.alias, &mut s.fwd));
         if self.go() && self.timed("runtime", |s| unroll::runtime(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
             c = true;

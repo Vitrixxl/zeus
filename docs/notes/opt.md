@@ -49,8 +49,13 @@ to 0.93, awfy-cd +3 %; ms-network-patricia loses 3 %, its branches being predict
 
 **Later in the evening** (23:00): `borrow.rs` and the undefined bytes of constants (`Ctx::holes`, see `ir.md`). Against clang -O3, before / after: Dhrystone 0.13 / 0.78,
 rs-chess 0.86 / 0.94 (it filled 2 KB for each position), rs-deflate 0.89 / 0.94 (a table of 256 bytes copied to read one). `combine::high_product` (Late): `trunc(ext(x) * ext(y) >> 16)` is `pmulhuw`
-(printing floats in rs-json: a third fewer instructions there). Left in Dhrystone: a loop that ends
+(printing floats in rs-json: a third fewer instructions there). `logic::same_bytes`: bytes taken apart and put back in
+order are the value itself (`<[u8; 4]>::try_from(..).unwrap()`: rs-lz4 0.76 to 0.95). `linear::reversals`: reversed bits, however written (ss-revertbits 0.64 to 0.91). Left in Dhrystone: a loop that ends
 after its first turn, known only by reading two constant strings; `loops/brute.rs` runs loops at compile time but reads no memory.
+
+**Choices before threading** (night): `flow::choices`, called at the start of `thread`. `if (c) x = a; else x = b;` with nothing to compute is a `select` *before* threading looks at
+it. Otherwise, when the next test depends on c (`h < 8 ? x : y`, then `h < 4 ? ...`), threading copies what follows for each way and leaves jumps that nobody can
+predict (ss-perlin, `tests/perf/choice_by_a_hash.ll`). LLVM has the same order (SimplifyCFG, then JumpThreading). Lost by it: rs-lz4 2.6 % (3 % more instructions).
 
 **Two passes of `Phase::Late`** (20:45), each with its own random test in `crates/opt/tests`:
 - `automaton.rs`: `for (;;) switch (state)` where the cases say the next state. The short code from the end of a case to the switch is copied for each known state

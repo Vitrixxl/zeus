@@ -1,6 +1,7 @@
 //! Runs a loop at compile time, when it starts from constants and only computes on them.
 use crate::an::{Cx, NO_LOOP};
-use zeus_ir::{Block, Op, Val, sext, trunc};
+use zeus_ir::{Block, Fl, Op, Order, Sym, Ty, Val, sext, trunc};
+use zeus_opt::fold;
 
 const MAX_RUNS: u64 = 128;
 const MAX_INSTS: usize = 24;
@@ -87,8 +88,24 @@ fn gather(
         if f.block_of(v) != h || cx.an.loops.of[h.ix()] == NO_LOOP {
             return None;
         }
-        let k = f.as_iconst(f.phi_from(v, from)?)?;
+        let first = f.phi_from(v, from)?;
+        // Any value will do for an undefined one: the condition cannot depend on it.
+        let k = if matches!(f.op(first), Op::Undef | Op::Poison) { 0 } else { f.as_iconst(first)? };
         phis.push((v, f.phi_from(v, latch)?, k));
+        return Some(());
+    }
+    // A place in a constant, chosen by what the loop computes.
+    if i.op == Op::Load {
+        let (.., places) = place(cx, i.va())?;
+        if i.flags.has(Fl::VOLATILE) || i.mem().order != Order::NotAtomic || i.ty.bits() % 8 != 0 {
+            return None;
+        }
+        for (o, _) in places {
+            gather(cx, l, h, o, slice, phis, from, latch)?;
+        }
+        if !slice.contains(&v) {
+            slice.push(v);
+        }
         return Some(());
     }
     if !(i.op.is_int_bin() || matches!(i.op, Op::ICmp | Op::Select | Op::Trunc | Op::ZExt | Op::SExt)) {
@@ -108,10 +125,46 @@ fn gather(
     Some(())
 }
 
+/// An address in a constant variable: the variable, an offset, and indices with their scales.
+fn place(cx: Cx, mut p: Val) -> Option<(Sym, i64, Vec<(Val, i64)>)> {
+    let f = cx.f;
+    let (mut off, mut idx) = (0i64, Vec::new());
+    for _ in 0..4 {
+        let i = f.inst(p);
+        match i.op {
+            Op::SymAddr => {
+                let s = Sym(i.a);
+                fold::constant_data(cx.ctx, s)?;
+                return Some((s, off.checked_add(i.sym_off())?, idx));
+            }
+            Op::Gep => {
+                off = off.checked_add(i.disp() as i64)?;
+                if i.vb().is_some() {
+                    if f.ty(i.vb()) != Ty::I64 {
+                        return None;
+                    }
+                    idx.push((i.vb(), i.sub as i64));
+                }
+                p = i.va();
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// One integer instruction of 64 bits or less. `None` for poison, traps and what is not handled.
 pub(crate) fn eval(cx: Cx, v: Val, get: &dyn Fn(Val) -> Option<u64>) -> Option<u64> {
     let i = cx.f.inst(v);
     let bits = i.ty.bits();
+    if i.op == Op::Load {
+        let (s, mut off, idx) = place(cx, i.va())?;
+        for (o, scale) in idx {
+            off = off.checked_add((get(o)? as i64).checked_mul(scale)?)?;
+        }
+        let b = fold::constant_bytes(cx.ctx, s, off, bits as u64 / 8)?;
+        return Some(b.iter().rev().fold(0, |v, &b| v << 8 | b as u64));
+    }
     let a = get(i.va())?;
     let from = cx.f.ty(i.va()).bits();
     Some(match i.op {

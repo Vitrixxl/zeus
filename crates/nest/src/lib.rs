@@ -24,15 +24,15 @@ use cost::Cost;
 use mem::Mem;
 use poly::Polys;
 use std::cell::OnceCell;
-use zeus_ir::{Block, Cfg, Ctx, Dom, Feat, Freq, Func, Loops, Target, Val};
+use zeus_ir::{Block, Cfg, Ctx, Dom, Feat, Freq, Func, Inst, Loops, Op, Target, Val};
 
 /// Prints what is done and why not, on the standard error. For work on this crate.
 #[doc(hidden)]
 pub static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Loops with an early exit, by vectors (`search.rs`). Off: right on `tools/leaf.c`, but never run through the fuzzer nor `zeus-gate`, and slower
-/// than scalar code when the answer comes within some 30 iterations (0.5 to 0.8 times).
-const SEARCH: bool = false;
+/// Loops with an early exit are searched by vectors (`search.rs`) when they may go on for at least this many iterations, a number known
+/// here. Real searches are short: done everywhere, that cost 4 % and a third more code in md4c, 2 % in lua-json and rs-markdown.
+const LONG_SEARCH: u64 = 512;
 
 /// Runs for each call of the function under which a loop gets no second version, nor is its nest turned around: cold and dead paths. Five
 /// conditions are not enough, that is where the hot loop of lodepng is (13 % slower at 1/32).
@@ -79,6 +79,11 @@ impl Nest {
             let g = Graph::new(cfg, dom, loops);
             if first {
                 first = false;
+                if several_ways_in(f, &g).next().is_some() && one_way_in(f) {
+                    changed = true;
+                    first = true;
+                    continue;
+                }
                 let headers = peel::wanted(ctx, f, &g, &mut self.polys);
                 if !headers.is_empty() && peel::run(ctx, f, cost.feat, &headers, &mut self.polys) {
                     changed = true;
@@ -133,14 +138,14 @@ impl Nest {
     }
 
     fn search(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, cost: Cost, l: u32) -> bool {
-        if !SEARCH {
-            leaf::why("not lifted");
-            return false;
-        }
         let Some(nest) = lift::lift_search(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
             leaf::why("not lifted");
             return false;
         };
+        if nest.loops[0].trip.exact.is_none_or(|n| n < LONG_SEARCH) {
+            leaf::why("a search of unknown length");
+            return false;
+        }
         let Some(plan) = search::plan(ctx, f, &nest, &self.polys, cost) else {
             leaf::why("not a search that vectors can do");
             return false;
@@ -225,6 +230,47 @@ impl Graph {
     fn leaving(&self, f: &Func) -> &[(Val, Block)] {
         self.leaving.get_or_init(|| lift::leaving(f, &self.cfg, &self.loops))
     }
+}
+
+/// Loops with one latch entered from several places, by header, and these places. (Folded guards leave such loops.)
+fn several_ways_in<'a>(f: &'a Func, g: &'a Graph) -> impl Iterator<Item = (Block, Vec<Block>)> + 'a {
+    g.loops.loops.iter().enumerate().filter(|(_, x)| g.cfg.preds(x.header).len() > 2 && x.latches.len() == 1).filter_map(|(l, x)| {
+        let from: Vec<Block> = g.cfg.preds(x.header).iter().copied().filter(|&p| !g.loops.contains(l as u32, p)).collect();
+        let plain = from.iter().enumerate().all(|(i, p)| !from[..i].contains(p) && matches!(f.op(f.term(*p)), Op::Br | Op::CondBr));
+        (from.len() > 1 && plain).then_some((x.header, from))
+    })
+}
+
+/// Gives those loops a block of their own before them, where all the ways in meet. True if there was one.
+fn one_way_in(f: &mut Func) -> bool {
+    let cfg = Cfg::new(f);
+    let dom = Dom::new(&cfg);
+    let loops = Loops::new(&cfg, &dom);
+    let g = Graph::new(cfg, dom, loops);
+    let found: Vec<(Block, Vec<Block>)> = several_ways_in(f, &g).collect();
+    for (h, from) in &found {
+        let b = f.add_block();
+        let phis: Vec<Val> = f.block_insts(*h).take_while(|&v| f.op(v) == Op::Phi).collect();
+        for v in phis {
+            let (come, mut stay): (Vec<_>, Vec<_>) = f.phi_pairs(v).partition(|p| from.contains(&p.1));
+            let one = if come.iter().all(|p| p.0 == come[0].0) {
+                come[0].0
+            } else {
+                let i = f.phi(f.ty(v), &come);
+                f.push(b, i)
+            };
+            stay.push((one, b));
+            *f.inst_mut(v) = f.phi(f.ty(v), &stay);
+        }
+        f.push(b, Inst::br(*h));
+        for &p in from {
+            f.map_succs(f.term(p), |s| if s == *h { b } else { s });
+        }
+    }
+    if !found.is_empty() {
+        f.counts.clear();
+    }
+    !found.is_empty()
 }
 
 /// Something could not be written after all.

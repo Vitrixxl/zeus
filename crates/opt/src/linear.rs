@@ -7,6 +7,8 @@ use zeus_ir::*;
 
 /// Linear operations in a row that make a value worth a look: about four steps of a checksum.
 const LONG: u16 = 16;
+/// The same for reversed bits: three exchanges of neighbours, each a shift, a mask and an `or`.
+const MIRROR: u16 = 9;
 /// Instructions a table must save.
 const WORTH: usize = 24;
 /// Instructions looked at behind one value, values looked at in a function.
@@ -72,6 +74,11 @@ fn may_be_linear(f: &Func, v: Val) -> bool {
             Sub => f.as_iconst(i.va()) == Some(0),
             ZExt | SExt | Trunc | ICmp => narrow(f, i.va()),
             Select => true,
+            Intrin => match Intrinsic::from(i.sub) {
+                Intrinsic::Bswap => true,
+                Intrinsic::Fshl | Intrinsic::Fshr => konst(f.args(v)[2]),
+                _ => false,
+            },
             _ => false,
         }
 }
@@ -92,8 +99,9 @@ impl Linear {
                 }
             }
         }
+        let mirrors = deepest + 1 >= MIRROR && self.reversals(ctx, f);
         if deepest < LONG {
-            return false;
+            return mirrors;
         }
         // Where such rows end.
         let mut roots: Vec<Val> = Vec::new();
@@ -130,7 +138,56 @@ impl Linear {
             }
         }
         self.fwd.reset();
-        made.len() > before
+        mirrors || made.len() > before
+    }
+
+    /// The bits of a number in the other order, however it was written: bswap and three exchanges, that `BitReverse` stands for.
+    fn reversals(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
+        let mut roots: Vec<Val> = Vec::new();
+        for &b in &f.layout {
+            for v in f.block_insts(b) {
+                let d = self.depth[v.ix()];
+                // The end of the row: nobody goes on from there with another `or`.
+                let long = (MIRROR..LONG * 4).contains(&d) && f.op(v) == Op::Or && matches!(f.ty(v).bits(), 16 | 32 | 64);
+                if f.op(v) == Op::Or {
+                    f.each_operand(v, |o| roots.retain(|&r| r != o));
+                }
+                if long && roots.len() < ROOTS {
+                    roots.push(v);
+                }
+            }
+        }
+        let mut any = false;
+        for v in roots {
+            let Some(x) = self.reversed(f, v) else { continue };
+            let args = f.add_extra_vals(&[x]);
+            let at = f.next(v);
+            let new = emit(ctx, f, at, Inst { sub: Intrinsic::BitReverse as u16, ..Inst::new(Op::Intrin, f.ty(v), args, 1, 0) });
+            self.depth.resize(f.insts.len(), 0);
+            self.fwd.reset();
+            self.fwd.set(v, new);
+            self.fwd.apply(f);
+            any = true;
+        }
+        self.fwd.reset();
+        any
+    }
+    /// The value whose bits `v` has in the other order.
+    fn reversed(&self, f: &Func, v: Val) -> Option<Val> {
+        let mut look = Look { f, depth: &self.depth, made: &[], order: Vec::new(), place: HashMap::new(), bits: Vec::new(), inputs: Vec::new(), next: 0 };
+        look.collect(v)?;
+        if look.order.len() > 128 {
+            return None;
+        }
+        for k in 0..look.order.len() {
+            let b = look.compute(look.order[k])?;
+            look.bits.push(b);
+        }
+        let bits = look.bits.last()?;
+        let [i] = &look.inputs[..] else { return None };
+        let n = bits.len() as u32;
+        let ok = f.ty(i.v) == f.ty(v) && (0..n).all(|k| bits[k as usize] == Bit { of: 1 << (i.base + n - 1 - k), one: false });
+        ok.then_some(i.v)
     }
 
     /// The last value on the way to `root` that one table can give, if it saves enough.
@@ -238,6 +295,18 @@ impl Look<'_> {
         let n = i.ty.bits() as usize;
         let zero = Bit::default();
         use Op::*;
+        if i.op == Intrin {
+            let args = self.f.args(v).to_vec();
+            let a = self.operand(args[0])?;
+            if i.sub == Intrinsic::Bswap as u16 {
+                return Some((0..n).map(|k| a[n - 8 - k / 8 * 8 + k % 8]).collect());
+            }
+            // The high (left) or the low (right) half of a:b, moved.
+            let b = self.operand(args[1])?;
+            let s = self.f.as_iconst(args[2])? as usize % n;
+            let s = if i.sub == Intrinsic::Fshl as u16 { n - s } else { s };
+            return Some((0..n).map(|k| if k + s < n { b[k + s] } else { a[k + s - n] }).collect());
+        }
         let a = self.operand(i.va())?;
         // Only its lowest bit is not a known zero.
         let single = |a: &[Bit]| a[1..].iter().all(|&b| b == zero);

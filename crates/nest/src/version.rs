@@ -30,11 +30,20 @@ const MIN_WORK: i64 = 800;
 
 /// Loops of a function worth a second version, by header. Only reads: can run in parallel on all functions.
 pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
-    look(ctx, f, target, &mut Vec::new())
+    look(ctx, f, target, &mut Wish::default())
 }
 
-/// The same; `peel` receives the loops that lack one iteration to be worth it, maybe.
-fn look(ctx: &Ctx, f: &Func, target: &Target, peel: &mut Vec<Block>) -> Vec<Block> {
+/// What a function lacks to be looked at in full.
+#[derive(Default)]
+struct Wish {
+    /// Loops that would be worth it without their first iterations, maybe.
+    peel: Vec<Block>,
+    /// Some loop is entered from several places: [`crate::one_way_in`]. Nothing else was looked at.
+    enter: bool,
+}
+
+/// The same as [`candidates`], and what is missing.
+fn look(ctx: &Ctx, f: &Func, target: &Target, wish: &mut Wish) -> Vec<Block> {
     let feat = target.feat | ctx.sym(f.sym).feat;
     let mut out = Vec::new();
     if feat.has(Feat::AVX2)
@@ -56,7 +65,11 @@ fn look(ctx: &Ctx, f: &Func, target: &Target, peel: &mut Vec<Block>) -> Vec<Bloc
     }
     let g = crate::Graph::new(cfg, dom, loops);
     let mut polys = Polys::default();
-    *peel = crate::peel::wanted(ctx, f, &g, &mut polys);
+    if crate::several_ways_in(f, &g).next().is_some() {
+        wish.enter = true;
+        return out;
+    }
+    wish.peel = crate::peel::wanted(ctx, f, &g, &mut polys);
     let (cfg, dom, loops) = (&g.cfg, &g.dom, &g.loops);
     let mut mem = Mem::default();
     let n = loops.loops.len();
@@ -154,8 +167,15 @@ pub fn multiversion(m: &mut Module, target: &Target) -> Changed {
     let mut polys = Polys::default();
     let (mut found, mut peeled) = (Vec::new(), Vec::new());
     for (i, f) in m.funcs.iter_mut().enumerate() {
-        let mut peel = Vec::new();
-        let mut headers = look(&m.ctx, f, target, &mut peel);
+        let mut wish = Wish::default();
+        let mut headers = look(&m.ctx, f, target, &mut wish);
+        if wish.enter {
+            peeled.push(i);
+            crate::one_way_in(f);
+            wish = Wish::default();
+            headers = look(&m.ctx, f, target, &mut wish);
+        }
+        let peel = wish.peel;
         if !peel.is_empty() && crate::peel::run(&m.ctx, f, target.feat | m.ctx.sym(f.sym).feat | EXTRA, &peel, &mut polys) {
             peeled.push(i);
             headers = candidates(&m.ctx, f, target);
@@ -626,7 +646,9 @@ fn flag(m: &mut Module) -> Sym {
         s.comdat = m.ctx.comdats.len() as u32;
         m.ctx.add_sym(s)
     };
-    let data = Symbol::new(name, SymKind::Data { size: 1, init: Init::Zero, constant: false });
+    let mut data = Symbol::new(name, SymKind::Data { size: 1, init: Init::Zero, constant: false });
+    // Not in .bss: behind arrays of more than 2 GB, the code could not reach it.
+    data.section = m.ctx.str(b".data");
     let flag = shared(m, data);
     let sig = m.ctx.sig(Sig { ret: Ty::VOID, ..Sig::default() });
     let name = m.ctx.str(INIT);

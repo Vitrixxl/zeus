@@ -4,7 +4,8 @@ pointer, sometimes overlapping), of every type, with conditions, sums, carried v
 clang -O0. Failing programs stay in target/nest/fuzz/<seed>.c; `fuzz.py -k seed` runs one again and
 keeps its files, `fuzz.py -l seed...` runs several. With STRAIGHT=1 the programs are straight-line code for the SLP vectorizer: the same computation
 on several lanes, more or less alike, in any order, with stores in between that may overlap. With LATE=1 they are plain
-loops that keep the counter of the iteration before, a constant, or read what only their first store changes: what `peel.rs` looks for."""
+loops that keep the counter of the iteration before, a constant, or read what only their first store changes: what `peel.rs` looks for. With FIND=1 they look for something in long arrays and leave early: `search.rs`. With PICK=1 they
+move numbers under conditions (`if (x > 0) a[n++] = x;`): `loops/src/web.rs` and the copies of loops with branches."""
 import os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -465,15 +466,95 @@ class Late:
         text += [f"    mix({x}, sizeof {x});" for x in "ABCD"] + ['    printf("%016llx\\n", (unsigned long long)hash);', "  }", "  return 0;", "}"]
         return "\n".join(text) + "\n"
 
+class Find:
+    """Loops left as soon as something is found, in arrays whose length is known."""
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+
+    def program(self):
+        r = self.r
+        t, u = r.choice(["float", "double", "i32", "i16", "i64", "u8", "u8"]), r.choice(["float", "i32", "u8", "i16", "i64"])
+        n, first, step = r.choice([512, 513, 600, 1000, 1024, 1027]), r.choice([0, 0, 0, 1, 3]), r.choice([1, 1, 1, 1, 2])
+        iv = r.choice(["int", "long", "unsigned", "size_t"])
+        test = lambda x, k: f"{x} {r.choice(['==', '>', '==', '>=', '!=' if k == 'z' else '==', '<' if k == 'low' else '>'])} {k}"
+        a = r.choice(["a[i]", "a[i]", "a[i]", "a[i + 1]", "(i32)a[i] + 1"])
+        conds = [r.choice([test(a, "k"), test("a[i]", "k"), test("b[i]", "m"), f"a[i] >= k && b[i] >= m", f"a[i] >= k || b[i] >= m", "a[i] + c > k", "a[i] >= k & 1"])
+                 for _ in range(r.randint(1, 2))]
+        after = ["r = i;", "v = a[i];", "r = i + 7;", "v = a[i], r = -i;", "w = b[i];", "d[3] = 1;", ";"]
+        body = []
+        for j, c in enumerate(conds):
+            body.append(f"if ({c}) {{ {r.choice(after)} {r.choice(['break;', 'goto done;', 'return i;' if r.random() < 0.4 else 'break;'])} }}")
+        if r.random() < 0.15:
+            body.insert(r.randint(0, len(body)), r.choice(["d[i] = 2;", "s += b[i];"]))
+        glob = r.random() < 0.6
+        text = [HEAD, f"static {t} A[{n + 1}]; static {u} B[{n + 1}]; static i32 D[{n + 1}];",
+                f"__attribute__((noinline)) long kernel({t} *a, {u} *b, i32 *d, {t} k, {u} m, {t} c) {{", f"  long r = {r.choice([-1, -2, n])}; {t} v = 3; {u} w = 1; i32 s = 0;"]
+        if glob:
+            text += ["#define a A", "#define b B", "#define d D"]
+        text += [f"  for ({iv} i = {first}; i < {n}; i += {step}) {{"] + ["    " + x for x in body] + ["  }", "  done:;"]
+        if glob:
+            text += ["#undef a", "#undef b", "#undef d"]
+        text += ["  mix(&v, sizeof v); mix(&w, sizeof w); mix(&s, sizeof s);", "  return r;", "}", "int main(void) {",
+                 f"  for (int s = 0; s < 40; s++) {{", f"    for (int k = 0; k < {n + 1}; k++) A[k] = ({t})(k % 50), B[k] = ({u})(k % 30), D[k] = k;",
+                 f"    int at = s < 20 ? s : s < 30 ? {n + 1} - (s - 19) : s < 38 ? s * {r.randint(11, 25)} % {n + 1} : -1, to = s % 3 ? at : (at * 7 + s) % {n + 1};",
+                 "    if (at >= 0) A[at] = 100;", "    if (to >= 0 && s % 4) B[to] = 90;", "    long r = kernel(A, B, D, 100, 90, 1);",
+                 "    mix(&r, sizeof r); mix(D, sizeof D);", '    printf("%016llx\\n", (unsigned long long)hash);', "  }", "  return 0;", "}"]
+        return "\n".join(text) + "\n"
+
+class Pick:
+    """Numbers that move under conditions, and are used as indices."""
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+
+    def program(self):
+        r = self.r
+        t, it = r.choice(["float", "double", "i32", "i16", "u8", "i64"]), r.choice(["int", "int", "int", "unsigned", "short", "long"])
+        n = r.choice(["n", "n", "64", "100", "160", "37"])
+        cnt = [f"j{i}" for i in range(r.randint(1, 3))]
+        cond = lambda: r.choice([f"b[i] > 3", "b[i] > 100", "b[i] >= 0", "(i & 3) != 1", f"{r.choice(cnt)} < 9", "b[i] < b[i + 1]", f"c[{r.choice(cnt)}] > 5"])
+        move = lambda j: r.choice([f"{j}++;", f"{j}++;", f"{j} += 2;", f"{j}--;" if r.random() < 0.3 else f"{j}++;", f"{j} = {r.choice(cnt)} + 1;", f"{j} += st;"])
+        def act():
+            j = r.choice(cnt)
+            return r.choice([f"a[{j}++] = b[i];", f"a[{j}] = b[i]; {move(j)}", f"{move(j)} a[{j}] = b[i];", f"c[{j}] += b[i]; {move(j)}", f"s += c[{j}]; {move(j)}", move(j)])
+        body = []
+        for _ in range(r.randint(1, 3)):
+            k = r.random()
+            if k < 0.7:
+                body.append(f"if ({cond()}) {{ {act()} }}" + (f" else {{ {act()} }}" if r.random() < 0.3 else ""))
+            elif k < 0.85:
+                body.append(act())
+            else:
+                body.append(f"if ({cond()}) {{ if ({cond()}) {{ {act()} }} }}")
+        text = [HEAD, f"static {t} A[2000], B[400], C[2000];",
+                f"__attribute__((noinline)) long kernel({t} *{'restrict ' if r.random() < 0.3 else ''}a, const {t} *b, {t} *c, int n, int st) {{", "  i64 s = 0;"]
+        text += [f"  {it} {j} = {r.choice([0, 0, 1, 5, 20])};" for j in cnt]
+        nested = r.random() < 0.3
+        if nested:
+            text.append("  for (int o = 0; o < 3; o++) {")
+            if r.random() < 0.4:
+                text.append(f"    {cnt[0]} = o;")
+        text += [f"  for (int i = {r.choice([0, 0, 1])}; i < {n}; i++) {{"] + ["    " + x for x in body] + [f"    if ({j} > 600 || {j} < 0) {j} = 30;" for j in cnt if r.random() < 0.9] + ["  }"]
+        if nested:
+            text.append("  }")
+        text += ["  mix(&s, sizeof s);", f"  return {' + 5 * (long)'.join(['(long)' + cnt[0]] + cnt[1:])};", "}", "int main(void) {",
+                 "  static const int sizes[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 33, 160 };", "  for (int s = 0; s < 13; s++) for (int st = 0; st < 3; st++) {",
+                 f"    for (int k = 0; k < 2000; k++) A[k] = ({t})(k % 11), C[k] = ({t})(k * 7 % 13);", f"    for (int k = 0; k < 400; k++) B[k] = ({t})(k * {r.randint(3, 60)} % {r.randint(5, 23)} - (s & 1));",
+                 "    long r = kernel(A + 40, B, C + 40, sizes[s], st);", "    mix(&r, sizeof r); mix(A, sizeof A); mix(C, sizeof C);",
+                 '    printf("%016llx\\n", (unsigned long long)hash);', "  }", "  return 0;", "}"]
+        return "\n".join(text) + "\n"
+
+MODES = {"STRAIGHT": Straight, "LATE": Late, "FIND": Find, "PICK": Pick}
+MODE = next((m for m in MODES if os.environ.get(m)), None)
+
 def sh(*cmd, timeout=20):
     return subprocess.run(cmd, env=ENV, capture_output=True, timeout=timeout)
 
 def one(seed, keep=False):
     # Modes may run side by side.
-    base = os.path.join(OUT, "straight" * bool(os.environ.get("STRAIGHT")) + "late" * bool(os.environ.get("LATE")) + str(seed))
+    base = os.path.join(OUT, (MODE or "").lower() + str(seed))
     src = base + ".c"
     with open(src, "w") as f:
-        f.write((Straight if os.environ.get("STRAIGHT") else Late if os.environ.get("LATE") else Gen)(seed).program())
+        f.write(MODES.get(MODE, Gen)(seed).program())
     files, bad = [src], None
     def path(e):
         files.append(base + e)

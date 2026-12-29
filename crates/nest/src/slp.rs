@@ -13,7 +13,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 const MAX_DEPTH: u32 = 12;
-const MAX_NODES: usize = 96;
+const MAX_NODES: usize = 192;
 /// Instructions between the first and the last member of the bundles of a block.
 const MAX_REGION: usize = 4000;
 /// Pairs of memory accesses compared for one tree.
@@ -183,6 +183,7 @@ pub fn run(ctx: &Ctx, f: &mut Func, feat: Feat) -> bool {
     let mut changed = false;
     // Users before what they use: trees grow upwards.
     for &b in cfg.rpo.iter().rev() {
+        changed |= s.factor(b);
         changed |= s.stores(b);
         changed |= s.reductions(b);
         changed |= s.phis(b);
@@ -385,6 +386,84 @@ impl Slp<'_> {
             i += if ok { n } else { 1 };
         }
         changed
+    }
+
+    /// `x * k + y * k` is `(x + y) * k`, for integers: one multiplication instead of many, and a plain sum that vectors like.
+    fn factor(&mut self, b: Block) -> bool {
+        let mut changed = false;
+        let mut v = self.f.term(b);
+        while v.is_some() {
+            let prev = self.f.prev(v);
+            if self.sums(v) && !self.users(v).any(|u| self.sums(u) && self.f.block_of(u) == b && self.one_use(v)) {
+                changed |= self.factor_sum(v, b);
+            }
+            v = prev;
+        }
+        changed
+    }
+    fn sums(&self, v: Val) -> bool {
+        let i = self.f.inst(v);
+        matches!(i.op, Op::Add | Op::Sub) && matches!(i.ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64)
+    }
+    fn factor_sum(&mut self, root: Val, b: Block) -> bool {
+        // The terms, and which ones are taken away.
+        let mut terms: Vec<(Val, bool)> = Vec::new();
+        let mut inside = vec![(root, false)];
+        let mut at = 0;
+        while at < inside.len() {
+            let (v, minus) = inside[at];
+            let i = *self.f.inst(v);
+            for (o, m) in [(i.va(), minus), (i.vb(), minus ^ (i.op == Op::Sub))] {
+                if self.sums(o) && self.f.block_of(o) == b && self.one_use(o) && inside.len() < MAX_TERMS {
+                    inside.push((o, m));
+                } else {
+                    terms.push((o, m));
+                }
+            }
+            at += 1;
+        }
+        // (factor, term, what is left of it)
+        let mut found: Vec<(Val, usize, Val)> = Vec::new();
+        for (n, &(t, _)) in terms.iter().enumerate() {
+            let i = self.f.inst(t);
+            if i.op == Op::Mul && self.f.block_of(t) == b && self.one_use(t) {
+                found.push((i.vb(), n, i.va()));
+                if i.va() != i.vb() {
+                    found.push((i.va(), n, i.vb()));
+                }
+            }
+        }
+        let most = found.iter().map(|x| (found.iter().filter(|y| y.0 == x.0).count(), Reverse(x.0))).max();
+        let Some((count, Reverse(by))) = most.filter(|m| m.0 >= 2) else { return false };
+        let ty = self.f.ty(root);
+        let zero = self.f.iconst(ty, 0);
+        let mut taken = vec![false; terms.len()];
+        // Those added first: a sum that starts with a subtraction would need one more operation.
+        let mut parts: Vec<(Val, bool)> = found.iter().filter(|x| x.0 == by).map(|x| { taken[x.1] = true; (x.2, terms[x.1].1) }).collect();
+        debug_assert_eq!(count, parts.len());
+        parts.sort_by_key(|p| p.1);
+        let all = |s: &mut Self, first: Val, list: &[(Val, bool)]| {
+            let mut acc = first;
+            for &(x, minus) in list {
+                acc = if acc == zero && !minus { x } else { s.insert(root, Inst::bin(if minus { Op::Sub } else { Op::Add }, ty, acc, x)) };
+            }
+            acc
+        };
+        let sum = all(self, zero, &parts);
+        let product = self.insert(root, Inst::bin(Op::Mul, ty, sum, by));
+        // What goes around a loop comes last: it waits for nothing else then.
+        let mut rest: Vec<(Val, bool)> = terms.iter().zip(&taken).filter(|t| !t.1).map(|t| *t.0).collect();
+        rest.sort_by_key(|t| self.f.op(t.0) == Op::Phi);
+        let new = all(self, product, &rest);
+        self.replace(root, new, |_, _| true);
+        for (v, _) in inside {
+            self.f.remove(v);
+        }
+        for (n, _) in taken.iter().enumerate().filter(|t| *t.1) {
+            self.f.remove(terms[n].0);
+        }
+        self.stale[b.ix()] = true;
+        true
     }
 
     /// Independent computations side by side, whatever becomes of them: divisions and square roots, which cost the same for one

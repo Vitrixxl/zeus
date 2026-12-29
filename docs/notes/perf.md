@@ -75,7 +75,9 @@ by `pshufd` after a `movaps`, where `unpcklpd` or `movddup` does it (x64).
 | ss-salsa20 | 0.84 | the same | 16 numbers alive for 15 registers (x64); clang has no vector either |
 | ss-st-floatmm, intmm, realmm | 0.44, 0.65, 0.73 | the same | the inliner: 1.28, 1.58, 1.22 with `MOST` at 1000 in `ipo::cost::unrolled`. ms-minife loses 4 % with it |
 
-Also: ms-minigmg 1.13 to 1.25, poly-ludcmp 2.0 to 2.5, awfy-nbody 1.07 to 1.26, ms-nbench 0.93 to 0.98, ms-consumer-lame 1.11 to 1.15. @@LOSS@@
+Also: ms-minigmg 1.13 to 1.25, poly-ludcmp 2.0 to 2.5, awfy-nbody 1.07 to 1.26, ms-nbench 0.93 to 0.98, ms-consumer-lame 1.11 to 1.15. Before and after run in turns on one core: 258 of
+the 341 programs changed, 3.1 % faster in geometric mean; vectors and floats 106, 2.5 %. Slower, all under 2 % on a loaded machine: poly-trisolv, box2d-joints, ms-miniamr.
+poly-symm is twice as large for the same speed.
 
 **Run of 20:00** (default subset, 4 at a time, load 8; before the evening's changes / after, against clang -O3): all 1.019 / 1.020; float 1.384 / 1.385, vectors
 1.029 / 1.028, integers 0.957 / 0.951, C++ 0.926 / 0.935, Rust 0.841 / 0.843. The right frequencies (`freq.rs`) gave lulesh +11 % and ms-comd +2 %, and took
@@ -108,3 +110,9 @@ vectors (`index_minus_width.ll`). Left: `stbi_zlib_compress`, 147 M cycles again
 
 **To take up again**: not looked at yet, worst first (20:00): ms-tramp3d 0.63, rs-skia 0.65, himeno 0.67, tsvc-packing 0.77, coremark 0.77, map-tree 0.84,
 rs-wasmi 0.85, rs-chess 0.85, stb-image 0.87, rs-json 0.88, rs-deflate 0.88, llama2 0.88, rs-regex 0.89, js-richards 0.89. `bench/zeus-hot PROGRAM O3` then `… zeus` shows both hot loops.
+
+**Second reference, 23:36** (`bench/results/2026-12-29-evening.json`, all 341 programs, one agent still working: config `new`), against 22:33: all 1.068 / **1.110**, integers 0.950 / 0.991,
+C++ 0.992 / 1.006, Rust 0.959 / 0.997, float 1.328 / 1.373, vectors 1.040 / 1.080. 104 programs slower than clang by more than 2 %, 149 faster. Compile speed 5.0 times clang's, 5.5 with the
+inliner's old limit, 6.5 at 22:33 (loaded machine: to be measured again). Not in it yet: `heap.rs` and constant tables read by `loops/brute.rs`.
+Worst left: ss-lowercase, ss-perlin 0.41, ss-st-bubblesort 0.66, ms-xsbench 0.67 (jumps nobody can predict: x64 agent), ms-automotive-susan 0.75, ms-telecomm-gsm 0.81, ms-yacr2 0.81,
+awfy-cd 0.82, ss-reedsolomon 0.84, ms-perimeter 0.84, rs-wasmi 0.85.

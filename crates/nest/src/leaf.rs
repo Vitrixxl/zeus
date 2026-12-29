@@ -413,7 +413,12 @@ pub struct Leaf<'a> {
     pub(crate) graph: Option<&'a crate::Graph>,
 }
 
-const MAX_CHECKS: usize = 12;
+/// Overlaps tested before a loop: always fine up to `FEW_CHECKS`. More, up to `MAX_CHECKS`, when a loop of `USUAL_TURNS` iterations gains
+/// four times what they cost.
+const FEW_CHECKS: usize = 12;
+const MAX_CHECKS: usize = 80;
+const USUAL_TURNS: f64 = 32.0;
+const CHECK_COST: f64 = 10.0;
 
 pub fn why(what: &str) {
     if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -550,7 +555,10 @@ impl Leaf<'_> {
             }
             if c < NEVER {
                 // Per 64 iterations, to compare. All the parts of one turn wait together.
-                let c = c as f64 + wait as f64 / p.uf as f64;
+                let mut c = c as f64 + wait as f64 / p.uf as f64;
+                if let Some(n) = nest.loops[l as usize].trip.exact.filter(|&n| n <= 64) {
+                    c = self.whole(nest, &p, c, n) * vf as f64 / n as f64;
+                }
                 let per = (c * 64.0 / vf as f64).round() as i32;
                 if per < best_cost {
                     best_cost = per;
@@ -561,6 +569,10 @@ impl Leaf<'_> {
             vf *= 2;
         }
         let mut p = best?;
+        // A short loop left alone is unrolled whole: nothing to count.
+        let ops = nodes.iter().filter(|&&n| nest.nodes[n as usize].vary >> l & 1 != 0).count() as u64;
+        let gone = nest.loops[l as usize].trip.exact.is_some_and(|n| n * ops <= 200);
+        let scalar = if gone { (scalar - 3).max(1) } else { scalar };
         if best_cost * 10 > scalar * 64 * 9 {
             why("no gain");
             return None;
@@ -579,8 +591,25 @@ impl Leaf<'_> {
                 p.tail = 0;
             }
         }
-        p.checks = self.checks(&accs, &checks, &p)?;
+        p.checks = self.checks(nest, &accs, &checks, &p)?;
         Some(p)
+    }
+
+    /// Cost of `n` iterations, all of them: `one` for each vector, then the sums across, then what is left by the original loop.
+    fn whole(&self, nest: &Nest, p: &Plan, one: f64, n: u64) -> f64 {
+        let vectors = (n - p.gap as u64) / p.vf as u64;
+        let left = n - vectors * p.vf as u64;
+        let mut c = vectors as f64 * one + left as f64 * p.scalar as f64;
+        for (r, x) in p.reds.iter().zip(&nest.loops[p.l as usize].recs) {
+            let ty = nest.nodes[x.node as usize].ty;
+            let (elt, by) = r.sort.lanes(ty);
+            let add = Shape { op: if elt.is_float() { Op::FAdd } else { Op::Add }, sub: 0, ty: elt, from: elt, n: p.vf / by, arg: Arg::Any };
+            c += match r.sort {
+                Sort::Before => self.cost.extract(ty, p.vf - 1, p.vf),
+                _ => self.cost.reduce(self.cost.op(add), elt, p.vf / by),
+            } as f64;
+        }
+        c
     }
 
     /// Several vectors at a time: to fill the ports, to hide the latency of sums, and to wait once for all (`waits`). `one`: cost of
@@ -640,7 +669,7 @@ impl Leaf<'_> {
     }
 
     /// What to compare at run time so that groups of `vf * uf` iterations are safe.
-    fn checks(&self, accs: &[Acc], pairs: &[(usize, usize)], p: &Plan) -> Option<Vec<Check>> {
+    fn checks(&self, nest: &Nest, accs: &[Acc], pairs: &[(usize, usize)], p: &Plan) -> Option<Vec<Check>> {
         let w = (p.vf * p.uf) as i64;
         let coef = |a: &Acc| a.coef.as_ref().and_then(|c| c.as_const()).unwrap();
         let base = |a: &Acc| Poly { k: 0, terms: a.rest.terms.clone() };
@@ -686,7 +715,9 @@ impl Leaf<'_> {
                 far.push((x.min(y), x.max(y)));
             }
         }
-        if near.len() + far.len() > MAX_CHECKS {
+        let turns = nest.loops[p.l as usize].trip.exact.map_or(USUAL_TURNS, |n| n as f64);
+        let worth = (p.scalar as f64 - p.each) * turns / (4.0 * CHECK_COST);
+        if near.len() + far.len() > FEW_CHECKS.max((worth as usize).min(MAX_CHECKS)) {
             why("too many run-time checks");
             return None;
         }
@@ -1064,6 +1095,12 @@ impl Leaf<'_> {
                 }
                 Kind::Affine => self.address_needs(nest, n.poly, &mut todo),
                 _ => {}
+            }
+        }
+        // What is only wanted lane by lane (pointers, indices) is read so, not in a vector to take apart.
+        for (id, way) in &mut p.ways {
+            if nest.nodes[*id as usize].kind == Kind::Load && p.need[*id as usize] == LANES && matches!(way, Way::Row | Way::Back) {
+                *way = Way::Each;
             }
         }
     }
@@ -1652,10 +1689,17 @@ fn stage(g: &mut Gen, nest: &Nest, p: &Plan, vf: u32, uf: u32, start: Val, end: 
         }
         phis.push(v);
     }
+    // Operations are made when something asks for them: all the loads first. With more of these than registers, each one is made in its turn.
+    let loads = p.nodes.iter().filter(|&&n| nest.nodes[n as usize].kind == Kind::Load && p.need[n as usize] != 0).count();
+    let in_order = loads as u32 * uf > 10;
     for &n in &p.nodes {
         let node = &nest.nodes[n as usize];
         if node.kind == Kind::Store || node.kind == Kind::Load && p.need[n as usize] != 0 || matches!(p.ways.get(&n), Some(Way::Group(i, _)) if p.groups[*i as usize].at == n) {
             g.access(n, &parts);
+        } else if in_order && node.kind == Kind::Op && p.need[n as usize] & VECTOR != 0 && g.varies_v(node.vary) {
+            for &c in &parts {
+                g.vector(n, c);
+            }
         }
     }
     let mut nexts: Vec<Vec<Val>> = Vec::new();

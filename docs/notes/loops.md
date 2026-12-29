@@ -59,6 +59,9 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 - LSR wrote addresses whose base was an integer, and phis of pointers that read one (6 files of the bench, `zeus --verify`): `as_address`, `value`. No wrong result was
   seen, x64 makes no difference. All the bitcode of the bench (1 650 files) now passes `--verify`.
 
+Checked: c-testsuite, torture, unit, `tests/ll` and the 341 programs at -O1 and -O3, `check.py` with both pass orders, 110 random programs (`random.sh`), `PICK=1` of nest's
+fuzzer (1 150), `cargo test`, the gate.
+
 **Evening before**
 
 

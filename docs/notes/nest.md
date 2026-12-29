@@ -50,7 +50,7 @@ libc). Until it ran, or in freestanding code that runs no constructors, the base
   elements: 1.97 (sum8 10x, sad 8x, dot16 5x).
 
 **Checked** on 2026-12-29 at 23:15: `tests/ll`, c-testsuite, torture, unit and the 341 programs at -O1 and -O3 (only 941014-2, which reads uninitialized memory), `zeus-gate`,
-`check.sh leaf.c` and `slp.c`, `poly.sh` 60 of 60, `cargo test`. Fuzz: `PICK=1` 900 programs, `FIND=1` 650, 0 wrong; @@MORE@@. Compile time of `vectorize`: the same on SQLite and tramp3d.
+`check.sh leaf.c` and `slp.c`, `poly.sh` 60 of 60, `cargo test`. Fuzz: `PICK=1` 1 150 programs, `FIND=1` 900, `LATE=1` 250, `STRAIGHT=1` 250, general mode 500: 0 wrong. `zeus --verify` on the 1 650 bitcode files of the bench: no invalid IR. Compile time of `vectorize`: the same on SQLite and tramp3d.
 
 **Compile time.** The slow part is `sched::choose`: each order of the loops times each pair of widened loops times each way to take lanes. Costs are kept by
 piece of code, widths and lanes (`Open::pack`), dependence answers by pair and distances (`order::pack`), so most of what is tried is a lookup.
@@ -110,10 +110,14 @@ searches are short.
 - Zeus's own scalar passes and LLVM's give very different loops: always test behind Zeus's (what the tools below do).
 - Fuzz references need the sanitizers *and* a plain -O0 that agrees, or out-of-bounds reads look like bugs.
 
+**Measuring under load**: two builds are only comparable when they run in turns on the same core, best of several rounds. A sweep whose old figures came from a quieter hour showed
+30 programs "slower" that were not. And look at cycles too: a filter on instructions hides what only costs time.
+
 **Commands** (all in `crates/nest/tools`, outputs in `target/nest`; build with `CARGO_TARGET_DIR=target/nest cargo build -p zeus-nest --example nestopt`)
 - `check.sh leaf.c` / `check.sh slp.c`: results against the scalar version, bit for bit. `run.sh leaf.c && time.sh leaf.c 1024`: cycles against clang; `REAL=1` on both: whole Zeus against llc on the same IR.
 - `poly.sh [kernel...]`: PolyBench results; `poly.sh -t`: cycles. `loops.sh 'tsvc-*-flt'` with `ZEUS=...`: cycles by function of any program of the bench.
 - `same.sh OLD NEW`: two builds of `nestopt` on all the programs of the bench, what changes in the IR. For work on compile time: nothing should.
 - `fuzz.py <seed> <count> <jobs>`, `-k seed` (keep the files), `-l seed...`. `STRAIGHT=1`: straight-line code for SLP; `LATE=1`: loops for `peel.rs`; `FIND=1`: `search.rs`;
   `PICK=1`: indices that move under conditions (`loops`). One mode, one set of files: they can run side by side. `corpus.sh -n 0/8`: every program of the bench, IR verified after each step.
+- `OLD=... NEW=... pair.sh PATTERNS`: two builds of zeus in turns, in cycles, for a loaded machine.
 - `nestopt -v` says why a loop is refused, `ZEUS_NEST_DUMP=1` prints the lifted nest, the schedules tried and the pairs that forbid them.

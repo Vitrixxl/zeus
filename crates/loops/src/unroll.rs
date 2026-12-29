@@ -26,6 +26,10 @@ impl Limits {
     pub const LATE: Limits = Limits { turns: 64, size: 200, peel: 0 };
 }
 
+/// The same for a loop that reads a table of pointers.
+const TABLE_TURNS: u64 = 32;
+const TABLE_SIZE: u32 = 300;
+
 /// The same for two loops at once, when the turns of the inner one depend on the outer one: no vectorizer does anything with so few, and
 /// a small array they work on ends in registers.
 const NEST_TURNS: u64 = 8;
@@ -137,7 +141,7 @@ impl Work {
 }
 
 /// Unrolls completely the short loops, peels the iterations that are not like the others. Run it again while it changes something: a
-/// loop that disappears can make the one around it short. The loops whose header is in `chosen` were weighed by [`nested`].
+/// loop that disappears can make the one around it short. `tables` tells if one that read a table of pointers is gone. The loops whose header is in `chosen` were weighed by [`nested`].
 #[allow(clippy::too_many_arguments)]
 pub fn small(
     ctx: &Ctx,
@@ -148,6 +152,7 @@ pub fn small(
     fwd: &mut Fwd,
     lim: Limits,
     chosen: &[Block],
+    tables: &mut bool,
 ) -> bool {
     se.start(f);
     let mut w = Work::default();
@@ -163,17 +168,22 @@ pub fn small(
         let consts = constant_exits(cx, se, l);
         let turns = consts.iter().map(|e| e.2).min().map(|n| n.saturating_add(1));
         let agreed = chosen.contains(&an.header(l));
+        // No vector comes out of a loop that finds an address of its own at each turn; the loop around it can become one, once this is gone.
+        let mut table = |n: u64| lim.peel > 0 && n <= TABLE_TURNS && reads_table(cx, se, l);
         if let Some(n) = turns
-            && n <= lim.turns
+            && (n <= lim.turns || table(n))
             && total < 4000
             && let Some(size) = copy_size(ctx, f, an, l, 400)
         {
             let left = weigh(cx, l, |_| n) as u32;
             let grows = left > size;
-            if agreed || (left <= lim.size.max(size) || n == 1) && !(grows && is_cold(ctx, f, an, l, &mut freq)) {
+            let most = if n <= lim.turns { lim.size } else { TABLE_SIZE };
+            let small = n <= lim.turns;
+            if agreed || (left <= most.max(size) || n == 1) && !(grows && is_cold(ctx, f, an, l, &mut freq)) {
                 total += left;
                 w.out.get_or_insert_with(|| escaping(f, an));
                 full(ctx, f, an, l, pre, n, &consts, copier, &mut w);
+                *tables |= !small;
                 continue;
             }
         }
@@ -191,6 +201,34 @@ pub fn small(
         }
     }
     w.finish(f, an, fwd)
+}
+
+/// In a loop inside another one, does each turn read a pointer at a place of its own, the same ones for all the turns around, and go through it?
+fn reads_table(cx: Cx, se: &mut Scev, l: u32) -> bool {
+    let up = cx.an.loops.loops[l as usize].parent;
+    if up == NO_LOOP {
+        return false;
+    }
+    let mut ptrs: Vec<Val> = Vec::new();
+    for &b in &cx.an.loops.loops[l as usize].blocks {
+        for v in cx.f.block_insts(b) {
+            let i = cx.f.inst(v);
+            if i.op == Op::Load && i.ty.is_ptr() {
+                let a = se.of(cx, i.va());
+                if !se.invariant(cx, a, l) && se.affine_in(a, cx.an.header(l)).is_some_and(|(s, _)| se.invariant(cx, s, up)) {
+                    ptrs.push(v);
+                }
+            }
+        }
+    }
+    !ptrs.is_empty()
+        && cx.an.loops.loops[l as usize].blocks.iter().any(|&b| {
+            cx.f.block_insts(b).any(|v| {
+                let i = cx.f.inst(v);
+                let from = |p: Val| ptrs.contains(&p) || cx.f.op(p) == Op::Gep && ptrs.contains(&cx.f.inst(p).va());
+                i.op == Op::Load && from(i.va())
+            })
+        })
 }
 
 /// Exits met at each turn and taken after a constant number of them.
@@ -510,6 +548,8 @@ fn peel(ctx: &Ctx, f: &mut Func, an: &Analyses, l: u32, pre: Block, k: u32, copi
 struct Cost {
     ops: u32,
     chain: u32,
+    /// Branches that do not leave.
+    inner: u32,
 }
 
 fn latency(op: Op, ty: Ty) -> u32 {
@@ -553,12 +593,12 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
             }
         });
     }
-    // Branches that do not leave: what the predictor makes of them is what counts, and copies do not help it.
     let inner = |b: Block| {
         let t = f.inst(f.term(b));
         t.op == Op::CondBr && an.loops.contains(l, Block(t.b)) && an.loops.contains(l, Block(t.c)) && b != latch
     };
-    if blocks.iter().any(|&b| inner(b)) {
+    let inner = blocks.iter().filter(|&&b| inner(b)).count() as u32;
+    if inner > MOST_INNER {
         return None;
     }
     let mut ops = 0;
@@ -612,7 +652,7 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
         }
         chain = chain.max(when[n].unwrap_or(0));
     }
-    Some(Cost { ops, chain })
+    Some(Cost { ops, chain, inner })
 }
 
 /// Is it a pointer or an index read by an address?
@@ -624,11 +664,17 @@ fn loads_address(f: &Func, all: &[Val], v: Val) -> bool {
     })
 }
 
+/// Branches inside of a loop worth several copies.
+const MOST_INNER: u32 = 2;
+
 /// Iterations per turn worth having, 1 for none. The counter and its test cost two operations per turn, and at most one jump is taken
 /// per cycle.
 fn factor(c: &Cost, tests: u32, long: bool) -> u32 {
     // Hundredths of a cycle per iteration, six operations per cycle.
-    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 17 + (2 + tests) * 17 / u).max(c.chain * 100).max(100 / u);
+    // The jump back costs more behind another branch, even when both are predicted. Measured on Lion Cove, `if (b[i] > 0) a[n++] = b[i]` takes
+    // 1.72 cycles alone, 1.22 by two and 1.03 by four; the same when the test is a coin toss, whatever the number of copies.
+    let jump = if c.inner > 0 { 70 } else { 0 };
+    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 17 + (2 + tests) * 17 / u).max(c.chain * 100).max(100 / u) + jump / u;
     let mut best = (1, time(1));
     for u in [2, 4, 8] {
         if c.ops * u > 40 {
@@ -672,6 +718,10 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         // Two turns of the copies at least, or it is the way in and the iterations left over that count.
         let turns = expected_turns(f, an, l);
         let long = max.is_some_and(|m| (64..1 << 20).contains(&m)) || turns.is_some_and(|n| n >= 64.0);
+        // Copies of a branch are learnt one by one: bubblesort was mispredicted five times more. Only where the gain is sure.
+        if c.inner > 0 && !se.trip(cx, l).exact.and_then(|e| se.as_const(e)).is_some_and(|n| n >= 64) {
+            continue;
+        }
         let mut by = factor(&c, counted.len() as u32 - 1, long);
         while by > 1 && turns.is_some_and(|n| n < (2.0 * by as f32).max(8.0)) {
             by /= 2;

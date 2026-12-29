@@ -554,6 +554,34 @@ impl Cx<'_> {
         Some(if t == ty { To::Val(x) } else { To::Inst(Inst::un(Op::ZExt, ty, x)) })
     }
 
+    /// The low bytes of `a`, when they are bytes that follow each other in one value, taken apart and put back in the same order: Rust's
+    /// `Result<[u8; 4], _>` is an i40, with the tag in its first byte.
+    pub(super) fn same_bytes(&mut self, a: Val, ty: Ty) -> R {
+        let n = ty.bits() / 8;
+        if !matches!(ty.bits(), 16 | 32 | 64) || self.f.ty(a).bits() > 128 {
+            return None;
+        }
+        let mut budget = 60;
+        let Byte::Of(src, lo) = self.byte(a, 0, &mut budget)? else { return None };
+        for k in 1..n {
+            match self.byte(a, k, &mut budget)? {
+                Byte::Of(v, j) if v == src && j == lo + k => {}
+                _ => return None,
+            }
+        }
+        let i = self.f.inst(a);
+        if src == a || i.op == Op::LShr && i.va() == src {
+            return None;
+        }
+        let st = self.f.ty(src);
+        let mut x = src;
+        if lo > 0 {
+            let k = self.f.iconst(st, 8 * lo as u64);
+            x = self.bin(Op::LShr, x, k);
+        }
+        Some(if st == ty { To::Val(x) } else { To::Inst(Inst::un(Op::Trunc, ty, x)) })
+    }
+
     /// Where byte `k` of `v` comes from.
     fn byte(&self, v: Val, k: u32, budget: &mut u32) -> Option<Byte> {
         if *budget == 0 {

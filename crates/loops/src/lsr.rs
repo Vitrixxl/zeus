@@ -683,6 +683,7 @@ fn rewrite(
         let c = &counters[x.counter];
         if u.kind == Kind::Address {
             let (b, i, s) = if x.base == Ex::NONE { (c.phi, Val::NONE, 0) } else { (base_of(&regs, x.base), c.phi, x.scale as u16) };
+            let (b, i) = as_address(ctx, f, b, i, s, u.user, if x.base == Ex::NONE { u.user } else { end });
             let p = if x.disp == 0 && i.is_none() { b } else { f.insert_before(u.user, Inst::gep(b, i, s, x.disp as i32)) };
             let i = f.inst_mut(u.user);
             if i.op == Op::Load { i.a = p.0 } else { i.b = p.0 }
@@ -775,6 +776,24 @@ fn convert(ctx: &Ctx, f: &mut Func, v: Val, ty: Ty, at: Val) -> Val {
     zeus_opt::simplify::emit(ctx, f, at, Inst::un(op, ty, v))
 }
 
+/// Base and index of an address `b + i * scale`: the pointer first, if one of them is; both may be numbers when what they come from was a
+/// difference of pointers, or built on null. What is converted is at `at`, or at `early` for the base.
+fn as_address(ctx: &Ctx, f: &mut Func, b: Val, i: Val, scale: u16, at: Val, early: Val) -> (Val, Val) {
+    let ptr = |f: &Func, v: Val| f.ty(v).is_ptr();
+    if ptr(f, b) {
+        let i = if i.is_some() && ptr(f, i) { convert(ctx, f, i, Ty::I64, at) } else { i };
+        return (b, i);
+    }
+    if i.is_some() && ptr(f, i) {
+        if scale == 1 {
+            return (i, b);
+        }
+        let i = convert(ctx, f, i, Ty::I64, at);
+        return (convert(ctx, f, b, Ty::PTR, early), i);
+    }
+    (convert(ctx, f, b, Ty::PTR, early), i)
+}
+
 /// Is `next` computed before `at`? If its block allows it, it is moved there.
 fn ready(f: &mut Func, lp: &Loop, next: Val, at: Val) -> bool {
     let (b, a) = (f.block_of(next), f.block_of(at));
@@ -811,7 +830,10 @@ fn derived(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty:
     if ty.is_ptr() {
         return match base {
             // `derive` only takes a displacement that fits.
-            Some(b) => emit(ctx, f, at, Inst::gep(b, c.phi, x.scale as u16, x.disp as i32)),
+            Some(b) => {
+                let (b, i) = as_address(ctx, f, b, c.phi, x.scale as u16, at, at);
+                emit(ctx, f, at, Inst::gep(b, i, x.scale as u16, x.disp as i32))
+            }
             None if f.ty(c.phi).is_ptr() => far(ctx, f, c.phi, x.disp, at),
             None => {
                 let p = convert(ctx, f, c.phi, ty, at);
@@ -873,6 +895,5 @@ fn value(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: T
         Some(b) => emit(ctx, f, at, Inst::bin(Op::Add, from, m, b)),
         None => m,
     };
-    debug_assert_eq!(from, ty);
-    v
+    if from == ty { v } else { convert(ctx, f, v, ty, at) }
 }

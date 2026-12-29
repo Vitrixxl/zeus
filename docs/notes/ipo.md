@@ -38,3 +38,8 @@ profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Prof
 - **Order**: `run` leaves `m.funcs` in the order to emit them, cold ones last. `X.rest`, `X.cold` and `X.specN` are pieces and copies of X.
 - **Debugging**: `cargo run -p zeus-ipo --example ipo -- -whole -internalize -run a.ll b.ll > out.ll` (or any passes, in order); it
   verifies after each pass. `NOOPT=1` turns the function passes off, `TIME=1` prints times.
+
+**Night of 2026-12-29** (23:45): `heap.rs` also removes blocks of any size that are written and never read, twice, as one is often only read to fill the other
+(ss-lowercase: 0.01, clang keeps nothing of it; not measured again). Addresses that go around a loop through a phi are followed now: see `bugs.md`. `cost::unrolled` counts a loop as unrolled up
+to 1,000 units, what `loops` really does, not 4,000: the small matrix products are inlined again (ss-st-floatmm 0.43 to 1.26, intmm 0.68 to 1.59, realmm 0.72 to
+1.16, rs-skia +5 %; ms-minife loses 4 %).

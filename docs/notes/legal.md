@@ -1,7 +1,7 @@
 # crates/legal: public API and what x64 receives
 
 ```rust
-zeus_legal::libcalls(&mut ctx);                                   // sequential, once, after the last pass that adds symbols or signatures
+zeus_legal::prepare(&mut m, &target);                             // sequential, once, after the last pass that adds symbols or signatures
 zeus_legal::run(&ctx, &mut f, &target) -> Result<bool, String>;   // parallel; true if it changed something; one scan when nothing to do
 zeus_legal::needs::check(&ctx, &f, &target)?;                     // tests: is what follows true of this function?
 ```
@@ -34,6 +34,11 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. Dead code may be left. Tests
 - **`sqrt` and `sqrtf` that may set errno** (a call to the declared function, without `nobuiltin`, not for size): `Sqrt`, then `fcmp uno r, r` and the call, marked
   `nobuiltin`, in a block of its own (`call.rs`, `tests/ll/x64_sqrt_errno.ll`). New blocks appear: nothing computed from the CFG before legal holds after it.
 - **i64 vector multiplications** are one `pmuludq` when both factors fit in 32 bits, seen through casts, masks and shuffles (`vops.rs`: `zero32`, `even32`).
+
+- **Instructions that the processor may not have** (`newer.rs`). `floor`, `ceil`, `trunc`, `rint`, `round_even` and `ctpop` without SSE4.1 or POPCNT become: read the byte
+  `__zeus_v2`, one instruction if it is set, the long way otherwise (`tests/ll/x64_newer_instructions.ll`). The jump is always right. Both ways give the same bits. The
+  short one carries `Fl::EXACT`: x64 then emits `roundsd`, `popcnt` whatever the features are. `prepare` adds the byte and the constructor that fills it with
+  `cpuid`, only to modules that need it (priority 0: before any other constructor). `libcalls` alone leaves everything as before.
 
 ## For x64: right after legal with llc, wrong or refused through the whole of Zeus
 `. outils/env.sh; ZEUS=<path> cargo test -p zeus-legal --test differential` also runs every function through Zeus at -O0 and compares.

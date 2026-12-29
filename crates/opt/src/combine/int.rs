@@ -1467,6 +1467,9 @@ impl Cx<'_> {
         if let Some(x) = self.high_product(a, ty) {
             return Some(x);
         }
+        if !ty.is_vec() && matches!(d.op, Op::LShr | Op::Or) && let Some(x) = self.same_bytes(a, ty) {
+            return Some(x);
+        }
         // Operations whose low bits only depend on the low bits of their operands.
         if self.once(a) && self.narrows(a, ty, 0) {
             return Some(To::Val(self.narrow(a, ty)));

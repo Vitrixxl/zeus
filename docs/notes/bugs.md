@@ -14,10 +14,7 @@ refused for one same reason. All fixed but the link of `link-yarpgen-1567475081`
 
 ## Open
 
-- nest: `__zeus_v3`, the flag that says whether the processor has AVX2, is in `.bss`; behind arrays of more than 2 GB the code cannot reach it
-  (`tests/fuzz/link-yarpgen-1567475081.min.ll`). Moved to `.data` in the working tree, with the agent's changes to `version.rs`.
-
-Nothing else known on 2026-12-29 at 23:20. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
+Nothing known on 2026-12-29 at 23:45.
 
 ## Fixed, retested with the binary of 15:21
 
@@ -74,6 +71,9 @@ Nothing else known on 2026-12-29 at 23:20. (Slowness is in `perf.md`, what is re
 | loops | `loops_address_from_null.ll` (yarpgen 1567428576, 1567465241) | LSR: `trunc i64 to ptr` for a counter read as an address built on null |
 | opt | `opt_table_of_itself.ll` (yarpgen 1567442336) | `linear` replaced a value by itself: the compilation never ended |
 | legal | `x64_vector_of_addresses.ll` | `ptrtoint`, `freeze` or `ret` of a constant vector of addresses: refused |
+| ipo | `ipo_heap_block_around_a_loop.ll` | found by reading: a small heap block whose address goes to the next turn of a loop was put on the stack, all turns sharing one place. In every version before |
+| nest | `link-yarpgen-1567475081.min.ll` | `__zeus_v3` in `.bss`, out of reach behind arrays of more than 2 GB: now in `.data` |
+| x64 | crash-yarpgen-1543028806.ll (`x64_made_in_its_slot.ll`) | -O0: a value computed in its slot has no instruction that defines it, so it was never given to `color`, and its reload on an edge was dropped without a word. Never published |
 
 ## Not bugs
 

@@ -411,7 +411,8 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
         let tries: &[bool] = match p {
             IPred::Eq | IPred::Ne => &[true, false],
             p if p.is_signed() => &[true],
-            _ => &[false],
+            // Extending both signs keeps the unsigned order too: the negative ones stay above, in the same order.
+            _ => &[false, true],
         };
         for &signed in tries {
             let bits = 64;

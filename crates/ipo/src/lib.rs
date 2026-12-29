@@ -122,7 +122,11 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     }
     let (inline, calls) = bottom::bottom_up_with(m, opts, &cg, |ctx, f, s: &mut S| {
         timed(p.simplify, ctx, f, s);
-        if heap::run(ctx, f) {
+        // What was only copied into a block that goes away is not read any more: a second time.
+        for _ in 0..2 {
+            if !heap::run(ctx, f) {
+                break;
+            }
             timed(p.simplify, ctx, f, s);
         }
     });
