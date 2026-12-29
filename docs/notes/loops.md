@@ -47,6 +47,8 @@ i + 1..5 {} }`), up to 300 instructions left, 600 when they are inside another l
 local variables. `indvars::Outside` follows the instructions made since it was filled (`grow`, `note`), and a dead loop something still reads stays.
 `Phase::Canon` runs LICM again after unswitching, and a call that only reads memory leaves a loop that writes nothing even if it may not return (Olden's
 treeadd: 0.03 of clang's speed, now 1.00).
+`i - n` for a 32-bit counter that starts at n is exact (`Scev::less_start`), and the `trunc` that replaces a widened counter says that it loses nothing
+(`nsw` or `nuw`), which `scev` reads: `z[i - n]` becomes a plain 64-bit address (stb_image_write's PNG filters: vectors, stb-image 0.87 to 0.96).
 Loops are copied the last one first (`small`, `nested`, both users of `Fork`), and `unswitch::escaping_too` records what each copy newly reads.
 Checked: c-testsuite, torture, kernels with both pass orders, 240 random programs, the gate, LLVM's unit tests. Not run again: `big.py`.
 

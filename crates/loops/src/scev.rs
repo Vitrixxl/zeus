@@ -155,6 +155,20 @@ impl Scev {
         }
         self.seen(v).unwrap()
     }
+    /// `a - b` without overflow, `a` being a counter that starts at `b` or at a known distance from it: `i - n` in `for (i = n; ...)`. It counts from
+    /// that distance, exactly, whatever `b` is.
+    fn less_start(&mut self, cx: Cx, a: Ex, b: Ex) -> Option<Ex> {
+        let (start, step, head) = self.as_affine(a)?;
+        if !self.node(a).flags.has(Nw::NSW) || self.node(a).ptr {
+            return None;
+        }
+        let far = self.const_distance(start, b)?;
+        if far != 0 && !(self.node(start).flags.has(Nw::NSW) && self.kind(b) == Ek::Unknown) {
+            return None;
+        }
+        let k = self.konst(cx, far, self.bits(a));
+        Some(self.rec(cx, k, step, head, Nw::NSW))
+    }
     /// Pushes the operands that must be read first. One being read is a cycle: it will be taken as unknown.
     fn need(&mut self, cx: Cx, v: Val) {
         let i = *cx.f.inst(v);
@@ -241,6 +255,11 @@ impl Scev {
                     _ => {
                         // a - b = a + -b; that is exact unless b is the smallest number.
                         let ok = self.node(b).range.smin() > smin_of(bits);
+                        if !ok && wrap.has(Nw::NSW)
+                            && let Some(e) = self.less_start(cx, a, b)
+                        {
+                            return e;
+                        }
                         let n = self.scale(cx, b, u64::MAX, if ok { Nw::NSW } else { Nw::NONE });
                         self.add(cx, a, n, if ok { Nw(wrap.0 & Nw::NSW.0) } else { Nw::NONE })
                     }
@@ -331,7 +350,16 @@ impl Scev {
             }
             Op::Trunc => {
                 let a = self.operand(cx, i.va(), at);
-                self.narrow(cx, v, i.va(), a, |s, a| s.trunc(cx, a, bits))
+                let r = self.narrow(cx, v, i.va(), a, |s, a| s.trunc(cx, a, bits));
+                // Nothing is lost: what holds of the wide counter holds of the narrow one.
+                let keep = Nw(wrap.0 & self.node(a).flags.0);
+                match self.as_affine(r) {
+                    Some((s, t, h)) if keep != Nw::NONE && self.kind(a) == Ek::Rec => {
+                        let had = self.node(r).flags;
+                        self.rec(cx, s, t, h, had | keep)
+                    }
+                    _ => r,
+                }
             }
             Op::ZExt | Op::SExt => {
                 let a = self.operand(cx, i.va(), at);

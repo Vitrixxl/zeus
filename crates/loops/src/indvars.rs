@@ -318,6 +318,7 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside:
             let mut base = e;
             let cx = Cx { ctx, f, an };
             let mut from = None;
+            let mut kept = Fl::NONE;
             for (k, c) in narrow.iter().enumerate() {
                 if se.bits(c.e) >= bits || se.node(c.e).ptr {
                     continue;
@@ -328,6 +329,7 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside:
                     && se.affine_in(x, h).is_some() {
                         base = x;
                         from = Some(k);
+                        kept = if signed == (x == first) { Fl::NSW } else { Fl::NUW };
                         break;
                     }
             }
@@ -348,7 +350,7 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside:
                 // The narrow one is now the low part of the wide one.
                 let c = narrow.remove(k);
                 let ty = f.ty(c.phi);
-                let t = f.insert_before(at, Inst::un(Op::Trunc, ty, phi));
+                let t = f.insert_before(at, Inst::un(Op::Trunc, ty, phi).with(kept));
                 fwd.set(c.phi, t);
             }
         }
