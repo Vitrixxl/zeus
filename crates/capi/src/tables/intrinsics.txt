@@ -1,0 +1,2269 @@
+49
+
+25 31 43 45 72 81 99=0
+15
+25 31 43 45 81 99=0
+25 31 43 45 81 99=1
+44
+25 31 43 45 81 99=12
+25 27 31 43 45 72 81 99=0
+45
+25 31 43 45 81 99=8
+25 31 43 45 81
+35 45
+25 29 31 43 45 81 99=12
+45 99=0
+29 35 45
+83
+45 99=3
+55 94=0
+45 99=1
+54
+94=0
+40 45
+25 31 43 45 77 81 99=12
+6 25 31 43 45 81 99=0
+54 94=0
+25 31 43 45 81 99=2
+83 94=0
+25 31 43 81
+25 31 43 45 81 99=3
+25 31 43 45 72 81 99=12
+25 29 31 43 45 81
+5 40 45 99=8
+25 31 43 45 81 99=1365
+25 31 43 45 81 99=2730
+23 83 94=0
+23 55 94=0
+43 45 81 99=3
+43 45 81 99=2
+56
+25 31 43 45 81 99=15
+15 104
+45 99=1365
+104
+45 81 99=2730
+47
+25 45
+45 99=2730
+45 99=2
+45 99=12
+1|abs|o|k0:256 k1:0 i1|1,0,0,2
+2|acos|o|k0:512 k1:0|1
+3|addressofreturnaddress|o|k0:8960|3
+4|adjust.trampoline||p0 p0|4
+5|alloc.token.id|o|k0:256 M|3,5,0
+6|allow.runtime.check||i1 M|6,5,0
+7|allow.sanitize.address||i1|6,5
+8|allow.sanitize.hwaddress||i1|6,5
+9|allow.sanitize.memory||i1|6,5
+10|allow.sanitize.thread||i1|6,5
+11|allow.ubsan.check||i1 i8|6,5,2
+12|annotation|o|k0:256 k1:0 k0:8961 k1:1 i32|6
+13|arithmetic.fence|o|k0:512 k1:0|7
+14|asan.check.memaccess||v p0 i32|8,0,0,2
+15|asin|o|k0:512 k1:0|1
+16|assume||v i1|9,0,5
+17|atan|o|k0:512 k1:0|1
+18|atan2|o|k0:512 k1:0 k1:0|1
+19|bitreverse|o|k0:256 k1:0|7
+20|bswap|o|k0:256 k1:0|7
+21|call.preallocated.arg||p0 t i32|10,0,0,2
+22|call.preallocated.setup||t i32|10,0,2
+23|call.preallocated.teardown||v t|10
+24|callbr.landingpad|o|k0:0 k1:0|11
+25|canonicalize|o|k0:512 k1:0|7
+26|ceil|o|k0:512 k1:0|7
+27|clear_cache|o|v k0:8960 k1:0|8
+28|clmul|o|k0:256 k1:0 k1:0|7
+29|codeview.annotation||v M|12
+30|cond.loop||v i1|8
+31|convert.from.arbitrary.fp|o|k0:512 k0:257 M|7
+32|convert.to.arbitrary.fp|o|k0:256 k0:513 M M i1|7
+33|copysign|o|k0:512 k1:0 k1:0|7
+34|coro.align|o|k0:256|13
+35|coro.alloc||i1 t|8
+36|coro.alloca.alloc|o|t k0:256 i32|8
+37|coro.alloca.free||v t|8
+38|coro.alloca.get||p0 t|8
+39|coro.async.context.alloc||p0 p0 p0|8
+40|coro.async.context.dealloc||v p0|8
+41|coro.async.resume||p0|14
+42|coro.async.size.replace||v p0 p0|8
+43|coro.await.suspend.bool||i1 p0 p0 p0|0
+44|coro.await.suspend.handle||v p0 p0 p0|0
+45|coro.await.suspend.void||v p0 p0 p0|0
+46|coro.begin||p0 t p0|8,0,0,15
+47|coro.begin.custom.abi||p0 t p0 i32|8,0,0,15,0
+48|coro.dead||v p0|13
+49|coro.destroy||v p0|0
+50|coro.done||i1 p0|16,0,17
+51|coro.end||v p0 i1 t|8
+52|coro.end.async||v p0 i1|8
+53|coro.end.results||t|8
+54|coro.frame||p0|13
+55|coro.free||p0 t p0|18,0,0,17
+56|coro.id||t i32 p0 p0 p0|4,0,0,19,17,0
+57|coro.id.async||t i32 i32 i32 p0|8
+58|coro.id.retcon||t i32 i32 p0 p0 p0 p0|8
+59|coro.id.retcon.once||t i32 i32 p0 p0 p0 p0|8
+60|coro.is_in_ramp||i1|13
+61|coro.noop||p0|13
+62|coro.prepare.async||p0 p0|13
+63|coro.prepare.retcon||p0 p0|13
+64|coro.promise||p0 p0 i32 i1|13,0,20,0,0
+65|coro.resume||v p0|0
+66|coro.save||t p0|11
+67|coro.size|o|k0:256|13
+68|coro.subfn.addr||p0 p0 i8|4,0,17,0
+69|coro.suspend||i8 t i1|8
+70|coro.suspend.async|o|k0:0 i32 p0 p0|14
+71|coro.suspend.retcon|o|k0:0|8
+72|cos|o|k0:512 k1:0|7
+73|cosh|o|k0:512 k1:0|1
+74|ctlz|o|k0:256 k1:0 i1|1,0,0,2
+75|ctpop|o|k0:256 k1:0|7
+76|cttz|o|k0:256 k1:0 i1|1,0,0,2
+77|dbg.assign||v M M M M M M|1
+78|dbg.declare||v M M M|1
+79|dbg.label||v M|1
+80|dbg.value||v M M M|1
+81|debugtrap||v|8
+82|donothing||v|3
+83|eh.dwarf.cfa||p0 i32|8
+84|eh.exceptioncode||i32 t|13
+85|eh.exceptionpointer|o|k0:8960 t|13
+86|eh.recoverfp||p0 p0 p0|3
+87|eh.return.i32||v i32 p0|8
+88|eh.return.i64||v i64 p0|8
+89|eh.sjlj.callsite||v i32|13,0,2
+90|eh.sjlj.functioncontext||v p0|8
+91|eh.sjlj.longjmp||v p0|21
+92|eh.sjlj.lsda||p0|13
+93|eh.sjlj.setjmp||i32 p0|8
+94|eh.sjlj.setup.dispatch||v|8
+95|eh.typeid.for|o|i32 k0:8960|13
+96|eh.unwind.init||v|8
+97|exp|o|k0:512 k1:0|7
+98|exp10|o|k0:512 k1:0|7
+99|exp2|o|k0:512 k1:0|7
+100|expect|o|k0:256 k1:0 k1:0|3
+101|expect.with.probability|o|k0:256 k1:0 k1:0 d|3,0,0,0,2
+102|experimental.constrained.acos|o|k0:512 k1:0 M M|22
+103|experimental.constrained.asin|o|k0:512 k1:0 M M|22
+104|experimental.constrained.atan|o|k0:512 k1:0 M M|22
+105|experimental.constrained.atan2|o|k0:512 k1:0 k1:0 M M|22
+106|experimental.constrained.ceil|o|k0:512 k1:0 M|22
+107|experimental.constrained.cos|o|k0:512 k1:0 M M|22
+108|experimental.constrained.cosh|o|k0:512 k1:0 M M|22
+109|experimental.constrained.exp|o|k0:512 k1:0 M M|22
+110|experimental.constrained.exp2|o|k0:512 k1:0 M M|22
+111|experimental.constrained.fadd|o|k0:512 k1:0 k1:0 M M|22
+112|experimental.constrained.fcmp|o|k5:0 i1 k0:512 k1:0 M M|22
+113|experimental.constrained.fcmps|o|k5:0 i1 k0:512 k1:0 M M|22
+114|experimental.constrained.fdiv|o|k0:512 k1:0 k1:0 M M|22
+115|experimental.constrained.floor|o|k0:512 k1:0 M|22
+116|experimental.constrained.fma|o|k0:512 k1:0 k1:0 k1:0 M M|22
+117|experimental.constrained.fmul|o|k0:512 k1:0 k1:0 M M|22
+118|experimental.constrained.fmuladd|o|k0:512 k1:0 k1:0 k1:0 M M|22
+119|experimental.constrained.fpext|o|k0:512 k0:513 M|22
+120|experimental.constrained.fptosi|o|k0:256 k0:513 M|22
+121|experimental.constrained.fptoui|o|k0:256 k0:513 M|22
+122|experimental.constrained.fptrunc|o|k0:512 k0:513 M M|22
+123|experimental.constrained.frem|o|k0:512 k1:0 k1:0 M M|22
+124|experimental.constrained.fsub|o|k0:512 k1:0 k1:0 M M|22
+125|experimental.constrained.ldexp|o|k0:512 k1:0 k0:257 M M|22
+126|experimental.constrained.llrint|o|k0:8448 k0:8705 M M|22
+127|experimental.constrained.llround|o|k0:8448 k0:8705 M|22
+128|experimental.constrained.log|o|k0:512 k1:0 M M|22
+129|experimental.constrained.log10|o|k0:512 k1:0 M M|22
+130|experimental.constrained.log2|o|k0:512 k1:0 M M|22
+131|experimental.constrained.lrint|o|k0:8448 k0:8705 M M|22
+132|experimental.constrained.lround|o|k0:8448 k0:8705 M|22
+133|experimental.constrained.maximum|o|k0:512 k1:0 k1:0 M|22
+134|experimental.constrained.maxnum|o|k0:512 k1:0 k1:0 M|22
+135|experimental.constrained.minimum|o|k0:512 k1:0 k1:0 M|22
+136|experimental.constrained.minnum|o|k0:512 k1:0 k1:0 M|22
+137|experimental.constrained.nearbyint|o|k0:512 k1:0 M M|22
+138|experimental.constrained.pow|o|k0:512 k1:0 k1:0 M M|22
+139|experimental.constrained.powi|o|k0:512 k1:0 i32 M M|22
+140|experimental.constrained.rint|o|k0:512 k1:0 M M|22
+141|experimental.constrained.round|o|k0:512 k1:0 M|22
+142|experimental.constrained.roundeven|o|k0:512 k1:0 M|22
+143|experimental.constrained.sin|o|k0:512 k1:0 M M|22
+144|experimental.constrained.sinh|o|k0:512 k1:0 M M|22
+145|experimental.constrained.sitofp|o|k0:512 k0:257 M M|22
+146|experimental.constrained.sqrt|o|k0:512 k1:0 M M|22
+147|experimental.constrained.tan|o|k0:512 k1:0 M M|22
+148|experimental.constrained.tanh|o|k0:512 k1:0 M M|22
+149|experimental.constrained.trunc|o|k0:512 k1:0 M|22
+150|experimental.constrained.uitofp|o|k0:512 k0:257 M M|22
+151|experimental.convergence.anchor||t|23
+152|experimental.convergence.entry||t|23
+153|experimental.convergence.loop||t|23
+154|experimental.cttz.elts|o|k0:256 k0:4097 i1|1,0,0,2
+155|experimental.deoptimize|o|k0:0|0
+156|experimental.gc.get.pointer.base|o|k0:8960 k1:0|3,0,24
+157|experimental.gc.get.pointer.offset|o|i64 k0:8960|3,0,24
+158|experimental.gc.relocate|o|k0:0 t i32 i32|3,0,0,2,2
+159|experimental.gc.result|o|k0:0 t|3
+160|experimental.gc.statepoint|o|t i64 i32 k0:8960 i32 i32|0,0,2,2,0,2,2
+161|experimental.get.vector.length|o|i32 k0:256 i32 i1|1,0,0,2,2
+162|experimental.guard||v i1|0
+163|experimental.memset.pattern|o|v k0:8960 k0:1 k0:258 i1|25,0,26,0,0,2
+164|experimental.noalias.scope.decl||v M|6
+165|experimental.patchpoint|o|k0:0 i64 i32 p0 i32|0,0,2,2,0,2
+166|experimental.patchpoint.void||v i64 i32 p0 i32|0,0,2,2,0,2
+167|experimental.stackmap||v i64 i32|27,0,2,2
+168|experimental.vector.compress|o|k0:4096 k1:0 k5:0 i1 k1:0|3
+169|experimental.vector.extract.last.active|o|k6:0 k0:4096 k5:0 i1 k6:0|1
+170|experimental.vector.histogram.add|o|v k0:4096 k0:257 k5:0 i1|28
+171|experimental.vector.histogram.uadd.sat|o|v k0:4096 k0:257 k5:0 i1|28
+172|experimental.vector.histogram.umax|o|v k0:4096 k0:257 k5:0 i1|28
+173|experimental.vector.histogram.umin|o|v k0:4096 k0:257 k5:0 i1|28
+174|experimental.vector.match|o|k5:0 i1 k0:4096 k0:4097 k5:0 i1|1
+175|experimental.vp.reverse|o|k0:4096 k1:0 k5:0 i1 i32|1
+176|experimental.vp.splice|o|k0:4096 k1:0 k1:0 i32 k5:0 i1 i32 i32|1,0,0,0,2,0,0,0
+177|experimental.vp.strided.load|o|k0:4096 k0:8961 k0:258 k5:0 i1 i32|4,0,20,0,0,0
+178|experimental.vp.strided.store|o|v k0:4096 k0:8961 k0:258 k5:0 i1 i32|25,0,0,20,0,0,0
+179|experimental.widenable.condition||i1|29,5
+180|fabs|o|k0:512 k1:0|7
+181|fake.use||v|6
+182|floor|o|k0:512 k1:0|7
+183|fma|o|k0:512 k1:0 k1:0 k1:0|7
+184|fmuladd|o|k0:512 k1:0 k1:0 k1:0|7
+185|fptosi.sat|o|k0:256 k0:513|7
+186|fptoui.sat|o|k0:256 k0:513|7
+187|fptrunc.round|o|k0:512 k0:513 M|7
+188|frameaddress|o|k0:8960 i32|3,0,2
+189|frexp|o|s2 k0:512 k0:257 k1:0|7
+190|fshl|o|k0:256 k1:0 k1:0 k1:0|7
+191|fshr|o|k0:256 k1:0 k1:0 k1:0|7
+192|gcread||p0 p0 p0|18
+193|gcroot||v p0 p0|8
+194|gcwrite||v p0 p0 p0|16,0,0,20,20
+195|get.active.lane.mask|o|k0:4352 k0:8449 k1:1|1
+196|get.dynamic.area.offset|o|k0:256|10
+197|get.fpenv|o|k0:256|6
+198|get.fpmode|o|k0:256|6
+199|get.rounding||i32|6
+200|hwasan.check.memaccess||v p0 p0 i32|8,0,0,0,2
+201|hwasan.check.memaccess.fixedshadow||v p0 i32 i64|8,0,0,2,2
+202|hwasan.check.memaccess.shortgranules||v p0 p0 i32|8,0,0,0,2
+203|hwasan.check.memaccess.shortgranules.fixedshadow||v p0 i32 i64|8,0,0,2,2
+204|icall.branch.funnel||v|10
+205|init.trampoline||v p0 p0 p0|28,0,26,19,19
+206|instrprof.callsite||v p0 i64 i32 i32 p0|8
+207|instrprof.cover||v p0 i64 i32 i32|8
+208|instrprof.increment||v p0 i64 i32 i32|8
+209|instrprof.increment.step||v p0 i64 i32 i32 i64|8
+210|instrprof.mcdc.parameters||v p0 i64 i32|8
+211|instrprof.mcdc.tvbitmap.update||v p0 i64 i32 p0|8
+212|instrprof.timestamp||v p0 i64 i32 i32|8
+213|instrprof.value.profile||v p0 i64 i64 i32 i32|8
+214|invariant.end|o|v p0 i64 k0:8960|28,0,0,2,20
+215|invariant.start|o|p0 i64 k0:8960|28,0,2,20
+216|is.constant|o|i1 k0:0|23
+217|is.fpclass|o|k5:0 i1 k0:512 i32|7,0,0,2
+218|launder.invariant.group|o|k0:8960 k1:0|29
+219|ldexp|o|k0:512 k1:0 k0:257|7
+220|lifetime.end|o|v k0:8960|28,0,20
+221|lifetime.start|o|v k0:8960|28,0,20
+222|llrint|o|k0:256 k0:513|7
+223|llround|o|k0:256 k0:513|7
+224|load.relative|o|p0 p0 k0:256|4
+225|localaddress||p0|3
+226|localescape||v|10
+227|localrecover||p0 p0 p0 i32|3,0,0,0,2
+228|log|o|k0:512 k1:0|7
+229|log10|o|k0:512 k1:0|7
+230|log2|o|k0:512 k1:0|7
+231|loop.decrement|o|i1 k0:256|30
+232|loop.decrement.reg|o|k0:256 k1:0 k1:0|30
+233|loop.dependence.raw.mask|o|k0:4096 k0:257 k1:1 k1:1|3,0,0,0,2
+234|loop.dependence.war.mask|o|k0:4096 k0:257 k1:1 k1:1|3,0,0,0,2
+235|looptrap||v|31
+236|lrint|o|k0:256 k0:513|7
+237|lround|o|k0:256 k0:513|7
+238|masked.compressstore|o|v k0:4096 k0:8961 k5:0 i1|25,0,0,20,0
+239|masked.expandload|o|k0:4096 k0:8961 k5:0 i1 k1:0|32,0,20,0,0
+240|masked.gather|o|k0:4096 k10:1 k5:0 i1 k1:0|32
+241|masked.load|o|k0:4096 k0:8961 k5:0 i1 k1:0|4,0,20,0,0
+242|masked.scatter|o|v k0:4096 k10:1 k5:0 i1|33
+243|masked.sdiv|o|k0:4352 k1:0 k1:0 k5:0 i1|3
+244|masked.srem|o|k0:4352 k1:0 k1:0 k5:0 i1|3
+245|masked.store|o|v k0:4096 k0:8961 k5:0 i1|25,0,0,20,0
+246|masked.udiv|o|k0:4352 k1:0 k1:0 k5:0 i1|3
+247|masked.urem|o|k0:4352 k1:0 k1:0 k5:0 i1|3
+248|matrix.column.major.load|o|k0:4096 p0 k0:257 i1 i32 i32|4,0,20,0,2,2,2
+249|matrix.column.major.store|o|v k0:4096 p0 k0:257 i1 i32 i32|25,0,0,26,0,2,2,2
+250|matrix.multiply|o|k0:4096 k0:4097 k0:4098 i32 i32 i32|1,0,0,0,2,2,2
+251|matrix.transpose|o|k0:4096 k1:0 i32 i32|1,0,0,2,2
+252|maximum|o|k0:512 k1:0 k1:0|7
+253|maximumnum|o|k0:512 k1:0 k1:0|7
+254|maxnum|o|k0:512 k1:0 k1:0|7
+255|memcpy|o|v k0:8960 k0:8961 k0:258 i1|28,0,34,35,0,2
+256|memcpy.element.unordered.atomic|o|v k0:8960 k0:8961 k0:258 i32|36,0,26,17,0,2
+257|memcpy.inline|o|v k0:8960 k0:8961 k0:258 i1|28,0,34,35,0,2
+258|memmove|o|v k0:8960 k0:8961 k0:258 i1|28,0,26,17,0,2
+259|memmove.element.unordered.atomic|o|v k0:8960 k0:8961 k0:258 i32|36,0,26,17,0,2
+260|memset|o|v k0:8960 i8 k0:257 i1|25,0,26,0,0,2
+261|memset.element.unordered.atomic|o|v k0:8960 i8 k0:257 i32|37,0,26,0,0,2
+262|memset.inline|o|v k0:8960 i8 k0:257 i1|25,0,26,0,0,2
+263|minimum|o|k0:512 k1:0 k1:0|7
+264|minimumnum|o|k0:512 k1:0 k1:0|7
+265|minnum|o|k0:512 k1:0 k1:0|7
+266|modf|o|s2 k1:0 k1:0 k0:512|1
+267|nearbyint|o|k0:512 k1:0|7
+268|objc.arc.annotation.bottomup.bbend||v p0 p0|8
+269|objc.arc.annotation.bottomup.bbstart||v p0 p0|8
+270|objc.arc.annotation.topdown.bbend||v p0 p0|8
+271|objc.arc.annotation.topdown.bbstart||v p0 p0|8
+272|objc.autorelease||p0 p0|8,0,38
+273|objc.autoreleasePoolPop||v p0|8
+274|objc.autoreleasePoolPush||p0|8
+275|objc.autoreleaseReturnValue||p0 p0|8,0,38
+276|objc.claimAutoreleasedReturnValue||p0 p0|8
+277|objc.clang.arc.noop.use||v|6
+278|objc.clang.arc.use||v|8
+279|objc.copyWeak||v p0 p0|8
+280|objc.destroyWeak||v p0|8
+281|objc.initWeak||p0 p0 p0|8
+282|objc.loadWeak||p0 p0|8
+283|objc.loadWeakRetained||p0 p0|8
+284|objc.moveWeak||v p0 p0|8
+285|objc.release||v p0|8
+286|objc.retain||p0 p0|8,0,38
+287|objc.retain.autorelease||p0 p0|8,0,38
+288|objc.retainAutorelease||p0 p0|8,0,38
+289|objc.retainAutoreleaseReturnValue||p0 p0|8,0,38
+290|objc.retainAutoreleasedReturnValue||p0 p0|8
+291|objc.retainBlock||p0 p0|8
+292|objc.retainedObject||p0 p0|8
+293|objc.storeStrong||v p0 p0|8
+294|objc.storeWeak||p0 p0 p0|8
+295|objc.sync.enter||i32 p0|8
+296|objc.sync.exit||i32 p0|8
+297|objc.unretainedObject||p0 p0|8
+298|objc.unretainedPointer||p0 p0|8
+299|objc.unsafeClaimAutoreleasedReturnValue||p0 p0|8
+300|objectsize|o|k0:256 k0:8961 i1 i1 i1|1,0,0,2,2,2
+301|pcmarker||v i32|10
+302|pdep|o|k0:256 k1:0 k1:0|7
+303|pext|o|k0:256 k1:0 k1:0|7
+304|pow|o|k0:512 k1:0 k1:0|7
+305|powi|o|k0:512 k1:0 k0:257|7
+306|prefetch|o|v k0:8960 i32 i32 i32|39,0,17,40,40,40
+307|preserve.array.access.index|o|k0:8960 k0:8961 i32 i32|3,0,0,2,2
+308|preserve.static.offset||p0 p0|1,0,19
+309|preserve.struct.access.index|o|k0:8960 k0:8961 i32 i32|3,0,0,2,2
+310|preserve.union.access.index|o|k0:8960 k0:8961 i32|3,0,0,2
+311|protected.field.ptr|o|k0:8960 k1:0 i64 i1|3,0,0,0,2
+312|pseudoprobe||v i64 i64 i32 i64|6
+313|ptr.annotation|o|k0:8960 k1:0 k0:8961 k1:1 i32 k1:1|6
+314|ptrauth.auth||i64 i64 i32 i64|13,0,0,2,0
+315|ptrauth.auth.with.pc.and.resign||i64 i64 i32 i64 i64 i32 i64|13,0,0,2,0,0,2,0
+316|ptrauth.blend||i64 i64 i64|3
+317|ptrauth.resign||i64 i64 i32 i64 i32 i64|13,0,0,2,0,2,0
+318|ptrauth.resign.load.relative||i64 i64 i32 i64 i32 i64 i64|41,0,0,2,0,2,0,2
+319|ptrauth.sign||i64 i64 i32 i64|3,0,0,2,0
+320|ptrauth.sign.generic||i64 i64 i64|3
+321|ptrauth.strip||i64 i64 i32|3,0,0,2
+322|ptrmask|o|k0:0 k1:0 k0:257|7
+323|public.type.test||i1 p0 M|1
+324|read_register|o|k0:256 M|32
+325|read_volatile_register|o|k0:256 M|8
+326|readcyclecounter||i64|10
+327|readsteadycounter||i64|10
+328|reloc.none||v M|10
+329|reset.fpenv||v|6
+330|reset.fpmode||v|6
+331|returnaddress|o|k0:8960 i32|3,0,2
+332|rint|o|k0:512 k1:0|7
+333|round|o|k0:512 k1:0|7
+334|roundeven|o|k0:512 k1:0|7
+335|sadd.sat|o|k0:256 k1:0 k1:0|7
+336|sadd.with.overflow|o|s2 k0:256 k5:0 i1 k1:0 k1:0|7
+337|scmp|o|k0:256 k0:257 k1:1|7,42,0,0
+338|sdiv.fix|o|k0:256 k1:0 k1:0 i32|3,0,0,0,2
+339|sdiv.fix.sat|o|k0:256 k1:0 k1:0 i32|3,0,0,0,2
+340|seh.scope.begin||v|13
+341|seh.scope.end||v|13
+342|seh.try.begin||v|43
+343|seh.try.end||v|43
+344|set.fpenv|o|v k0:256|6
+345|set.fpmode|o|v k0:256|6
+346|set.loop.iterations|o|v k0:256|30
+347|set.rounding||v i32|6
+348|sideeffect||v|6
+349|sin|o|k0:512 k1:0|7
+350|sincos|o|s2 k1:0 k1:0 k0:512|1
+351|sincospi|o|s2 k1:0 k1:0 k0:512|1
+352|sinh|o|k0:512 k1:0|1
+353|smax|o|k0:256 k1:0 k1:0|7
+354|smin|o|k0:256 k1:0 k1:0|7
+355|smul.fix|o|k0:256 k1:0 k1:0 i32|1,0,0,0,2
+356|smul.fix.sat|o|k0:256 k1:0 k1:0 i32|1,0,0,0,2
+357|smul.with.overflow|o|s2 k0:256 k5:0 i1 k1:0 k1:0|7
+358|sponentry|o|k0:8960|3
+359|sqrt|o|k0:512 k1:0|7
+360|ssa.copy|o|k0:0 k1:0|3,0,38
+361|sshl.sat|o|k0:256 k1:0 k1:0|1
+362|ssub.sat|o|k0:256 k1:0 k1:0|7
+363|ssub.with.overflow|o|s2 k0:256 k5:0 i1 k1:0 k1:0|7
+364|stackaddress|o|k0:8960|10
+365|stackguard||p0|10
+366|stackprotector||v p0 p0|10
+367|stackrestore|o|v k0:8960|10
+368|stacksave|o|k0:8960|10
+369|start.loop.iterations|o|k0:256 k1:0|30
+370|stepvector|o|k0:4096|3
+371|strip.invariant.group|o|k0:8960 k1:0|1
+372|structured.alloca|o|k0:8960|6
+373|structured.gep|o|k0:8960 k1:0|1
+374|swift.async.context.addr||p0|8
+375|tan|o|k0:512 k1:0|1
+376|tanh|o|k0:512 k1:0|1
+377|test.set.loop.iterations|o|i1 k0:256|30
+378|test.start.loop.iterations|o|s2 k0:256 i1 k1:0|30
+379|thread.pointer|o|k0:8960|3
+380|threadlocal.address|o|k0:8960 k1:0|1,44,44
+381|trap||v|31
+382|trunc|o|k0:512 k1:0|7
+383|type.checked.load||s2 p0 i1 p0 i32 M|3
+384|type.checked.load.relative||s2 p0 i1 p0 i32 M|3
+385|type.test||i1 p0 M|1
+386|uadd.sat|o|k0:256 k1:0 k1:0|7
+387|uadd.with.overflow|o|s2 k0:256 k5:0 i1 k1:0 k1:0|7
+388|ubsantrap||v i8|31,0,2
+389|ucmp|o|k0:256 k0:257 k1:1|7,42,0,0
+390|udiv.fix|o|k0:256 k1:0 k1:0 i32|3,0,0,0,2
+391|udiv.fix.sat|o|k0:256 k1:0 k1:0 i32|3,0,0,0,2
+392|umax|o|k0:256 k1:0 k1:0|7
+393|umin|o|k0:256 k1:0 k1:0|7
+394|umul.fix|o|k0:256 k1:0 k1:0 i32|1,0,0,0,2
+395|umul.fix.sat|o|k0:256 k1:0 k1:0 i32|1,0,0,0,2
+396|umul.with.overflow|o|s2 k0:256 k5:0 i1 k1:0 k1:0|7
+397|ushl.sat|o|k0:256 k1:0 k1:0|1
+398|usub.sat|o|k0:256 k1:0 k1:0|7
+399|usub.with.overflow|o|s2 k0:256 k5:0 i1 k1:0 k1:0|7
+400|va_copy|o|v k0:8960 k1:0|10
+401|va_end|o|v k0:8960|10
+402|va_start|o|v k0:8960|10
+403|var.annotation|o|v k0:8960 k0:8961 k1:1 i32 k1:1|6
+404|vector.deinterleave2|o|s2 k4:131072 k4:131072 k0:4096|1
+405|vector.deinterleave3|o|s3 k4:196608 k4:196608 k4:196608 k0:4096|1
+406|vector.deinterleave4|o|s4 k4:262144 k4:262144 k4:262144 k4:262144 k0:4096|1
+407|vector.deinterleave5|o|s5 k4:327680 k4:327680 k4:327680 k4:327680 k4:327680 k0:4096|1
+408|vector.deinterleave6|o|s6 k4:393216 k4:393216 k4:393216 k4:393216 k4:393216 k4:393216 k0:4096|1
+409|vector.deinterleave7|o|s7 k4:458752 k4:458752 k4:458752 k4:458752 k4:458752 k4:458752 k4:458752 k0:4096|1
+410|vector.deinterleave8|o|s8 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k0:4096|1
+411|vector.extract|o|k0:4096 k0:4097 i64|1,0,0,2
+412|vector.insert|o|k0:4096 k1:0 k0:4097 i64|1,0,0,0,2
+413|vector.interleave2|o|k0:4096 k4:131072 k4:131072|1
+414|vector.interleave3|o|k0:4096 k4:196608 k4:196608 k4:196608|1
+415|vector.interleave4|o|k0:4096 k4:262144 k4:262144 k4:262144 k4:262144|1
+416|vector.interleave5|o|k0:4096 k4:327680 k4:327680 k4:327680 k4:327680 k4:327680|1
+417|vector.interleave6|o|k0:4096 k4:393216 k4:393216 k4:393216 k4:393216 k4:393216 k4:393216|1
+418|vector.interleave7|o|k0:4096 k4:458752 k4:458752 k4:458752 k4:458752 k4:458752 k4:458752 k4:458752|1
+419|vector.interleave8|o|k0:4096 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288 k4:524288|1
+420|vector.partial.reduce.add|o|k1:0 k0:4096 k0:4097|1
+421|vector.partial.reduce.fadd|o|k1:0 k0:512 k0:513|3
+422|vector.reduce.add|o|k6:0 k0:4352|7
+423|vector.reduce.and|o|k6:0 k0:4352|7
+424|vector.reduce.fadd|o|k6:0 k6:0 k0:4608|7
+425|vector.reduce.fmax|o|k6:0 k0:4608|7
+426|vector.reduce.fmaximum|o|k6:0 k0:4608|7
+427|vector.reduce.fmin|o|k6:0 k0:4608|7
+428|vector.reduce.fminimum|o|k6:0 k0:4608|7
+429|vector.reduce.fmul|o|k6:0 k6:0 k0:4608|7
+430|vector.reduce.mul|o|k6:0 k0:4352|7
+431|vector.reduce.or|o|k6:0 k0:4352|7
+432|vector.reduce.smax|o|k6:0 k0:4352|7
+433|vector.reduce.smin|o|k6:0 k0:4352|7
+434|vector.reduce.umax|o|k6:0 k0:4352|7
+435|vector.reduce.umin|o|k6:0 k0:4352|7
+436|vector.reduce.xor|o|k6:0 k0:4352|7
+437|vector.reverse|o|k0:4096 k1:0|1
+438|vector.splice.left|o|k0:4096 k1:0 k1:0 i32|1
+439|vector.splice.right|o|k0:4096 k1:0 k1:0 i32|1
+440|vp.abs|o|k0:4096 k1:0 i1 k5:0 i1 i32|1
+441|vp.add|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+442|vp.and|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+443|vp.ashr|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+444|vp.bitreverse|o|k0:4096 k1:0 k5:0 i1 i32|1
+445|vp.bswap|o|k0:4096 k1:0 k5:0 i1 i32|1
+446|vp.ceil|o|k0:4096 k1:0 k5:0 i1 i32|1
+447|vp.copysign|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+448|vp.ctlz|o|k0:4096 k1:0 i1 k5:0 i1 i32|1,0,0,2,0,0
+449|vp.ctpop|o|k0:4096 k1:0 k5:0 i1 i32|1
+450|vp.cttz|o|k0:4096 k1:0 i1 k5:0 i1 i32|1,0,0,2,0,0
+451|vp.cttz.elts|o|k0:256 k0:4097 i1 k5:1 i1 i32|1,0,0,2,0,0
+452|vp.fabs|o|k0:4096 k1:0 k5:0 i1 i32|1
+453|vp.fadd|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+454|vp.fcmp|o|k5:0 i1 k0:4096 k1:0 M k5:0 i1 i32|1
+455|vp.fdiv|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+456|vp.floor|o|k0:4096 k1:0 k5:0 i1 i32|1
+457|vp.fma|o|k0:4096 k1:0 k1:0 k1:0 k5:0 i1 i32|1
+458|vp.fmul|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+459|vp.fmuladd|o|k0:4096 k1:0 k1:0 k1:0 k5:0 i1 i32|1
+460|vp.fneg|o|k0:4096 k1:0 k5:0 i1 i32|1
+461|vp.fpext|o|k0:4608 k0:4609 k5:0 i1 i32|1
+462|vp.fptosi|o|k0:4352 k0:4609 k5:0 i1 i32|1
+463|vp.fptoui|o|k0:4352 k0:4609 k5:0 i1 i32|1
+464|vp.fptrunc|o|k0:4608 k0:4609 k5:0 i1 i32|1
+465|vp.frem|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+466|vp.fshl|o|k0:4096 k1:0 k1:0 k1:0 k5:0 i1 i32|1
+467|vp.fshr|o|k0:4096 k1:0 k1:0 k1:0 k5:0 i1 i32|1
+468|vp.fsub|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+469|vp.gather|o|k0:4096 k10:1 k5:0 i1 i32|32
+470|vp.icmp|o|k5:0 i1 k0:4096 k1:0 M k5:0 i1 i32|1
+471|vp.inttoptr|o|k0:4864 k0:4353 k5:0 i1 i32|1
+472|vp.is.fpclass|o|k5:0 i1 k0:4096 i32 k5:0 i1 i32|1,0,0,2,0,0
+473|vp.llrint|o|k0:4352 k0:4609 k5:0 i1 i32|1
+474|vp.load|o|k0:4096 k0:8961 k5:0 i1 i32|4,0,20,0,0
+475|vp.load.ff|o|s2 k0:4096 i32 k0:8961 k5:0 i1 i32|4,0,20,0,0
+476|vp.lrint|o|k0:4352 k0:4609 k5:0 i1 i32|1
+477|vp.lshr|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+478|vp.maximum|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+479|vp.maxnum|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+480|vp.merge|o|k0:4096 k5:0 i1 k1:0 k1:0 i32|1
+481|vp.minimum|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+482|vp.minnum|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+483|vp.mul|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+484|vp.nearbyint|o|k0:4096 k1:0 k5:0 i1 i32|1
+485|vp.or|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+486|vp.ptrtoint|o|k0:4352 k0:4865 k5:0 i1 i32|1
+487|vp.reduce.add|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+488|vp.reduce.and|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+489|vp.reduce.fadd|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+490|vp.reduce.fmax|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+491|vp.reduce.fmaximum|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+492|vp.reduce.fmin|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+493|vp.reduce.fminimum|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+494|vp.reduce.fmul|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+495|vp.reduce.mul|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+496|vp.reduce.or|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+497|vp.reduce.smax|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+498|vp.reduce.smin|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+499|vp.reduce.umax|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+500|vp.reduce.umin|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+501|vp.reduce.xor|o|k6:0 k6:0 k0:4096 k5:0 i1 i32|1
+502|vp.rint|o|k0:4096 k1:0 k5:0 i1 i32|1
+503|vp.round|o|k0:4096 k1:0 k5:0 i1 i32|1
+504|vp.roundeven|o|k0:4096 k1:0 k5:0 i1 i32|1
+505|vp.roundtozero|o|k0:4096 k1:0 k5:0 i1 i32|1
+506|vp.sadd.sat|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+507|vp.scatter|o|v k0:4096 k10:1 k5:0 i1 i32|10
+508|vp.sdiv|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|3
+509|vp.select|o|k0:4096 k5:0 i1 k1:0 k1:0 i32|1
+510|vp.sext|o|k0:4352 k0:4353 k5:0 i1 i32|1
+511|vp.shl|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+512|vp.sitofp|o|k0:4608 k0:4353 k5:0 i1 i32|1
+513|vp.smax|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+514|vp.smin|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+515|vp.sqrt|o|k0:4096 k1:0 k5:0 i1 i32|1
+516|vp.srem|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|3
+517|vp.ssub.sat|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+518|vp.store|o|v k0:4096 k0:8961 k5:0 i1 i32|25,0,0,20,0,0
+519|vp.sub|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+520|vp.trunc|o|k0:4352 k0:4353 k5:0 i1 i32|1
+521|vp.uadd.sat|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+522|vp.udiv|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|3
+523|vp.uitofp|o|k0:4608 k0:4353 k5:0 i1 i32|1
+524|vp.umax|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+525|vp.umin|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+526|vp.urem|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|3
+527|vp.usub.sat|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+528|vp.xor|o|k0:4096 k1:0 k1:0 k5:0 i1 i32|1
+529|vp.zext|o|k0:4352 k0:4353 k5:0 i1 i32|1
+530|vscale|o|k0:256|1
+531|write_register|o|v M k0:256|45
+532|write_volatile_register|o|v M k0:256|8
+533|xray.customevent||v p0 i64|46,0,17,0
+534|xray.typedevent||v i64 p0 i64|46,0,0,17,0
+14686|x86.aadd32||v p0 i32|16
+14687|x86.aadd64||v p0 i64|16
+14688|x86.aand32||v p0 i32|16
+14689|x86.aand64||v p0 i64|16
+14690|x86.addcarry.32||s2 i8 i32 i8 i32 i32|3
+14691|x86.addcarry.64||s2 i8 i64 i8 i64 i64|3
+14692|x86.aesdec128kl||s2 i8 V2 i64 V2 i64 p0|8
+14693|x86.aesdec256kl||s2 i8 V2 i64 V2 i64 p0|8
+14694|x86.aesdecwide128kl||s9 i8 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 p0 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64|8
+14695|x86.aesdecwide256kl||s9 i8 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 p0 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64|8
+14696|x86.aesenc128kl||s2 i8 V2 i64 V2 i64 p0|8
+14697|x86.aesenc256kl||s2 i8 V2 i64 V2 i64 p0|8
+14698|x86.aesencwide128kl||s9 i8 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 p0 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64|8
+14699|x86.aesencwide256kl||s9 i8 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 p0 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64|8
+14700|x86.aesni.aesdec||V2 i64 V2 i64 V2 i64|3
+14701|x86.aesni.aesdec.256||V4 i64 V4 i64 V4 i64|3
+14702|x86.aesni.aesdec.512||V8 i64 V8 i64 V8 i64|3
+14703|x86.aesni.aesdeclast||V2 i64 V2 i64 V2 i64|3
+14704|x86.aesni.aesdeclast.256||V4 i64 V4 i64 V4 i64|3
+14705|x86.aesni.aesdeclast.512||V8 i64 V8 i64 V8 i64|3
+14706|x86.aesni.aesenc||V2 i64 V2 i64 V2 i64|3
+14707|x86.aesni.aesenc.256||V4 i64 V4 i64 V4 i64|3
+14708|x86.aesni.aesenc.512||V8 i64 V8 i64 V8 i64|3
+14709|x86.aesni.aesenclast||V2 i64 V2 i64 V2 i64|3
+14710|x86.aesni.aesenclast.256||V4 i64 V4 i64 V4 i64|3
+14711|x86.aesni.aesenclast.512||V8 i64 V8 i64 V8 i64|3
+14712|x86.aesni.aesimc||V2 i64 V2 i64|3
+14713|x86.aesni.aeskeygenassist||V2 i64 V2 i64 i8|3,0,0,2
+14714|x86.aor32||v p0 i32|16
+14715|x86.aor64||v p0 i64|16
+14716|x86.atomic.add.cc|o|i8 p0 k0:256 i32|8,0,0,0,2
+14717|x86.atomic.and.cc|o|i8 p0 k0:256 i32|8,0,0,0,2
+14718|x86.atomic.btc|o|k0:256 p0 i8|8,0,0,2
+14719|x86.atomic.btc.rm|o|i8 p0 k0:256|8
+14720|x86.atomic.btr|o|k0:256 p0 i8|8,0,0,2
+14721|x86.atomic.btr.rm|o|i8 p0 k0:256|8
+14722|x86.atomic.bts|o|k0:256 p0 i8|8,0,0,2
+14723|x86.atomic.bts.rm|o|i8 p0 k0:256|8
+14724|x86.atomic.or.cc|o|i8 p0 k0:256 i32|8,0,0,0,2
+14725|x86.atomic.sub.cc|o|i8 p0 k0:256 i32|8,0,0,0,2
+14726|x86.atomic.xor.cc|o|i8 p0 k0:256 i32|8,0,0,0,2
+14727|x86.avx.addsub.pd.256||V4 d V4 d V4 d|3
+14728|x86.avx.addsub.ps.256||V8 f V8 f V8 f|3
+14729|x86.avx.blendv.pd.256||V4 d V4 d V4 d V4 d|3
+14730|x86.avx.blendv.ps.256||V8 f V8 f V8 f V8 f|3
+14731|x86.avx.cmp.pd.256||V4 d V4 d V4 d i8|3,0,0,0,2
+14732|x86.avx.cmp.ps.256||V8 f V8 f V8 f i8|3,0,0,0,2
+14733|x86.avx.cvt.pd2.ps.256||V4 f V4 d|3
+14734|x86.avx.cvt.pd2dq.256||V4 i32 V4 d|3
+14735|x86.avx.cvt.ps2dq.256||V8 i32 V8 f|3
+14736|x86.avx.cvtt.pd2dq.256||V4 i32 V4 d|3
+14737|x86.avx.cvtt.ps2dq.256||V8 i32 V8 f|3
+14738|x86.avx.dp.ps.256||V8 f V8 f V8 f i8|3,0,0,0,2
+14739|x86.avx.hadd.pd.256||V4 d V4 d V4 d|3
+14740|x86.avx.hadd.ps.256||V8 f V8 f V8 f|3
+14741|x86.avx.hsub.pd.256||V4 d V4 d V4 d|3
+14742|x86.avx.hsub.ps.256||V8 f V8 f V8 f|3
+14743|x86.avx.ldu.dq.256||V32 i8 p0|32
+14744|x86.avx.maskload.pd||V2 d p0 V2 i64|4
+14745|x86.avx.maskload.pd.256||V4 d p0 V4 i64|4
+14746|x86.avx.maskload.ps||V4 f p0 V4 i32|4
+14747|x86.avx.maskload.ps.256||V8 f p0 V8 i32|4
+14748|x86.avx.maskstore.pd||v p0 V2 i64 V2 d|16
+14749|x86.avx.maskstore.pd.256||v p0 V4 i64 V4 d|16
+14750|x86.avx.maskstore.ps||v p0 V4 i32 V4 f|16
+14751|x86.avx.maskstore.ps.256||v p0 V8 i32 V8 f|16
+14752|x86.avx.max.pd.256||V4 d V4 d V4 d|3
+14753|x86.avx.max.ps.256||V8 f V8 f V8 f|3
+14754|x86.avx.min.pd.256||V4 d V4 d V4 d|3
+14755|x86.avx.min.ps.256||V8 f V8 f V8 f|3
+14756|x86.avx.movmsk.pd.256||i32 V4 d|3
+14757|x86.avx.movmsk.ps.256||i32 V8 f|3
+14758|x86.avx.ptestc.256||i32 V4 i64 V4 i64|3
+14759|x86.avx.ptestnzc.256||i32 V4 i64 V4 i64|3
+14760|x86.avx.ptestz.256||i32 V4 i64 V4 i64|3
+14761|x86.avx.rcp.ps.256||V8 f V8 f|3
+14762|x86.avx.round.pd.256||V4 d V4 d i32|3,0,0,2
+14763|x86.avx.round.ps.256||V8 f V8 f i32|3,0,0,2
+14764|x86.avx.rsqrt.ps.256||V8 f V8 f|3
+14765|x86.avx.vpermilvar.pd||V2 d V2 d V2 i64|3
+14766|x86.avx.vpermilvar.pd.256||V4 d V4 d V4 i64|3
+14767|x86.avx.vpermilvar.ps||V4 f V4 f V4 i32|3
+14768|x86.avx.vpermilvar.ps.256||V8 f V8 f V8 i32|3
+14769|x86.avx.vtestc.pd||i32 V2 d V2 d|3
+14770|x86.avx.vtestc.pd.256||i32 V4 d V4 d|3
+14771|x86.avx.vtestc.ps||i32 V4 f V4 f|3
+14772|x86.avx.vtestc.ps.256||i32 V8 f V8 f|3
+14773|x86.avx.vtestnzc.pd||i32 V2 d V2 d|3
+14774|x86.avx.vtestnzc.pd.256||i32 V4 d V4 d|3
+14775|x86.avx.vtestnzc.ps||i32 V4 f V4 f|3
+14776|x86.avx.vtestnzc.ps.256||i32 V8 f V8 f|3
+14777|x86.avx.vtestz.pd||i32 V2 d V2 d|3
+14778|x86.avx.vtestz.pd.256||i32 V4 d V4 d|3
+14779|x86.avx.vtestz.ps||i32 V4 f V4 f|3
+14780|x86.avx.vtestz.ps.256||i32 V8 f V8 f|3
+14781|x86.avx.vzeroall||v|8
+14782|x86.avx.vzeroupper||v|8
+14783|x86.avx10.fpclass.bf16.128||V8 i1 V8 b i32|3,0,0,2
+14784|x86.avx10.fpclass.bf16.256||V16 i1 V16 b i32|3,0,0,2
+14785|x86.avx10.fpclass.bf16.512||V32 i1 V32 b i32|3,0,0,2
+14786|x86.avx10.mask.getexp.bf16.128||V8 b V8 b V8 b i8|3
+14787|x86.avx10.mask.getexp.bf16.256||V16 b V16 b V16 b i16|3
+14788|x86.avx10.mask.getexp.bf16.512||V32 b V32 b V32 b i32|3
+14789|x86.avx10.mask.getmant.bf16.128||V8 b V8 b i32 V8 b i8|3,0,0,2,0,0
+14790|x86.avx10.mask.getmant.bf16.256||V16 b V16 b i32 V16 b i16|3,0,0,2,0,0
+14791|x86.avx10.mask.getmant.bf16.512||V32 b V32 b i32 V32 b i32|3,0,0,2,0,0
+14792|x86.avx10.mask.rcp.bf16.128||V8 b V8 b V8 b i8|3
+14793|x86.avx10.mask.rcp.bf16.256||V16 b V16 b V16 b i16|3
+14794|x86.avx10.mask.rcp.bf16.512||V32 b V32 b V32 b i32|3
+14795|x86.avx10.mask.reduce.bf16.128||V8 b V8 b i32 V8 b i8|3,0,0,2,0,0
+14796|x86.avx10.mask.reduce.bf16.256||V16 b V16 b i32 V16 b i16|3,0,0,2,0,0
+14797|x86.avx10.mask.reduce.bf16.512||V32 b V32 b i32 V32 b i32|3,0,0,2,0,0
+14798|x86.avx10.mask.rndscale.bf16.128||V8 b V8 b i32 V8 b i8|3,0,0,2,0,0
+14799|x86.avx10.mask.rndscale.bf16.256||V16 b V16 b i32 V16 b i16|3,0,0,2,0,0
+14800|x86.avx10.mask.rndscale.bf16.512||V32 b V32 b i32 V32 b i32|3,0,0,2,0,0
+14801|x86.avx10.mask.rsqrt.bf16.128||V8 b V8 b V8 b i8|3
+14802|x86.avx10.mask.rsqrt.bf16.256||V16 b V16 b V16 b i16|3
+14803|x86.avx10.mask.rsqrt.bf16.512||V32 b V32 b V32 b i32|3
+14804|x86.avx10.mask.scalef.bf16.128||V8 b V8 b V8 b V8 b i8|3
+14805|x86.avx10.mask.scalef.bf16.256||V16 b V16 b V16 b V16 b i16|3
+14806|x86.avx10.mask.scalef.bf16.512||V32 b V32 b V32 b V32 b i32|3
+14807|x86.avx10.mask.vcvt2ps2phx.128||V8 h V4 f V4 f V8 h i8|3
+14808|x86.avx10.mask.vcvt2ps2phx.256||V16 h V8 f V8 f V16 h i16|3
+14809|x86.avx10.mask.vcvt2ps2phx.512||V32 h V16 f V16 f V32 h i32 i32|3,0,0,0,0,0,2
+14810|x86.avx10.mask.vcvtbiasph2bf8128||V16 i8 V16 i8 V8 h V16 i8 i8|3
+14811|x86.avx10.mask.vcvtbiasph2bf8256||V16 i8 V32 i8 V16 h V16 i8 i16|3
+14812|x86.avx10.mask.vcvtbiasph2bf8512||V32 i8 V64 i8 V32 h V32 i8 i32|3
+14813|x86.avx10.mask.vcvtbiasph2bf8s128||V16 i8 V16 i8 V8 h V16 i8 i8|3
+14814|x86.avx10.mask.vcvtbiasph2bf8s256||V16 i8 V32 i8 V16 h V16 i8 i16|3
+14815|x86.avx10.mask.vcvtbiasph2bf8s512||V32 i8 V64 i8 V32 h V32 i8 i32|3
+14816|x86.avx10.mask.vcvtbiasph2hf8128||V16 i8 V16 i8 V8 h V16 i8 i8|3
+14817|x86.avx10.mask.vcvtbiasph2hf8256||V16 i8 V32 i8 V16 h V16 i8 i16|3
+14818|x86.avx10.mask.vcvtbiasph2hf8512||V32 i8 V64 i8 V32 h V32 i8 i32|3
+14819|x86.avx10.mask.vcvtbiasph2hf8s128||V16 i8 V16 i8 V8 h V16 i8 i8|3
+14820|x86.avx10.mask.vcvtbiasph2hf8s256||V16 i8 V32 i8 V16 h V16 i8 i16|3
+14821|x86.avx10.mask.vcvtbiasph2hf8s512||V32 i8 V64 i8 V32 h V32 i8 i32|3
+14822|x86.avx10.mask.vcvthf82ph128||V8 h V16 i8 V8 h i8|3
+14823|x86.avx10.mask.vcvthf82ph256||V16 h V16 i8 V16 h i16|3
+14824|x86.avx10.mask.vcvthf82ph512||V32 h V32 i8 V32 h i32|3
+14825|x86.avx10.mask.vcvtph2bf8128||V16 i8 V8 h V16 i8 i8|3
+14826|x86.avx10.mask.vcvtph2bf8256||V16 i8 V16 h V16 i8 i16|3
+14827|x86.avx10.mask.vcvtph2bf8512||V32 i8 V32 h V32 i8 i32|3
+14828|x86.avx10.mask.vcvtph2bf8s128||V16 i8 V8 h V16 i8 i8|3
+14829|x86.avx10.mask.vcvtph2bf8s256||V16 i8 V16 h V16 i8 i16|3
+14830|x86.avx10.mask.vcvtph2bf8s512||V32 i8 V32 h V32 i8 i32|3
+14831|x86.avx10.mask.vcvtph2hf8128||V16 i8 V8 h V16 i8 i8|3
+14832|x86.avx10.mask.vcvtph2hf8256||V16 i8 V16 h V16 i8 i16|3
+14833|x86.avx10.mask.vcvtph2hf8512||V32 i8 V32 h V32 i8 i32|3
+14834|x86.avx10.mask.vcvtph2hf8s128||V16 i8 V8 h V16 i8 i8|3
+14835|x86.avx10.mask.vcvtph2hf8s256||V16 i8 V16 h V16 i8 i16|3
+14836|x86.avx10.mask.vcvtph2hf8s512||V32 i8 V32 h V32 i8 i32|3
+14837|x86.avx10.mask.vcvtph2ibs128||V8 i16 V8 h V8 i16 i8|3
+14838|x86.avx10.mask.vcvtph2ibs256||V16 i16 V16 h V16 i16 i16|3
+14839|x86.avx10.mask.vcvtph2ibs512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+14840|x86.avx10.mask.vcvtph2iubs128||V8 i16 V8 h V8 i16 i8|3
+14841|x86.avx10.mask.vcvtph2iubs256||V16 i16 V16 h V16 i16 i16|3
+14842|x86.avx10.mask.vcvtph2iubs512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+14843|x86.avx10.mask.vcvtps2ibs128||V4 i32 V4 f V4 i32 i8|3
+14844|x86.avx10.mask.vcvtps2ibs256||V8 i32 V8 f V8 i32 i8|3
+14845|x86.avx10.mask.vcvtps2ibs512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+14846|x86.avx10.mask.vcvtps2iubs128||V4 i32 V4 f V4 i32 i8|3
+14847|x86.avx10.mask.vcvtps2iubs256||V8 i32 V8 f V8 i32 i8|3
+14848|x86.avx10.mask.vcvtps2iubs512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+14849|x86.avx10.mask.vcvttpd2dqs.128||V4 i32 V2 d V4 i32 i8|3
+14850|x86.avx10.mask.vcvttpd2dqs.256||V4 i32 V4 d V4 i32 i8|3
+14851|x86.avx10.mask.vcvttpd2dqs.round.512||V8 i32 V8 d V8 i32 i8 i32|3,0,0,0,0,2
+14852|x86.avx10.mask.vcvttpd2qqs.128||V2 i64 V2 d V2 i64 i8|3
+14853|x86.avx10.mask.vcvttpd2qqs.256||V4 i64 V4 d V4 i64 i8|3
+14854|x86.avx10.mask.vcvttpd2qqs.round.512||V8 i64 V8 d V8 i64 i8 i32|3,0,0,0,0,2
+14855|x86.avx10.mask.vcvttpd2udqs.128||V4 i32 V2 d V4 i32 i8|3
+14856|x86.avx10.mask.vcvttpd2udqs.256||V4 i32 V4 d V4 i32 i8|3
+14857|x86.avx10.mask.vcvttpd2udqs.round.512||V8 i32 V8 d V8 i32 i8 i32|3,0,0,0,0,2
+14858|x86.avx10.mask.vcvttpd2uqqs.128||V2 i64 V2 d V2 i64 i8|3
+14859|x86.avx10.mask.vcvttpd2uqqs.256||V4 i64 V4 d V4 i64 i8|3
+14860|x86.avx10.mask.vcvttpd2uqqs.round.512||V8 i64 V8 d V8 i64 i8 i32|3,0,0,0,0,2
+14861|x86.avx10.mask.vcvttph2ibs128||V8 i16 V8 h V8 i16 i8|3
+14862|x86.avx10.mask.vcvttph2ibs256||V16 i16 V16 h V16 i16 i16|3
+14863|x86.avx10.mask.vcvttph2ibs512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+14864|x86.avx10.mask.vcvttph2iubs128||V8 i16 V8 h V8 i16 i8|3
+14865|x86.avx10.mask.vcvttph2iubs256||V16 i16 V16 h V16 i16 i16|3
+14866|x86.avx10.mask.vcvttph2iubs512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+14867|x86.avx10.mask.vcvttps2dqs.128||V4 i32 V4 f V4 i32 i8|3
+14868|x86.avx10.mask.vcvttps2dqs.256||V8 i32 V8 f V8 i32 i8|3
+14869|x86.avx10.mask.vcvttps2dqs.round.512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+14870|x86.avx10.mask.vcvttps2ibs128||V4 i32 V4 f V4 i32 i8|3
+14871|x86.avx10.mask.vcvttps2ibs256||V8 i32 V8 f V8 i32 i8|3
+14872|x86.avx10.mask.vcvttps2ibs512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+14873|x86.avx10.mask.vcvttps2iubs128||V4 i32 V4 f V4 i32 i8|3
+14874|x86.avx10.mask.vcvttps2iubs256||V8 i32 V8 f V8 i32 i8|3
+14875|x86.avx10.mask.vcvttps2iubs512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+14876|x86.avx10.mask.vcvttps2qqs.128||V2 i64 V4 f V2 i64 i8|3
+14877|x86.avx10.mask.vcvttps2qqs.256||V4 i64 V4 f V4 i64 i8|3
+14878|x86.avx10.mask.vcvttps2qqs.round.512||V8 i64 V8 f V8 i64 i8 i32|3,0,0,0,0,2
+14879|x86.avx10.mask.vcvttps2udqs.128||V4 i32 V4 f V4 i32 i8|3
+14880|x86.avx10.mask.vcvttps2udqs.256||V8 i32 V8 f V8 i32 i8|3
+14881|x86.avx10.mask.vcvttps2udqs.round.512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+14882|x86.avx10.mask.vcvttps2uqqs.128||V2 i64 V4 f V2 i64 i8|3
+14883|x86.avx10.mask.vcvttps2uqqs.256||V4 i64 V4 f V4 i64 i8|3
+14884|x86.avx10.mask.vcvttps2uqqs.round.512||V8 i64 V8 f V8 i64 i8 i32|3,0,0,0,0,2
+14885|x86.avx10.mask.vminmaxpd.round||V8 d V8 d V8 d i32 V8 d i8 i32|3,0,0,0,2,0,0,2
+14886|x86.avx10.mask.vminmaxpd128||V2 d V2 d V2 d i32 V2 d i8|3,0,0,0,2,0,0
+14887|x86.avx10.mask.vminmaxpd256||V4 d V4 d V4 d i32 V4 d i8|3,0,0,0,2,0,0
+14888|x86.avx10.mask.vminmaxph.round||V32 h V32 h V32 h i32 V32 h i32 i32|3,0,0,0,2,0,0,2
+14889|x86.avx10.mask.vminmaxph128||V8 h V8 h V8 h i32 V8 h i8|3,0,0,0,2,0,0
+14890|x86.avx10.mask.vminmaxph256||V16 h V16 h V16 h i32 V16 h i16|3,0,0,0,2,0,0
+14891|x86.avx10.mask.vminmaxps.round||V16 f V16 f V16 f i32 V16 f i16 i32|3,0,0,0,2,0,0,2
+14892|x86.avx10.mask.vminmaxps128||V4 f V4 f V4 f i32 V4 f i8|3,0,0,0,2,0,0
+14893|x86.avx10.mask.vminmaxps256||V8 f V8 f V8 f i32 V8 f i8|3,0,0,0,2,0,0
+14894|x86.avx10.mask.vminmaxsd.round||V2 d V2 d V2 d i32 V2 d i8 i32|3,0,0,0,2,0,0,2
+14895|x86.avx10.mask.vminmaxsh.round||V8 h V8 h V8 h i32 V8 h i8 i32|3,0,0,0,2,0,0,2
+14896|x86.avx10.mask.vminmaxss.round||V4 f V4 f V4 f i32 V4 f i8 i32|3,0,0,0,2,0,0,2
+14897|x86.avx10.vaddbf16128||V8 b V8 b V8 b|3
+14898|x86.avx10.vaddbf16256||V16 b V16 b V16 b|3
+14899|x86.avx10.vaddbf16512||V32 b V32 b V32 b|3
+14900|x86.avx10.vaddpd256||V4 d V4 d V4 d i32|3,0,0,0,2
+14901|x86.avx10.vaddph256||V16 h V16 h V16 h i32|3,0,0,0,2
+14902|x86.avx10.vaddps256||V8 f V8 f V8 f i32|3,0,0,0,2
+14903|x86.avx10.vcomisbf16eq||i32 V8 b V8 b|3
+14904|x86.avx10.vcomisbf16ge||i32 V8 b V8 b|3
+14905|x86.avx10.vcomisbf16gt||i32 V8 b V8 b|3
+14906|x86.avx10.vcomisbf16le||i32 V8 b V8 b|3
+14907|x86.avx10.vcomisbf16lt||i32 V8 b V8 b|3
+14908|x86.avx10.vcomisbf16neq||i32 V8 b V8 b|3
+14909|x86.avx10.vcvt2ph2bf8128||V16 i8 V8 h V8 h|3
+14910|x86.avx10.vcvt2ph2bf8256||V32 i8 V16 h V16 h|3
+14911|x86.avx10.vcvt2ph2bf8512||V64 i8 V32 h V32 h|3
+14912|x86.avx10.vcvt2ph2bf8s128||V16 i8 V8 h V8 h|3
+14913|x86.avx10.vcvt2ph2bf8s256||V32 i8 V16 h V16 h|3
+14914|x86.avx10.vcvt2ph2bf8s512||V64 i8 V32 h V32 h|3
+14915|x86.avx10.vcvt2ph2hf8128||V16 i8 V8 h V8 h|3
+14916|x86.avx10.vcvt2ph2hf8256||V32 i8 V16 h V16 h|3
+14917|x86.avx10.vcvt2ph2hf8512||V64 i8 V32 h V32 h|3
+14918|x86.avx10.vcvt2ph2hf8s128||V16 i8 V8 h V8 h|3
+14919|x86.avx10.vcvt2ph2hf8s256||V32 i8 V16 h V16 h|3
+14920|x86.avx10.vcvt2ph2hf8s512||V64 i8 V32 h V32 h|3
+14921|x86.avx10.vcvtbf162ibs128||V8 i16 V8 b|3
+14922|x86.avx10.vcvtbf162ibs256||V16 i16 V16 b|3
+14923|x86.avx10.vcvtbf162ibs512||V32 i16 V32 b|3
+14924|x86.avx10.vcvtbf162iubs128||V8 i16 V8 b|3
+14925|x86.avx10.vcvtbf162iubs256||V16 i16 V16 b|3
+14926|x86.avx10.vcvtbf162iubs512||V32 i16 V32 b|3
+14927|x86.avx10.vcvttbf162ibs128||V8 i16 V8 b|3
+14928|x86.avx10.vcvttbf162ibs256||V16 i16 V16 b|3
+14929|x86.avx10.vcvttbf162ibs512||V32 i16 V32 b|3
+14930|x86.avx10.vcvttbf162iubs128||V8 i16 V8 b|3
+14931|x86.avx10.vcvttbf162iubs256||V16 i16 V16 b|3
+14932|x86.avx10.vcvttbf162iubs512||V32 i16 V32 b|3
+14933|x86.avx10.vcvttsd2sis||i32 V2 d i32|3,0,0,2
+14934|x86.avx10.vcvttsd2sis64||i64 V2 d i32|3,0,0,2
+14935|x86.avx10.vcvttsd2usis||i32 V2 d i32|3,0,0,2
+14936|x86.avx10.vcvttsd2usis64||i64 V2 d i32|3,0,0,2
+14937|x86.avx10.vcvttss2sis||i32 V4 f i32|3,0,0,2
+14938|x86.avx10.vcvttss2sis64||i64 V4 f i32|3,0,0,2
+14939|x86.avx10.vcvttss2usis||i32 V4 f i32|3,0,0,2
+14940|x86.avx10.vcvttss2usis64||i64 V4 f i32|3,0,0,2
+14941|x86.avx10.vdivbf16128||V8 b V8 b V8 b|3
+14942|x86.avx10.vdivbf16256||V16 b V16 b V16 b|3
+14943|x86.avx10.vdivbf16512||V32 b V32 b V32 b|3
+14944|x86.avx10.vdpphps.128||V4 f V4 f V8 h V8 h|3
+14945|x86.avx10.vdpphps.256||V8 f V8 f V16 h V16 h|3
+14946|x86.avx10.vdpphps.512||V16 f V16 f V32 h V32 h|3
+14947|x86.avx10.vfmadd132bf16128||V8 b V8 b V8 b V8 b|3
+14948|x86.avx10.vfmadd132bf16256||V16 b V16 b V16 b V16 b|3
+14949|x86.avx10.vfmadd132bf16512||V32 b V32 b V32 b V32 b|3
+14950|x86.avx10.vfmadd213bf16128||V8 b V8 b V8 b V8 b|3
+14951|x86.avx10.vfmadd213bf16256||V16 b V16 b V16 b V16 b|3
+14952|x86.avx10.vfmadd231bf16128||V8 b V8 b V8 b V8 b|3
+14953|x86.avx10.vfmadd231bf16256||V16 b V16 b V16 b V16 b|3
+14954|x86.avx10.vfmadd231bf16512||V32 b V32 b V32 b V32 b|3
+14955|x86.avx10.vfmsub132bf16128||V8 b V8 b V8 b V8 b|3
+14956|x86.avx10.vfmsub132bf16256||V16 b V16 b V16 b V16 b|3
+14957|x86.avx10.vfmsub132bf16512||V32 b V32 b V32 b V32 b|3
+14958|x86.avx10.vfmsub213bf16128||V8 b V8 b V8 b V8 b|3
+14959|x86.avx10.vfmsub213bf16256||V16 b V16 b V16 b V16 b|3
+14960|x86.avx10.vfmsub213bf16512||V32 b V32 b V32 b V32 b|3
+14961|x86.avx10.vfmsub231bf16128||V8 b V8 b V8 b V8 b|3
+14962|x86.avx10.vfmsub231bf16256||V16 b V16 b V16 b V16 b|3
+14963|x86.avx10.vfmsub231bf16512||V32 b V32 b V32 b V32 b|3
+14964|x86.avx10.vfnmadd132bf16128||V8 b V8 b V8 b V8 b|3
+14965|x86.avx10.vfnmadd132bf16256||V16 b V16 b V16 b V16 b|3
+14966|x86.avx10.vfnmadd132bf16512||V32 b V32 b V32 b V32 b|3
+14967|x86.avx10.vfnmadd213bf16128||V8 b V8 b V8 b V8 b|3
+14968|x86.avx10.vfnmadd213bf16256||V16 b V16 b V16 b V16 b|3
+14969|x86.avx10.vfnmadd213bf16512||V32 b V32 b V32 b V32 b|3
+14970|x86.avx10.vfnmadd231bf16128||V8 b V8 b V8 b V8 b|3
+14971|x86.avx10.vfnmadd231bf16256||V16 b V16 b V16 b V16 b|3
+14972|x86.avx10.vfnmadd231bf16512||V32 b V32 b V32 b V32 b|3
+14973|x86.avx10.vfnmsub132bf16128||V8 b V8 b V8 b V8 b|3
+14974|x86.avx10.vfnmsub132bf16256||V16 b V16 b V16 b V16 b|3
+14975|x86.avx10.vfnmsub132bf16512||V32 b V32 b V32 b V32 b|3
+14976|x86.avx10.vfnmsub213bf16128||V8 b V8 b V8 b V8 b|3
+14977|x86.avx10.vfnmsub213bf16256||V16 b V16 b V16 b V16 b|3
+14978|x86.avx10.vfnmsub213bf16512||V32 b V32 b V32 b V32 b|3
+14979|x86.avx10.vfnmsub231bf16128||V8 b V8 b V8 b V8 b|3
+14980|x86.avx10.vfnmsub231bf16256||V16 b V16 b V16 b V16 b|3
+14981|x86.avx10.vfnmsub231bf16512||V32 b V32 b V32 b V32 b|3
+14982|x86.avx10.vmaxbf16128||V8 b V8 b V8 b|3
+14983|x86.avx10.vmaxbf16256||V16 b V16 b V16 b|3
+14984|x86.avx10.vmaxbf16512||V32 b V32 b V32 b|3
+14985|x86.avx10.vminbf16128||V8 b V8 b V8 b|3
+14986|x86.avx10.vminbf16256||V16 b V16 b V16 b|3
+14987|x86.avx10.vminbf16512||V32 b V32 b V32 b|3
+14988|x86.avx10.vminmaxbf16128||V8 b V8 b V8 b i32|3,0,0,0,2
+14989|x86.avx10.vminmaxbf16256||V16 b V16 b V16 b i32|3,0,0,0,2
+14990|x86.avx10.vminmaxbf16512||V32 b V32 b V32 b i32|3,0,0,0,2
+14991|x86.avx10.vminmaxpd128||V2 d V2 d V2 d i32|3,0,0,0,2
+14992|x86.avx10.vminmaxpd256||V4 d V4 d V4 d i32|3,0,0,0,2
+14993|x86.avx10.vminmaxph128||V8 h V8 h V8 h i32|3,0,0,0,2
+14994|x86.avx10.vminmaxph256||V16 h V16 h V16 h i32|3,0,0,0,2
+14995|x86.avx10.vminmaxps128||V4 f V4 f V4 f i32|3,0,0,0,2
+14996|x86.avx10.vminmaxps256||V8 f V8 f V8 f i32|3,0,0,0,2
+14997|x86.avx10.vmovrsb128||V16 i8 p0|32
+14998|x86.avx10.vmovrsb256||V32 i8 p0|32
+14999|x86.avx10.vmovrsb512||V64 i8 p0|32
+15000|x86.avx10.vmovrsd128||V4 i32 p0|32
+15001|x86.avx10.vmovrsd256||V8 i32 p0|32
+15002|x86.avx10.vmovrsd512||V16 i32 p0|32
+15003|x86.avx10.vmovrsq128||V2 i64 p0|32
+15004|x86.avx10.vmovrsq256||V4 i64 p0|32
+15005|x86.avx10.vmovrsq512||V8 i64 p0|32
+15006|x86.avx10.vmovrsw128||V8 i16 p0|32
+15007|x86.avx10.vmovrsw256||V16 i16 p0|32
+15008|x86.avx10.vmovrsw512||V32 i16 p0|32
+15009|x86.avx10.vmpsadbw.512||V32 i16 V64 i8 V64 i8 i8|3,0,0,0,2
+15010|x86.avx10.vmulbf16128||V8 b V8 b V8 b|3
+15011|x86.avx10.vmulbf16256||V16 b V16 b V16 b|3
+15012|x86.avx10.vmulbf16512||V32 b V32 b V32 b|3
+15013|x86.avx10.vpdpbssd.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15014|x86.avx10.vpdpbssds.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15015|x86.avx10.vpdpbsud.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15016|x86.avx10.vpdpbsuds.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15017|x86.avx10.vpdpbuud.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15018|x86.avx10.vpdpbuuds.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15019|x86.avx10.vpdpwsud.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15020|x86.avx10.vpdpwsuds.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15021|x86.avx10.vpdpwusd.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15022|x86.avx10.vpdpwusds.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15023|x86.avx10.vpdpwuud.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15024|x86.avx10.vpdpwuuds.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15025|x86.avx10.vsubbf16128||V8 b V8 b V8 b|3
+15026|x86.avx10.vsubbf16256||V16 b V16 b V16 b|3
+15027|x86.avx10.vsubbf16512||V32 b V32 b V32 b|3
+15028|x86.avx2.gather.d.d||V4 i32 V4 i32 p0 V4 i32 V4 i32 i8|32,0,0,0,0,0,2
+15029|x86.avx2.gather.d.d.256||V8 i32 V8 i32 p0 V8 i32 V8 i32 i8|32,0,0,0,0,0,2
+15030|x86.avx2.gather.d.pd||V2 d V2 d p0 V4 i32 V2 d i8|32,0,0,0,0,0,2
+15031|x86.avx2.gather.d.pd.256||V4 d V4 d p0 V4 i32 V4 d i8|32,0,0,0,0,0,2
+15032|x86.avx2.gather.d.ps||V4 f V4 f p0 V4 i32 V4 f i8|32,0,0,0,0,0,2
+15033|x86.avx2.gather.d.ps.256||V8 f V8 f p0 V8 i32 V8 f i8|32,0,0,0,0,0,2
+15034|x86.avx2.gather.d.q||V2 i64 V2 i64 p0 V4 i32 V2 i64 i8|32,0,0,0,0,0,2
+15035|x86.avx2.gather.d.q.256||V4 i64 V4 i64 p0 V4 i32 V4 i64 i8|32,0,0,0,0,0,2
+15036|x86.avx2.gather.q.d||V4 i32 V4 i32 p0 V2 i64 V4 i32 i8|32,0,0,0,0,0,2
+15037|x86.avx2.gather.q.d.256||V4 i32 V4 i32 p0 V4 i64 V4 i32 i8|32,0,0,0,0,0,2
+15038|x86.avx2.gather.q.pd||V2 d V2 d p0 V2 i64 V2 d i8|32,0,0,0,0,0,2
+15039|x86.avx2.gather.q.pd.256||V4 d V4 d p0 V4 i64 V4 d i8|32,0,0,0,0,0,2
+15040|x86.avx2.gather.q.ps||V4 f V4 f p0 V2 i64 V4 f i8|32,0,0,0,0,0,2
+15041|x86.avx2.gather.q.ps.256||V4 f V4 f p0 V4 i64 V4 f i8|32,0,0,0,0,0,2
+15042|x86.avx2.gather.q.q||V2 i64 V2 i64 p0 V2 i64 V2 i64 i8|32,0,0,0,0,0,2
+15043|x86.avx2.gather.q.q.256||V4 i64 V4 i64 p0 V4 i64 V4 i64 i8|32,0,0,0,0,0,2
+15044|x86.avx2.maskload.d||V4 i32 p0 V4 i32|4
+15045|x86.avx2.maskload.d.256||V8 i32 p0 V8 i32|4
+15046|x86.avx2.maskload.q||V2 i64 p0 V2 i64|4
+15047|x86.avx2.maskload.q.256||V4 i64 p0 V4 i64|4
+15048|x86.avx2.maskstore.d||v p0 V4 i32 V4 i32|16
+15049|x86.avx2.maskstore.d.256||v p0 V8 i32 V8 i32|16
+15050|x86.avx2.maskstore.q||v p0 V2 i64 V2 i64|16
+15051|x86.avx2.maskstore.q.256||v p0 V4 i64 V4 i64|16
+15052|x86.avx2.mpsadbw||V16 i16 V32 i8 V32 i8 i8|3,0,0,0,2
+15053|x86.avx2.packssdw||V16 i16 V8 i32 V8 i32|3
+15054|x86.avx2.packsswb||V32 i8 V16 i16 V16 i16|3
+15055|x86.avx2.packusdw||V16 i16 V8 i32 V8 i32|3
+15056|x86.avx2.packuswb||V32 i8 V16 i16 V16 i16|3
+15057|x86.avx2.pavg.b||V32 i8 V32 i8 V32 i8|3
+15058|x86.avx2.pavg.w||V16 i16 V16 i16 V16 i16|3
+15059|x86.avx2.pblendvb||V32 i8 V32 i8 V32 i8 V32 i8|3
+15060|x86.avx2.permd||V8 i32 V8 i32 V8 i32|3
+15061|x86.avx2.permps||V8 f V8 f V8 i32|3
+15062|x86.avx2.phadd.d||V8 i32 V8 i32 V8 i32|3
+15063|x86.avx2.phadd.sw||V16 i16 V16 i16 V16 i16|3
+15064|x86.avx2.phadd.w||V16 i16 V16 i16 V16 i16|3
+15065|x86.avx2.phsub.d||V8 i32 V8 i32 V8 i32|3
+15066|x86.avx2.phsub.sw||V16 i16 V16 i16 V16 i16|3
+15067|x86.avx2.phsub.w||V16 i16 V16 i16 V16 i16|3
+15068|x86.avx2.pmadd.ub.sw||V16 i16 V32 i8 V32 i8|3
+15069|x86.avx2.pmadd.wd||V8 i32 V16 i16 V16 i16|3
+15070|x86.avx2.pmovmskb||i32 V32 i8|3
+15071|x86.avx2.pmul.hr.sw||V16 i16 V16 i16 V16 i16|3
+15072|x86.avx2.pmulh.w||V16 i16 V16 i16 V16 i16|3
+15073|x86.avx2.pmulhu.w||V16 i16 V16 i16 V16 i16|3
+15074|x86.avx2.psad.bw||V4 i64 V32 i8 V32 i8|3
+15075|x86.avx2.pshuf.b||V32 i8 V32 i8 V32 i8|3
+15076|x86.avx2.psign.b||V32 i8 V32 i8 V32 i8|3
+15077|x86.avx2.psign.d||V8 i32 V8 i32 V8 i32|3
+15078|x86.avx2.psign.w||V16 i16 V16 i16 V16 i16|3
+15079|x86.avx2.psll.d||V8 i32 V8 i32 V4 i32|3
+15080|x86.avx2.psll.q||V4 i64 V4 i64 V2 i64|3
+15081|x86.avx2.psll.w||V16 i16 V16 i16 V8 i16|3
+15082|x86.avx2.pslli.d||V8 i32 V8 i32 i32|3
+15083|x86.avx2.pslli.q||V4 i64 V4 i64 i32|3
+15084|x86.avx2.pslli.w||V16 i16 V16 i16 i32|3
+15085|x86.avx2.psllv.d||V4 i32 V4 i32 V4 i32|3
+15086|x86.avx2.psllv.d.256||V8 i32 V8 i32 V8 i32|3
+15087|x86.avx2.psllv.q||V2 i64 V2 i64 V2 i64|3
+15088|x86.avx2.psllv.q.256||V4 i64 V4 i64 V4 i64|3
+15089|x86.avx2.psra.d||V8 i32 V8 i32 V4 i32|3
+15090|x86.avx2.psra.w||V16 i16 V16 i16 V8 i16|3
+15091|x86.avx2.psrai.d||V8 i32 V8 i32 i32|3
+15092|x86.avx2.psrai.w||V16 i16 V16 i16 i32|3
+15093|x86.avx2.psrav.d||V4 i32 V4 i32 V4 i32|3
+15094|x86.avx2.psrav.d.256||V8 i32 V8 i32 V8 i32|3
+15095|x86.avx2.psrl.d||V8 i32 V8 i32 V4 i32|3
+15096|x86.avx2.psrl.q||V4 i64 V4 i64 V2 i64|3
+15097|x86.avx2.psrl.w||V16 i16 V16 i16 V8 i16|3
+15098|x86.avx2.psrli.d||V8 i32 V8 i32 i32|3
+15099|x86.avx2.psrli.q||V4 i64 V4 i64 i32|3
+15100|x86.avx2.psrli.w||V16 i16 V16 i16 i32|3
+15101|x86.avx2.psrlv.d||V4 i32 V4 i32 V4 i32|3
+15102|x86.avx2.psrlv.d.256||V8 i32 V8 i32 V8 i32|3
+15103|x86.avx2.psrlv.q||V2 i64 V2 i64 V2 i64|3
+15104|x86.avx2.psrlv.q.256||V4 i64 V4 i64 V4 i64|3
+15105|x86.avx2.vpdpbssd.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15106|x86.avx2.vpdpbssd.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15107|x86.avx2.vpdpbssds.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15108|x86.avx2.vpdpbssds.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15109|x86.avx2.vpdpbsud.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15110|x86.avx2.vpdpbsud.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15111|x86.avx2.vpdpbsuds.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15112|x86.avx2.vpdpbsuds.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15113|x86.avx2.vpdpbuud.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15114|x86.avx2.vpdpbuud.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15115|x86.avx2.vpdpbuuds.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15116|x86.avx2.vpdpbuuds.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15117|x86.avx2.vpdpwsud.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15118|x86.avx2.vpdpwsud.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15119|x86.avx2.vpdpwsuds.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15120|x86.avx2.vpdpwsuds.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15121|x86.avx2.vpdpwusd.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15122|x86.avx2.vpdpwusd.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15123|x86.avx2.vpdpwusds.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15124|x86.avx2.vpdpwusds.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15125|x86.avx2.vpdpwuud.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15126|x86.avx2.vpdpwuud.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15127|x86.avx2.vpdpwuuds.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15128|x86.avx2.vpdpwuuds.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15129|x86.avx512.add.pd.512||V8 d V8 d V8 d i32|3,0,0,0,2
+15130|x86.avx512.add.ps.512||V16 f V16 f V16 f i32|3,0,0,0,2
+15131|x86.avx512.broadcastmb.128||V2 i64 i8|3
+15132|x86.avx512.broadcastmb.256||V4 i64 i8|3
+15133|x86.avx512.broadcastmb.512||V8 i64 i8|3
+15134|x86.avx512.broadcastmw.128||V4 i32 i16|3
+15135|x86.avx512.broadcastmw.256||V8 i32 i16|3
+15136|x86.avx512.broadcastmw.512||V16 i32 i16|3
+15137|x86.avx512.conflict.d.128||V4 i32 V4 i32|3
+15138|x86.avx512.conflict.d.256||V8 i32 V8 i32|3
+15139|x86.avx512.conflict.d.512||V16 i32 V16 i32|3
+15140|x86.avx512.conflict.q.128||V2 i64 V2 i64|3
+15141|x86.avx512.conflict.q.256||V4 i64 V4 i64|3
+15142|x86.avx512.conflict.q.512||V8 i64 V8 i64|3
+15143|x86.avx512.cvtsi2sd64||V2 d V2 d i64 i32|3,0,0,0,2
+15144|x86.avx512.cvtsi2ss32||V4 f V4 f i32 i32|3,0,0,0,2
+15145|x86.avx512.cvtsi2ss64||V4 f V4 f i64 i32|3,0,0,0,2
+15146|x86.avx512.cvttsd2si||i32 V2 d i32|3,0,0,2
+15147|x86.avx512.cvttsd2si64||i64 V2 d i32|3,0,0,2
+15148|x86.avx512.cvttsd2usi||i32 V2 d i32|3,0,0,2
+15149|x86.avx512.cvttsd2usi64||i64 V2 d i32|3,0,0,2
+15150|x86.avx512.cvttss2si||i32 V4 f i32|3,0,0,2
+15151|x86.avx512.cvttss2si64||i64 V4 f i32|3,0,0,2
+15152|x86.avx512.cvttss2usi||i32 V4 f i32|3,0,0,2
+15153|x86.avx512.cvttss2usi64||i64 V4 f i32|3,0,0,2
+15154|x86.avx512.cvtusi2ss||V4 f V4 f i32 i32|3,0,0,0,2
+15155|x86.avx512.cvtusi642sd||V2 d V2 d i64 i32|3,0,0,0,2
+15156|x86.avx512.cvtusi642ss||V4 f V4 f i64 i32|3,0,0,0,2
+15157|x86.avx512.dbpsadbw.128||V8 i16 V16 i8 V16 i8 i32|3,0,0,0,2
+15158|x86.avx512.dbpsadbw.256||V16 i16 V32 i8 V32 i8 i32|3,0,0,0,2
+15159|x86.avx512.dbpsadbw.512||V32 i16 V64 i8 V64 i8 i32|3,0,0,0,2
+15160|x86.avx512.div.pd.512||V8 d V8 d V8 d i32|3,0,0,0,2
+15161|x86.avx512.div.ps.512||V16 f V16 f V16 f i32|3,0,0,0,2
+15162|x86.avx512.fpclass.pd.128||V2 i1 V2 d i32|3,0,0,2
+15163|x86.avx512.fpclass.pd.256||V4 i1 V4 d i32|3,0,0,2
+15164|x86.avx512.fpclass.pd.512||V8 i1 V8 d i32|3,0,0,2
+15165|x86.avx512.fpclass.ps.128||V4 i1 V4 f i32|3,0,0,2
+15166|x86.avx512.fpclass.ps.256||V8 i1 V8 f i32|3,0,0,2
+15167|x86.avx512.fpclass.ps.512||V16 i1 V16 f i32|3,0,0,2
+15168|x86.avx512.gather.dpd.512||V8 d V8 d p0 V8 i32 i8 i32|32,0,0,0,0,0,2
+15169|x86.avx512.gather.dpi.512||V16 i32 V16 i32 p0 V16 i32 i16 i32|32,0,0,0,0,0,2
+15170|x86.avx512.gather.dpq.512||V8 i64 V8 i64 p0 V8 i32 i8 i32|32,0,0,0,0,0,2
+15171|x86.avx512.gather.dps.512||V16 f V16 f p0 V16 i32 i16 i32|32,0,0,0,0,0,2
+15172|x86.avx512.gather.qpd.512||V8 d V8 d p0 V8 i64 i8 i32|32,0,0,0,0,0,2
+15173|x86.avx512.gather.qpi.512||V8 i32 V8 i32 p0 V8 i64 i8 i32|32,0,0,0,0,0,2
+15174|x86.avx512.gather.qpq.512||V8 i64 V8 i64 p0 V8 i64 i8 i32|32,0,0,0,0,0,2
+15175|x86.avx512.gather.qps.512||V8 f V8 f p0 V8 i64 i8 i32|32,0,0,0,0,0,2
+15176|x86.avx512.gather3div2.df||V2 d V2 d p0 V2 i64 i8 i32|32,0,0,0,0,0,2
+15177|x86.avx512.gather3div2.di||V2 i64 V2 i64 p0 V2 i64 i8 i32|32,0,0,0,0,0,2
+15178|x86.avx512.gather3div4.df||V4 d V4 d p0 V4 i64 i8 i32|32,0,0,0,0,0,2
+15179|x86.avx512.gather3div4.di||V4 i64 V4 i64 p0 V4 i64 i8 i32|32,0,0,0,0,0,2
+15180|x86.avx512.gather3div4.sf||V4 f V4 f p0 V2 i64 i8 i32|32,0,0,0,0,0,2
+15181|x86.avx512.gather3div4.si||V4 i32 V4 i32 p0 V2 i64 i8 i32|32,0,0,0,0,0,2
+15182|x86.avx512.gather3div8.sf||V4 f V4 f p0 V4 i64 i8 i32|32,0,0,0,0,0,2
+15183|x86.avx512.gather3div8.si||V4 i32 V4 i32 p0 V4 i64 i8 i32|32,0,0,0,0,0,2
+15184|x86.avx512.gather3siv2.df||V2 d V2 d p0 V4 i32 i8 i32|32,0,0,0,0,0,2
+15185|x86.avx512.gather3siv2.di||V2 i64 V2 i64 p0 V4 i32 i8 i32|32,0,0,0,0,0,2
+15186|x86.avx512.gather3siv4.df||V4 d V4 d p0 V4 i32 i8 i32|32,0,0,0,0,0,2
+15187|x86.avx512.gather3siv4.di||V4 i64 V4 i64 p0 V4 i32 i8 i32|32,0,0,0,0,0,2
+15188|x86.avx512.gather3siv4.sf||V4 f V4 f p0 V4 i32 i8 i32|32,0,0,0,0,0,2
+15189|x86.avx512.gather3siv4.si||V4 i32 V4 i32 p0 V4 i32 i8 i32|32,0,0,0,0,0,2
+15190|x86.avx512.gather3siv8.sf||V8 f V8 f p0 V8 i32 i8 i32|32,0,0,0,0,0,2
+15191|x86.avx512.gather3siv8.si||V8 i32 V8 i32 p0 V8 i32 i8 i32|32,0,0,0,0,0,2
+15192|x86.avx512.kadd.b||V8 i1 V8 i1 V8 i1|3
+15193|x86.avx512.kadd.d||V32 i1 V32 i1 V32 i1|3
+15194|x86.avx512.kadd.q||V64 i1 V64 i1 V64 i1|3
+15195|x86.avx512.kadd.w||V16 i1 V16 i1 V16 i1|3
+15196|x86.avx512.ktestc.b||i32 V8 i1 V8 i1|3
+15197|x86.avx512.ktestc.d||i32 V32 i1 V32 i1|3
+15198|x86.avx512.ktestc.q||i32 V64 i1 V64 i1|3
+15199|x86.avx512.ktestc.w||i32 V16 i1 V16 i1|3
+15200|x86.avx512.ktestz.b||i32 V8 i1 V8 i1|3
+15201|x86.avx512.ktestz.d||i32 V32 i1 V32 i1|3
+15202|x86.avx512.ktestz.q||i32 V64 i1 V64 i1|3
+15203|x86.avx512.ktestz.w||i32 V16 i1 V16 i1|3
+15204|x86.avx512.mask.add.sd.round||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15205|x86.avx512.mask.add.ss.round||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15206|x86.avx512.mask.cmp.pd.128||V2 i1 V2 d V2 d i32 V2 i1|3,0,0,0,2,0
+15207|x86.avx512.mask.cmp.pd.256||V4 i1 V4 d V4 d i32 V4 i1|3,0,0,0,2,0
+15208|x86.avx512.mask.cmp.pd.512||V8 i1 V8 d V8 d i32 V8 i1 i32|3,0,0,0,2,0,2
+15209|x86.avx512.mask.cmp.ps.128||V4 i1 V4 f V4 f i32 V4 i1|3,0,0,0,2,0
+15210|x86.avx512.mask.cmp.ps.256||V8 i1 V8 f V8 f i32 V8 i1|3,0,0,0,2,0
+15211|x86.avx512.mask.cmp.ps.512||V16 i1 V16 f V16 f i32 V16 i1 i32|3,0,0,0,2,0,2
+15212|x86.avx512.mask.cmp.sd||i8 V2 d V2 d i32 i8 i32|3,0,0,0,2,0,2
+15213|x86.avx512.mask.cmp.ss||i8 V4 f V4 f i32 i8 i32|3,0,0,0,2,0,2
+15214|x86.avx512.mask.compress|o|k0:4096 k1:0 k1:0 k5:0 i1|3
+15215|x86.avx512.mask.cvtpd2dq.128||V4 i32 V2 d V4 i32 i8|3
+15216|x86.avx512.mask.cvtpd2dq.512||V8 i32 V8 d V8 i32 i8 i32|3,0,0,0,0,2
+15217|x86.avx512.mask.cvtpd2ps||V4 f V2 d V4 f i8|3
+15218|x86.avx512.mask.cvtpd2ps.512||V8 f V8 d V8 f i8 i32|3,0,0,0,0,2
+15219|x86.avx512.mask.cvtpd2qq.128||V2 i64 V2 d V2 i64 i8|3
+15220|x86.avx512.mask.cvtpd2qq.256||V4 i64 V4 d V4 i64 i8|3
+15221|x86.avx512.mask.cvtpd2qq.512||V8 i64 V8 d V8 i64 i8 i32|3,0,0,0,0,2
+15222|x86.avx512.mask.cvtpd2udq.128||V4 i32 V2 d V4 i32 i8|3
+15223|x86.avx512.mask.cvtpd2udq.256||V4 i32 V4 d V4 i32 i8|3
+15224|x86.avx512.mask.cvtpd2udq.512||V8 i32 V8 d V8 i32 i8 i32|3,0,0,0,0,2
+15225|x86.avx512.mask.cvtpd2uqq.128||V2 i64 V2 d V2 i64 i8|3
+15226|x86.avx512.mask.cvtpd2uqq.256||V4 i64 V4 d V4 i64 i8|3
+15227|x86.avx512.mask.cvtpd2uqq.512||V8 i64 V8 d V8 i64 i8 i32|3,0,0,0,0,2
+15228|x86.avx512.mask.cvtps2dq.128||V4 i32 V4 f V4 i32 i8|3
+15229|x86.avx512.mask.cvtps2dq.256||V8 i32 V8 f V8 i32 i8|3
+15230|x86.avx512.mask.cvtps2dq.512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+15231|x86.avx512.mask.cvtps2pd.512||V8 d V8 f V8 d i8 i32|3,0,0,0,0,2
+15232|x86.avx512.mask.cvtps2qq.128||V2 i64 V4 f V2 i64 i8|3
+15233|x86.avx512.mask.cvtps2qq.256||V4 i64 V4 f V4 i64 i8|3
+15234|x86.avx512.mask.cvtps2qq.512||V8 i64 V8 f V8 i64 i8 i32|3,0,0,0,0,2
+15235|x86.avx512.mask.cvtps2udq.128||V4 i32 V4 f V4 i32 i8|3
+15236|x86.avx512.mask.cvtps2udq.256||V8 i32 V8 f V8 i32 i8|3
+15237|x86.avx512.mask.cvtps2udq.512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+15238|x86.avx512.mask.cvtps2uqq.128||V2 i64 V4 f V2 i64 i8|3
+15239|x86.avx512.mask.cvtps2uqq.256||V4 i64 V4 f V4 i64 i8|3
+15240|x86.avx512.mask.cvtps2uqq.512||V8 i64 V8 f V8 i64 i8 i32|3,0,0,0,0,2
+15241|x86.avx512.mask.cvtqq2ps.128||V4 f V2 i64 V4 f i8|3
+15242|x86.avx512.mask.cvtsd2ss.round||V4 f V4 f V2 d V4 f i8 i32|3,0,0,0,0,0,2
+15243|x86.avx512.mask.cvtss2sd.round||V2 d V2 d V4 f V2 d i8 i32|3,0,0,0,0,0,2
+15244|x86.avx512.mask.cvttpd2dq.128||V4 i32 V2 d V4 i32 i8|3
+15245|x86.avx512.mask.cvttpd2dq.512||V8 i32 V8 d V8 i32 i8 i32|3,0,0,0,0,2
+15246|x86.avx512.mask.cvttpd2qq.128||V2 i64 V2 d V2 i64 i8|3
+15247|x86.avx512.mask.cvttpd2qq.256||V4 i64 V4 d V4 i64 i8|3
+15248|x86.avx512.mask.cvttpd2qq.512||V8 i64 V8 d V8 i64 i8 i32|3,0,0,0,0,2
+15249|x86.avx512.mask.cvttpd2udq.128||V4 i32 V2 d V4 i32 i8|3
+15250|x86.avx512.mask.cvttpd2udq.256||V4 i32 V4 d V4 i32 i8|3
+15251|x86.avx512.mask.cvttpd2udq.512||V8 i32 V8 d V8 i32 i8 i32|3,0,0,0,0,2
+15252|x86.avx512.mask.cvttpd2uqq.128||V2 i64 V2 d V2 i64 i8|3
+15253|x86.avx512.mask.cvttpd2uqq.256||V4 i64 V4 d V4 i64 i8|3
+15254|x86.avx512.mask.cvttpd2uqq.512||V8 i64 V8 d V8 i64 i8 i32|3,0,0,0,0,2
+15255|x86.avx512.mask.cvttps2dq.512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+15256|x86.avx512.mask.cvttps2qq.128||V2 i64 V4 f V2 i64 i8|3
+15257|x86.avx512.mask.cvttps2qq.256||V4 i64 V4 f V4 i64 i8|3
+15258|x86.avx512.mask.cvttps2qq.512||V8 i64 V8 f V8 i64 i8 i32|3,0,0,0,0,2
+15259|x86.avx512.mask.cvttps2udq.128||V4 i32 V4 f V4 i32 i8|3
+15260|x86.avx512.mask.cvttps2udq.256||V8 i32 V8 f V8 i32 i8|3
+15261|x86.avx512.mask.cvttps2udq.512||V16 i32 V16 f V16 i32 i16 i32|3,0,0,0,0,2
+15262|x86.avx512.mask.cvttps2uqq.128||V2 i64 V4 f V2 i64 i8|3
+15263|x86.avx512.mask.cvttps2uqq.256||V4 i64 V4 f V4 i64 i8|3
+15264|x86.avx512.mask.cvttps2uqq.512||V8 i64 V8 f V8 i64 i8 i32|3,0,0,0,0,2
+15265|x86.avx512.mask.cvtuqq2ps.128||V4 f V2 i64 V4 f i8|3
+15266|x86.avx512.mask.div.sd.round||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15267|x86.avx512.mask.div.ss.round||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15268|x86.avx512.mask.expand|o|k0:4096 k1:0 k1:0 k5:0 i1|3
+15269|x86.avx512.mask.fixupimm.pd.128||V2 d V2 d V2 d V2 i64 i32 i8|3,0,0,0,0,2,0
+15270|x86.avx512.mask.fixupimm.pd.256||V4 d V4 d V4 d V4 i64 i32 i8|3,0,0,0,0,2,0
+15271|x86.avx512.mask.fixupimm.pd.512||V8 d V8 d V8 d V8 i64 i32 i8 i32|3,0,0,0,0,2,0,2
+15272|x86.avx512.mask.fixupimm.ps.128||V4 f V4 f V4 f V4 i32 i32 i8|3,0,0,0,0,2,0
+15273|x86.avx512.mask.fixupimm.ps.256||V8 f V8 f V8 f V8 i32 i32 i8|3,0,0,0,0,2,0
+15274|x86.avx512.mask.fixupimm.ps.512||V16 f V16 f V16 f V16 i32 i32 i16 i32|3,0,0,0,0,2,0,2
+15275|x86.avx512.mask.fixupimm.sd||V2 d V2 d V2 d V2 i64 i32 i8 i32|3,0,0,0,0,2,0,2
+15276|x86.avx512.mask.fixupimm.ss||V4 f V4 f V4 f V4 i32 i32 i8 i32|3,0,0,0,0,2,0,2
+15277|x86.avx512.mask.fpclass.sd||i8 V2 d i32 i8|3,0,0,2,0
+15278|x86.avx512.mask.fpclass.ss||i8 V4 f i32 i8|3,0,0,2,0
+15279|x86.avx512.mask.gather.dpd.512||V8 d V8 d p0 V8 i32 V8 i1 i32|32,0,0,0,0,0,2
+15280|x86.avx512.mask.gather.dpi.512||V16 i32 V16 i32 p0 V16 i32 V16 i1 i32|32,0,0,0,0,0,2
+15281|x86.avx512.mask.gather.dpq.512||V8 i64 V8 i64 p0 V8 i32 V8 i1 i32|32,0,0,0,0,0,2
+15282|x86.avx512.mask.gather.dps.512||V16 f V16 f p0 V16 i32 V16 i1 i32|32,0,0,0,0,0,2
+15283|x86.avx512.mask.gather.qpd.512||V8 d V8 d p0 V8 i64 V8 i1 i32|32,0,0,0,0,0,2
+15284|x86.avx512.mask.gather.qpi.512||V8 i32 V8 i32 p0 V8 i64 V8 i1 i32|32,0,0,0,0,0,2
+15285|x86.avx512.mask.gather.qpq.512||V8 i64 V8 i64 p0 V8 i64 V8 i1 i32|32,0,0,0,0,0,2
+15286|x86.avx512.mask.gather.qps.512||V8 f V8 f p0 V8 i64 V8 i1 i32|32,0,0,0,0,0,2
+15287|x86.avx512.mask.gather3div2.df||V2 d V2 d p0 V2 i64 V2 i1 i32|32,0,0,0,0,0,2
+15288|x86.avx512.mask.gather3div2.di||V2 i64 V2 i64 p0 V2 i64 V2 i1 i32|32,0,0,0,0,0,2
+15289|x86.avx512.mask.gather3div4.df||V4 d V4 d p0 V4 i64 V4 i1 i32|32,0,0,0,0,0,2
+15290|x86.avx512.mask.gather3div4.di||V4 i64 V4 i64 p0 V4 i64 V4 i1 i32|32,0,0,0,0,0,2
+15291|x86.avx512.mask.gather3div4.sf||V4 f V4 f p0 V2 i64 V2 i1 i32|32,0,0,0,0,0,2
+15292|x86.avx512.mask.gather3div4.si||V4 i32 V4 i32 p0 V2 i64 V2 i1 i32|32,0,0,0,0,0,2
+15293|x86.avx512.mask.gather3div8.sf||V4 f V4 f p0 V4 i64 V4 i1 i32|32,0,0,0,0,0,2
+15294|x86.avx512.mask.gather3div8.si||V4 i32 V4 i32 p0 V4 i64 V4 i1 i32|32,0,0,0,0,0,2
+15295|x86.avx512.mask.gather3siv2.df||V2 d V2 d p0 V4 i32 V2 i1 i32|32,0,0,0,0,0,2
+15296|x86.avx512.mask.gather3siv2.di||V2 i64 V2 i64 p0 V4 i32 V2 i1 i32|32,0,0,0,0,0,2
+15297|x86.avx512.mask.gather3siv4.df||V4 d V4 d p0 V4 i32 V4 i1 i32|32,0,0,0,0,0,2
+15298|x86.avx512.mask.gather3siv4.di||V4 i64 V4 i64 p0 V4 i32 V4 i1 i32|32,0,0,0,0,0,2
+15299|x86.avx512.mask.gather3siv4.sf||V4 f V4 f p0 V4 i32 V4 i1 i32|32,0,0,0,0,0,2
+15300|x86.avx512.mask.gather3siv4.si||V4 i32 V4 i32 p0 V4 i32 V4 i1 i32|32,0,0,0,0,0,2
+15301|x86.avx512.mask.gather3siv8.sf||V8 f V8 f p0 V8 i32 V8 i1 i32|32,0,0,0,0,0,2
+15302|x86.avx512.mask.gather3siv8.si||V8 i32 V8 i32 p0 V8 i32 V8 i1 i32|32,0,0,0,0,0,2
+15303|x86.avx512.mask.getexp.pd.128||V2 d V2 d V2 d i8|3
+15304|x86.avx512.mask.getexp.pd.256||V4 d V4 d V4 d i8|3
+15305|x86.avx512.mask.getexp.pd.512||V8 d V8 d V8 d i8 i32|3,0,0,0,0,2
+15306|x86.avx512.mask.getexp.ps.128||V4 f V4 f V4 f i8|3
+15307|x86.avx512.mask.getexp.ps.256||V8 f V8 f V8 f i8|3
+15308|x86.avx512.mask.getexp.ps.512||V16 f V16 f V16 f i16 i32|3,0,0,0,0,2
+15309|x86.avx512.mask.getexp.sd||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15310|x86.avx512.mask.getexp.ss||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15311|x86.avx512.mask.getmant.pd.128||V2 d V2 d i32 V2 d i8|3,0,0,2,0,0
+15312|x86.avx512.mask.getmant.pd.256||V4 d V4 d i32 V4 d i8|3,0,0,2,0,0
+15313|x86.avx512.mask.getmant.pd.512||V8 d V8 d i32 V8 d i8 i32|3,0,0,2,0,0,2
+15314|x86.avx512.mask.getmant.ps.128||V4 f V4 f i32 V4 f i8|3,0,0,2,0,0
+15315|x86.avx512.mask.getmant.ps.256||V8 f V8 f i32 V8 f i8|3,0,0,2,0,0
+15316|x86.avx512.mask.getmant.ps.512||V16 f V16 f i32 V16 f i16 i32|3,0,0,2,0,0,2
+15317|x86.avx512.mask.getmant.sd||V2 d V2 d V2 d i32 V2 d i8 i32|3,0,0,0,2,0,0,2
+15318|x86.avx512.mask.getmant.ss||V4 f V4 f V4 f i32 V4 f i8 i32|3,0,0,0,2,0,0,2
+15319|x86.avx512.mask.max.sd.round||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15320|x86.avx512.mask.max.ss.round||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15321|x86.avx512.mask.min.sd.round||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15322|x86.avx512.mask.min.ss.round||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15323|x86.avx512.mask.mul.sd.round||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15324|x86.avx512.mask.mul.ss.round||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15325|x86.avx512.mask.pmov.db.128||V16 i8 V4 i32 V16 i8 i8|3
+15326|x86.avx512.mask.pmov.db.256||V16 i8 V8 i32 V16 i8 i8|3
+15327|x86.avx512.mask.pmov.db.512||V16 i8 V16 i32 V16 i8 i16|3
+15328|x86.avx512.mask.pmov.db.mem.128||v p0 V4 i32 i8|28
+15329|x86.avx512.mask.pmov.db.mem.256||v p0 V8 i32 i8|28
+15330|x86.avx512.mask.pmov.db.mem.512||v p0 V16 i32 i16|28
+15331|x86.avx512.mask.pmov.dw.128||V8 i16 V4 i32 V8 i16 i8|3
+15332|x86.avx512.mask.pmov.dw.256||V8 i16 V8 i32 V8 i16 i8|3
+15333|x86.avx512.mask.pmov.dw.512||V16 i16 V16 i32 V16 i16 i16|3
+15334|x86.avx512.mask.pmov.dw.mem.128||v p0 V4 i32 i8|28
+15335|x86.avx512.mask.pmov.dw.mem.256||v p0 V8 i32 i8|28
+15336|x86.avx512.mask.pmov.dw.mem.512||v p0 V16 i32 i16|28
+15337|x86.avx512.mask.pmov.qb.128||V16 i8 V2 i64 V16 i8 i8|3
+15338|x86.avx512.mask.pmov.qb.256||V16 i8 V4 i64 V16 i8 i8|3
+15339|x86.avx512.mask.pmov.qb.512||V16 i8 V8 i64 V16 i8 i8|3
+15340|x86.avx512.mask.pmov.qb.mem.128||v p0 V2 i64 i8|28
+15341|x86.avx512.mask.pmov.qb.mem.256||v p0 V4 i64 i8|28
+15342|x86.avx512.mask.pmov.qb.mem.512||v p0 V8 i64 i8|28
+15343|x86.avx512.mask.pmov.qd.128||V4 i32 V2 i64 V4 i32 i8|3
+15344|x86.avx512.mask.pmov.qd.mem.128||v p0 V2 i64 i8|28
+15345|x86.avx512.mask.pmov.qd.mem.256||v p0 V4 i64 i8|28
+15346|x86.avx512.mask.pmov.qd.mem.512||v p0 V8 i64 i8|28
+15347|x86.avx512.mask.pmov.qw.128||V8 i16 V2 i64 V8 i16 i8|3
+15348|x86.avx512.mask.pmov.qw.256||V8 i16 V4 i64 V8 i16 i8|3
+15349|x86.avx512.mask.pmov.qw.512||V8 i16 V8 i64 V8 i16 i8|3
+15350|x86.avx512.mask.pmov.qw.mem.128||v p0 V2 i64 i8|28
+15351|x86.avx512.mask.pmov.qw.mem.256||v p0 V4 i64 i8|28
+15352|x86.avx512.mask.pmov.qw.mem.512||v p0 V8 i64 i8|28
+15353|x86.avx512.mask.pmov.wb.128||V16 i8 V8 i16 V16 i8 i8|3
+15354|x86.avx512.mask.pmov.wb.mem.128||v p0 V8 i16 i8|28
+15355|x86.avx512.mask.pmov.wb.mem.256||v p0 V16 i16 i16|28
+15356|x86.avx512.mask.pmov.wb.mem.512||v p0 V32 i16 i32|28
+15357|x86.avx512.mask.pmovs.db.128||V16 i8 V4 i32 V16 i8 i8|3
+15358|x86.avx512.mask.pmovs.db.256||V16 i8 V8 i32 V16 i8 i8|3
+15359|x86.avx512.mask.pmovs.db.512||V16 i8 V16 i32 V16 i8 i16|3
+15360|x86.avx512.mask.pmovs.db.mem.128||v p0 V4 i32 i8|28
+15361|x86.avx512.mask.pmovs.db.mem.256||v p0 V8 i32 i8|28
+15362|x86.avx512.mask.pmovs.db.mem.512||v p0 V16 i32 i16|28
+15363|x86.avx512.mask.pmovs.dw.128||V8 i16 V4 i32 V8 i16 i8|3
+15364|x86.avx512.mask.pmovs.dw.256||V8 i16 V8 i32 V8 i16 i8|3
+15365|x86.avx512.mask.pmovs.dw.512||V16 i16 V16 i32 V16 i16 i16|3
+15366|x86.avx512.mask.pmovs.dw.mem.128||v p0 V4 i32 i8|28
+15367|x86.avx512.mask.pmovs.dw.mem.256||v p0 V8 i32 i8|28
+15368|x86.avx512.mask.pmovs.dw.mem.512||v p0 V16 i32 i16|28
+15369|x86.avx512.mask.pmovs.qb.128||V16 i8 V2 i64 V16 i8 i8|3
+15370|x86.avx512.mask.pmovs.qb.256||V16 i8 V4 i64 V16 i8 i8|3
+15371|x86.avx512.mask.pmovs.qb.512||V16 i8 V8 i64 V16 i8 i8|3
+15372|x86.avx512.mask.pmovs.qb.mem.128||v p0 V2 i64 i8|28
+15373|x86.avx512.mask.pmovs.qb.mem.256||v p0 V4 i64 i8|28
+15374|x86.avx512.mask.pmovs.qb.mem.512||v p0 V8 i64 i8|28
+15375|x86.avx512.mask.pmovs.qd.128||V4 i32 V2 i64 V4 i32 i8|3
+15376|x86.avx512.mask.pmovs.qd.256||V4 i32 V4 i64 V4 i32 i8|3
+15377|x86.avx512.mask.pmovs.qd.512||V8 i32 V8 i64 V8 i32 i8|3
+15378|x86.avx512.mask.pmovs.qd.mem.128||v p0 V2 i64 i8|28
+15379|x86.avx512.mask.pmovs.qd.mem.256||v p0 V4 i64 i8|28
+15380|x86.avx512.mask.pmovs.qd.mem.512||v p0 V8 i64 i8|28
+15381|x86.avx512.mask.pmovs.qw.128||V8 i16 V2 i64 V8 i16 i8|3
+15382|x86.avx512.mask.pmovs.qw.256||V8 i16 V4 i64 V8 i16 i8|3
+15383|x86.avx512.mask.pmovs.qw.512||V8 i16 V8 i64 V8 i16 i8|3
+15384|x86.avx512.mask.pmovs.qw.mem.128||v p0 V2 i64 i8|28
+15385|x86.avx512.mask.pmovs.qw.mem.256||v p0 V4 i64 i8|28
+15386|x86.avx512.mask.pmovs.qw.mem.512||v p0 V8 i64 i8|28
+15387|x86.avx512.mask.pmovs.wb.128||V16 i8 V8 i16 V16 i8 i8|3
+15388|x86.avx512.mask.pmovs.wb.256||V16 i8 V16 i16 V16 i8 i16|3
+15389|x86.avx512.mask.pmovs.wb.512||V32 i8 V32 i16 V32 i8 i32|3
+15390|x86.avx512.mask.pmovs.wb.mem.128||v p0 V8 i16 i8|28
+15391|x86.avx512.mask.pmovs.wb.mem.256||v p0 V16 i16 i16|28
+15392|x86.avx512.mask.pmovs.wb.mem.512||v p0 V32 i16 i32|28
+15393|x86.avx512.mask.pmovus.db.128||V16 i8 V4 i32 V16 i8 i8|3
+15394|x86.avx512.mask.pmovus.db.256||V16 i8 V8 i32 V16 i8 i8|3
+15395|x86.avx512.mask.pmovus.db.512||V16 i8 V16 i32 V16 i8 i16|3
+15396|x86.avx512.mask.pmovus.db.mem.128||v p0 V4 i32 i8|28
+15397|x86.avx512.mask.pmovus.db.mem.256||v p0 V8 i32 i8|28
+15398|x86.avx512.mask.pmovus.db.mem.512||v p0 V16 i32 i16|28
+15399|x86.avx512.mask.pmovus.dw.128||V8 i16 V4 i32 V8 i16 i8|3
+15400|x86.avx512.mask.pmovus.dw.256||V8 i16 V8 i32 V8 i16 i8|3
+15401|x86.avx512.mask.pmovus.dw.512||V16 i16 V16 i32 V16 i16 i16|3
+15402|x86.avx512.mask.pmovus.dw.mem.128||v p0 V4 i32 i8|28
+15403|x86.avx512.mask.pmovus.dw.mem.256||v p0 V8 i32 i8|28
+15404|x86.avx512.mask.pmovus.dw.mem.512||v p0 V16 i32 i16|28
+15405|x86.avx512.mask.pmovus.qb.128||V16 i8 V2 i64 V16 i8 i8|3
+15406|x86.avx512.mask.pmovus.qb.256||V16 i8 V4 i64 V16 i8 i8|3
+15407|x86.avx512.mask.pmovus.qb.512||V16 i8 V8 i64 V16 i8 i8|3
+15408|x86.avx512.mask.pmovus.qb.mem.128||v p0 V2 i64 i8|28
+15409|x86.avx512.mask.pmovus.qb.mem.256||v p0 V4 i64 i8|28
+15410|x86.avx512.mask.pmovus.qb.mem.512||v p0 V8 i64 i8|28
+15411|x86.avx512.mask.pmovus.qd.128||V4 i32 V2 i64 V4 i32 i8|3
+15412|x86.avx512.mask.pmovus.qd.256||V4 i32 V4 i64 V4 i32 i8|3
+15413|x86.avx512.mask.pmovus.qd.512||V8 i32 V8 i64 V8 i32 i8|3
+15414|x86.avx512.mask.pmovus.qd.mem.128||v p0 V2 i64 i8|28
+15415|x86.avx512.mask.pmovus.qd.mem.256||v p0 V4 i64 i8|28
+15416|x86.avx512.mask.pmovus.qd.mem.512||v p0 V8 i64 i8|28
+15417|x86.avx512.mask.pmovus.qw.128||V8 i16 V2 i64 V8 i16 i8|3
+15418|x86.avx512.mask.pmovus.qw.256||V8 i16 V4 i64 V8 i16 i8|3
+15419|x86.avx512.mask.pmovus.qw.512||V8 i16 V8 i64 V8 i16 i8|3
+15420|x86.avx512.mask.pmovus.qw.mem.128||v p0 V2 i64 i8|28
+15421|x86.avx512.mask.pmovus.qw.mem.256||v p0 V4 i64 i8|28
+15422|x86.avx512.mask.pmovus.qw.mem.512||v p0 V8 i64 i8|28
+15423|x86.avx512.mask.pmovus.wb.128||V16 i8 V8 i16 V16 i8 i8|3
+15424|x86.avx512.mask.pmovus.wb.256||V16 i8 V16 i16 V16 i8 i16|3
+15425|x86.avx512.mask.pmovus.wb.512||V32 i8 V32 i16 V32 i8 i32|3
+15426|x86.avx512.mask.pmovus.wb.mem.128||v p0 V8 i16 i8|28
+15427|x86.avx512.mask.pmovus.wb.mem.256||v p0 V16 i16 i16|28
+15428|x86.avx512.mask.pmovus.wb.mem.512||v p0 V32 i16 i32|28
+15429|x86.avx512.mask.range.pd.128||V2 d V2 d V2 d i32 V2 d i8|3,0,0,0,2,0,0
+15430|x86.avx512.mask.range.pd.256||V4 d V4 d V4 d i32 V4 d i8|3,0,0,0,2,0,0
+15431|x86.avx512.mask.range.pd.512||V8 d V8 d V8 d i32 V8 d i8 i32|3,0,0,0,2,0,0,2
+15432|x86.avx512.mask.range.ps.128||V4 f V4 f V4 f i32 V4 f i8|3,0,0,0,2,0,0
+15433|x86.avx512.mask.range.ps.256||V8 f V8 f V8 f i32 V8 f i8|3,0,0,0,2,0,0
+15434|x86.avx512.mask.range.ps.512||V16 f V16 f V16 f i32 V16 f i16 i32|3,0,0,0,2,0,0,2
+15435|x86.avx512.mask.range.sd||V2 d V2 d V2 d V2 d i8 i32 i32|3,0,0,0,0,0,2,2
+15436|x86.avx512.mask.range.ss||V4 f V4 f V4 f V4 f i8 i32 i32|3,0,0,0,0,0,2,2
+15437|x86.avx512.mask.reduce.pd.128||V2 d V2 d i32 V2 d i8|3,0,0,2,0,0
+15438|x86.avx512.mask.reduce.pd.256||V4 d V4 d i32 V4 d i8|3,0,0,2,0,0
+15439|x86.avx512.mask.reduce.pd.512||V8 d V8 d i32 V8 d i8 i32|3,0,0,2,0,0,2
+15440|x86.avx512.mask.reduce.ps.128||V4 f V4 f i32 V4 f i8|3,0,0,2,0,0
+15441|x86.avx512.mask.reduce.ps.256||V8 f V8 f i32 V8 f i8|3,0,0,2,0,0
+15442|x86.avx512.mask.reduce.ps.512||V16 f V16 f i32 V16 f i16 i32|3,0,0,2,0,0,2
+15443|x86.avx512.mask.reduce.sd||V2 d V2 d V2 d V2 d i8 i32 i32|3,0,0,0,0,0,2,2
+15444|x86.avx512.mask.reduce.ss||V4 f V4 f V4 f V4 f i8 i32 i32|3,0,0,0,0,0,2,2
+15445|x86.avx512.mask.rndscale.pd.128||V2 d V2 d i32 V2 d i8|3,0,0,2,0,0
+15446|x86.avx512.mask.rndscale.pd.256||V4 d V4 d i32 V4 d i8|3,0,0,2,0,0
+15447|x86.avx512.mask.rndscale.pd.512||V8 d V8 d i32 V8 d i8 i32|3,0,0,2,0,0,2
+15448|x86.avx512.mask.rndscale.ps.128||V4 f V4 f i32 V4 f i8|3,0,0,2,0,0
+15449|x86.avx512.mask.rndscale.ps.256||V8 f V8 f i32 V8 f i8|3,0,0,2,0,0
+15450|x86.avx512.mask.rndscale.ps.512||V16 f V16 f i32 V16 f i16 i32|3,0,0,2,0,0,2
+15451|x86.avx512.mask.rndscale.sd||V2 d V2 d V2 d V2 d i8 i32 i32|3,0,0,0,0,0,2,2
+15452|x86.avx512.mask.rndscale.ss||V4 f V4 f V4 f V4 f i8 i32 i32|3,0,0,0,0,0,2,2
+15453|x86.avx512.mask.scalef.pd.128||V2 d V2 d V2 d V2 d i8|3
+15454|x86.avx512.mask.scalef.pd.256||V4 d V4 d V4 d V4 d i8|3
+15455|x86.avx512.mask.scalef.pd.512||V8 d V8 d V8 d V8 d i8 i32|3,0,0,0,0,0,2
+15456|x86.avx512.mask.scalef.ps.128||V4 f V4 f V4 f V4 f i8|3
+15457|x86.avx512.mask.scalef.ps.256||V8 f V8 f V8 f V8 f i8|3
+15458|x86.avx512.mask.scalef.ps.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15459|x86.avx512.mask.scalef.sd||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15460|x86.avx512.mask.scalef.ss||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15461|x86.avx512.mask.scatter.dpd.512||v p0 V8 i1 V8 i32 V8 d i32|8,0,0,0,0,0,2
+15462|x86.avx512.mask.scatter.dpi.512||v p0 V16 i1 V16 i32 V16 i32 i32|8,0,0,0,0,0,2
+15463|x86.avx512.mask.scatter.dpq.512||v p0 V8 i1 V8 i32 V8 i64 i32|8,0,0,0,0,0,2
+15464|x86.avx512.mask.scatter.dps.512||v p0 V16 i1 V16 i32 V16 f i32|8,0,0,0,0,0,2
+15465|x86.avx512.mask.scatter.qpd.512||v p0 V8 i1 V8 i64 V8 d i32|8,0,0,0,0,0,2
+15466|x86.avx512.mask.scatter.qpi.512||v p0 V8 i1 V8 i64 V8 i32 i32|8,0,0,0,0,0,2
+15467|x86.avx512.mask.scatter.qpq.512||v p0 V8 i1 V8 i64 V8 i64 i32|8,0,0,0,0,0,2
+15468|x86.avx512.mask.scatter.qps.512||v p0 V8 i1 V8 i64 V8 f i32|8,0,0,0,0,0,2
+15469|x86.avx512.mask.scatterdiv2.df||v p0 V2 i1 V2 i64 V2 d i32|8,0,0,0,0,0,2
+15470|x86.avx512.mask.scatterdiv2.di||v p0 V2 i1 V2 i64 V2 i64 i32|8,0,0,0,0,0,2
+15471|x86.avx512.mask.scatterdiv4.df||v p0 V4 i1 V4 i64 V4 d i32|8,0,0,0,0,0,2
+15472|x86.avx512.mask.scatterdiv4.di||v p0 V4 i1 V4 i64 V4 i64 i32|8,0,0,0,0,0,2
+15473|x86.avx512.mask.scatterdiv4.sf||v p0 V2 i1 V2 i64 V4 f i32|8,0,0,0,0,0,2
+15474|x86.avx512.mask.scatterdiv4.si||v p0 V2 i1 V2 i64 V4 i32 i32|8,0,0,0,0,0,2
+15475|x86.avx512.mask.scatterdiv8.sf||v p0 V4 i1 V4 i64 V4 f i32|8,0,0,0,0,0,2
+15476|x86.avx512.mask.scatterdiv8.si||v p0 V4 i1 V4 i64 V4 i32 i32|8,0,0,0,0,0,2
+15477|x86.avx512.mask.scattersiv2.df||v p0 V2 i1 V4 i32 V2 d i32|8,0,0,0,0,0,2
+15478|x86.avx512.mask.scattersiv2.di||v p0 V2 i1 V4 i32 V2 i64 i32|8,0,0,0,0,0,2
+15479|x86.avx512.mask.scattersiv4.df||v p0 V4 i1 V4 i32 V4 d i32|8,0,0,0,0,0,2
+15480|x86.avx512.mask.scattersiv4.di||v p0 V4 i1 V4 i32 V4 i64 i32|8,0,0,0,0,0,2
+15481|x86.avx512.mask.scattersiv4.sf||v p0 V4 i1 V4 i32 V4 f i32|8,0,0,0,0,0,2
+15482|x86.avx512.mask.scattersiv4.si||v p0 V4 i1 V4 i32 V4 i32 i32|8,0,0,0,0,0,2
+15483|x86.avx512.mask.scattersiv8.sf||v p0 V8 i1 V8 i32 V8 f i32|8,0,0,0,0,0,2
+15484|x86.avx512.mask.scattersiv8.si||v p0 V8 i1 V8 i32 V8 i32 i32|8,0,0,0,0,0,2
+15485|x86.avx512.mask.sqrt.sd||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15486|x86.avx512.mask.sqrt.ss||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15487|x86.avx512.mask.sub.sd.round||V2 d V2 d V2 d V2 d i8 i32|3,0,0,0,0,0,2
+15488|x86.avx512.mask.sub.ss.round||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15489|x86.avx512.mask.vcvtph2ps.512||V16 f V16 i16 V16 f i16 i32|3,0,0,0,0,2
+15490|x86.avx512.mask.vcvtps2ph.128||V8 i16 V4 f i32 V8 i16 i8|3,0,0,2,0,0
+15491|x86.avx512.mask.vcvtps2ph.256||V8 i16 V8 f i32 V8 i16 i8|3,0,0,2,0,0
+15492|x86.avx512.mask.vcvtps2ph.512||V16 i16 V16 f i32 V16 i16 i16|3,0,0,2,0,0
+15493|x86.avx512.maskz.fixupimm.pd.128||V2 d V2 d V2 d V2 i64 i32 i8|3,0,0,0,0,2,0
+15494|x86.avx512.maskz.fixupimm.pd.256||V4 d V4 d V4 d V4 i64 i32 i8|3,0,0,0,0,2,0
+15495|x86.avx512.maskz.fixupimm.pd.512||V8 d V8 d V8 d V8 i64 i32 i8 i32|3,0,0,0,0,2,0,2
+15496|x86.avx512.maskz.fixupimm.ps.128||V4 f V4 f V4 f V4 i32 i32 i8|3,0,0,0,0,2,0
+15497|x86.avx512.maskz.fixupimm.ps.256||V8 f V8 f V8 f V8 i32 i32 i8|3,0,0,0,0,2,0
+15498|x86.avx512.maskz.fixupimm.ps.512||V16 f V16 f V16 f V16 i32 i32 i16 i32|3,0,0,0,0,2,0,2
+15499|x86.avx512.maskz.fixupimm.sd||V2 d V2 d V2 d V2 i64 i32 i8 i32|3,0,0,0,0,2,0,2
+15500|x86.avx512.maskz.fixupimm.ss||V4 f V4 f V4 f V4 i32 i32 i8 i32|3,0,0,0,0,2,0,2
+15501|x86.avx512.max.pd.512||V8 d V8 d V8 d i32|3,0,0,0,2
+15502|x86.avx512.max.ps.512||V16 f V16 f V16 f i32|3,0,0,0,2
+15503|x86.avx512.min.pd.512||V8 d V8 d V8 d i32|3,0,0,0,2
+15504|x86.avx512.min.ps.512||V16 f V16 f V16 f i32|3,0,0,0,2
+15505|x86.avx512.mul.pd.512||V8 d V8 d V8 d i32|3,0,0,0,2
+15506|x86.avx512.mul.ps.512||V16 f V16 f V16 f i32|3,0,0,0,2
+15507|x86.avx512.packssdw.512||V32 i16 V16 i32 V16 i32|3
+15508|x86.avx512.packsswb.512||V64 i8 V32 i16 V32 i16|3
+15509|x86.avx512.packusdw.512||V32 i16 V16 i32 V16 i32|3
+15510|x86.avx512.packuswb.512||V64 i8 V32 i16 V32 i16|3
+15511|x86.avx512.pavg.b.512||V64 i8 V64 i8 V64 i8|3
+15512|x86.avx512.pavg.w.512||V32 i16 V32 i16 V32 i16|3
+15513|x86.avx512.permvar.df.256||V4 d V4 d V4 i64|3
+15514|x86.avx512.permvar.df.512||V8 d V8 d V8 i64|3
+15515|x86.avx512.permvar.di.256||V4 i64 V4 i64 V4 i64|3
+15516|x86.avx512.permvar.di.512||V8 i64 V8 i64 V8 i64|3
+15517|x86.avx512.permvar.hi.128||V8 i16 V8 i16 V8 i16|3
+15518|x86.avx512.permvar.hi.256||V16 i16 V16 i16 V16 i16|3
+15519|x86.avx512.permvar.hi.512||V32 i16 V32 i16 V32 i16|3
+15520|x86.avx512.permvar.qi.128||V16 i8 V16 i8 V16 i8|3
+15521|x86.avx512.permvar.qi.256||V32 i8 V32 i8 V32 i8|3
+15522|x86.avx512.permvar.qi.512||V64 i8 V64 i8 V64 i8|3
+15523|x86.avx512.permvar.sf.512||V16 f V16 f V16 i32|3
+15524|x86.avx512.permvar.si.512||V16 i32 V16 i32 V16 i32|3
+15525|x86.avx512.pmaddubs.w.512||V32 i16 V64 i8 V64 i8|3
+15526|x86.avx512.pmaddw.d.512||V16 i32 V32 i16 V32 i16|3
+15527|x86.avx512.pmul.hr.sw.512||V32 i16 V32 i16 V32 i16|3
+15528|x86.avx512.pmulh.w.512||V32 i16 V32 i16 V32 i16|3
+15529|x86.avx512.pmulhu.w.512||V32 i16 V32 i16 V32 i16|3
+15530|x86.avx512.pmultishift.qb.128||V16 i8 V16 i8 V16 i8|3
+15531|x86.avx512.pmultishift.qb.256||V32 i8 V32 i8 V32 i8|3
+15532|x86.avx512.pmultishift.qb.512||V64 i8 V64 i8 V64 i8|3
+15533|x86.avx512.psad.bw.512||V8 i64 V64 i8 V64 i8|3
+15534|x86.avx512.pshuf.b.512||V64 i8 V64 i8 V64 i8|3
+15535|x86.avx512.psll.d.512||V16 i32 V16 i32 V4 i32|3
+15536|x86.avx512.psll.q.512||V8 i64 V8 i64 V2 i64|3
+15537|x86.avx512.psll.w.512||V32 i16 V32 i16 V8 i16|3
+15538|x86.avx512.pslli.d.512||V16 i32 V16 i32 i32|3
+15539|x86.avx512.pslli.q.512||V8 i64 V8 i64 i32|3
+15540|x86.avx512.pslli.w.512||V32 i16 V32 i16 i32|3
+15541|x86.avx512.psllv.d.512||V16 i32 V16 i32 V16 i32|3
+15542|x86.avx512.psllv.q.512||V8 i64 V8 i64 V8 i64|3
+15543|x86.avx512.psllv.w.128||V8 i16 V8 i16 V8 i16|3
+15544|x86.avx512.psllv.w.256||V16 i16 V16 i16 V16 i16|3
+15545|x86.avx512.psllv.w.512||V32 i16 V32 i16 V32 i16|3
+15546|x86.avx512.psra.d.512||V16 i32 V16 i32 V4 i32|3
+15547|x86.avx512.psra.q.128||V2 i64 V2 i64 V2 i64|3
+15548|x86.avx512.psra.q.256||V4 i64 V4 i64 V2 i64|3
+15549|x86.avx512.psra.q.512||V8 i64 V8 i64 V2 i64|3
+15550|x86.avx512.psra.w.512||V32 i16 V32 i16 V8 i16|3
+15551|x86.avx512.psrai.d.512||V16 i32 V16 i32 i32|3
+15552|x86.avx512.psrai.q.128||V2 i64 V2 i64 i32|3
+15553|x86.avx512.psrai.q.256||V4 i64 V4 i64 i32|3
+15554|x86.avx512.psrai.q.512||V8 i64 V8 i64 i32|3
+15555|x86.avx512.psrai.w.512||V32 i16 V32 i16 i32|3
+15556|x86.avx512.psrav.d.512||V16 i32 V16 i32 V16 i32|3
+15557|x86.avx512.psrav.q.128||V2 i64 V2 i64 V2 i64|3
+15558|x86.avx512.psrav.q.256||V4 i64 V4 i64 V4 i64|3
+15559|x86.avx512.psrav.q.512||V8 i64 V8 i64 V8 i64|3
+15560|x86.avx512.psrav.w.128||V8 i16 V8 i16 V8 i16|3
+15561|x86.avx512.psrav.w.256||V16 i16 V16 i16 V16 i16|3
+15562|x86.avx512.psrav.w.512||V32 i16 V32 i16 V32 i16|3
+15563|x86.avx512.psrl.d.512||V16 i32 V16 i32 V4 i32|3
+15564|x86.avx512.psrl.q.512||V8 i64 V8 i64 V2 i64|3
+15565|x86.avx512.psrl.w.512||V32 i16 V32 i16 V8 i16|3
+15566|x86.avx512.psrli.d.512||V16 i32 V16 i32 i32|3
+15567|x86.avx512.psrli.q.512||V8 i64 V8 i64 i32|3
+15568|x86.avx512.psrli.w.512||V32 i16 V32 i16 i32|3
+15569|x86.avx512.psrlv.d.512||V16 i32 V16 i32 V16 i32|3
+15570|x86.avx512.psrlv.q.512||V8 i64 V8 i64 V8 i64|3
+15571|x86.avx512.psrlv.w.128||V8 i16 V8 i16 V8 i16|3
+15572|x86.avx512.psrlv.w.256||V16 i16 V16 i16 V16 i16|3
+15573|x86.avx512.psrlv.w.512||V32 i16 V32 i16 V32 i16|3
+15574|x86.avx512.pternlog.d.128||V4 i32 V4 i32 V4 i32 V4 i32 i32|3,0,0,0,0,2
+15575|x86.avx512.pternlog.d.256||V8 i32 V8 i32 V8 i32 V8 i32 i32|3,0,0,0,0,2
+15576|x86.avx512.pternlog.d.512||V16 i32 V16 i32 V16 i32 V16 i32 i32|3,0,0,0,0,2
+15577|x86.avx512.pternlog.q.128||V2 i64 V2 i64 V2 i64 V2 i64 i32|3,0,0,0,0,2
+15578|x86.avx512.pternlog.q.256||V4 i64 V4 i64 V4 i64 V4 i64 i32|3,0,0,0,0,2
+15579|x86.avx512.pternlog.q.512||V8 i64 V8 i64 V8 i64 V8 i64 i32|3,0,0,0,0,2
+15580|x86.avx512.rcp14.pd.128||V2 d V2 d V2 d i8|3
+15581|x86.avx512.rcp14.pd.256||V4 d V4 d V4 d i8|3
+15582|x86.avx512.rcp14.pd.512||V8 d V8 d V8 d i8|3
+15583|x86.avx512.rcp14.ps.128||V4 f V4 f V4 f i8|3
+15584|x86.avx512.rcp14.ps.256||V8 f V8 f V8 f i8|3
+15585|x86.avx512.rcp14.ps.512||V16 f V16 f V16 f i16|3
+15586|x86.avx512.rcp14.sd||V2 d V2 d V2 d V2 d i8|3
+15587|x86.avx512.rcp14.ss||V4 f V4 f V4 f V4 f i8|3
+15588|x86.avx512.rsqrt14.pd.128||V2 d V2 d V2 d i8|3
+15589|x86.avx512.rsqrt14.pd.256||V4 d V4 d V4 d i8|3
+15590|x86.avx512.rsqrt14.pd.512||V8 d V8 d V8 d i8|3
+15591|x86.avx512.rsqrt14.ps.128||V4 f V4 f V4 f i8|3
+15592|x86.avx512.rsqrt14.ps.256||V8 f V8 f V8 f i8|3
+15593|x86.avx512.rsqrt14.ps.512||V16 f V16 f V16 f i16|3
+15594|x86.avx512.rsqrt14.sd||V2 d V2 d V2 d V2 d i8|3
+15595|x86.avx512.rsqrt14.ss||V4 f V4 f V4 f V4 f i8|3
+15596|x86.avx512.scatter.dpd.512||v p0 i8 V8 i32 V8 d i32|8,0,0,0,0,0,2
+15597|x86.avx512.scatter.dpi.512||v p0 i16 V16 i32 V16 i32 i32|8,0,0,0,0,0,2
+15598|x86.avx512.scatter.dpq.512||v p0 i8 V8 i32 V8 i64 i32|8,0,0,0,0,0,2
+15599|x86.avx512.scatter.dps.512||v p0 i16 V16 i32 V16 f i32|8,0,0,0,0,0,2
+15600|x86.avx512.scatter.qpd.512||v p0 i8 V8 i64 V8 d i32|8,0,0,0,0,0,2
+15601|x86.avx512.scatter.qpi.512||v p0 i8 V8 i64 V8 i32 i32|8,0,0,0,0,0,2
+15602|x86.avx512.scatter.qpq.512||v p0 i8 V8 i64 V8 i64 i32|8,0,0,0,0,0,2
+15603|x86.avx512.scatter.qps.512||v p0 i8 V8 i64 V8 f i32|8,0,0,0,0,0,2
+15604|x86.avx512.scatterdiv2.df||v p0 i8 V2 i64 V2 d i32|8,0,0,0,0,0,2
+15605|x86.avx512.scatterdiv2.di||v p0 i8 V2 i64 V2 i64 i32|8,0,0,0,0,0,2
+15606|x86.avx512.scatterdiv4.df||v p0 i8 V4 i64 V4 d i32|8,0,0,0,0,0,2
+15607|x86.avx512.scatterdiv4.di||v p0 i8 V4 i64 V4 i64 i32|8,0,0,0,0,0,2
+15608|x86.avx512.scatterdiv4.sf||v p0 i8 V2 i64 V4 f i32|8,0,0,0,0,0,2
+15609|x86.avx512.scatterdiv4.si||v p0 i8 V2 i64 V4 i32 i32|8,0,0,0,0,0,2
+15610|x86.avx512.scatterdiv8.sf||v p0 i8 V4 i64 V4 f i32|8,0,0,0,0,0,2
+15611|x86.avx512.scatterdiv8.si||v p0 i8 V4 i64 V4 i32 i32|8,0,0,0,0,0,2
+15612|x86.avx512.scattersiv2.df||v p0 i8 V4 i32 V2 d i32|8,0,0,0,0,0,2
+15613|x86.avx512.scattersiv2.di||v p0 i8 V4 i32 V2 i64 i32|8,0,0,0,0,0,2
+15614|x86.avx512.scattersiv4.df||v p0 i8 V4 i32 V4 d i32|8,0,0,0,0,0,2
+15615|x86.avx512.scattersiv4.di||v p0 i8 V4 i32 V4 i64 i32|8,0,0,0,0,0,2
+15616|x86.avx512.scattersiv4.sf||v p0 i8 V4 i32 V4 f i32|8,0,0,0,0,0,2
+15617|x86.avx512.scattersiv4.si||v p0 i8 V4 i32 V4 i32 i32|8,0,0,0,0,0,2
+15618|x86.avx512.scattersiv8.sf||v p0 i8 V8 i32 V8 f i32|8,0,0,0,0,0,2
+15619|x86.avx512.scattersiv8.si||v p0 i8 V8 i32 V8 i32 i32|8,0,0,0,0,0,2
+15620|x86.avx512.sitofp.round|o|k0:512 k0:257 i32|3,0,0,2
+15621|x86.avx512.sqrt.pd.512||V8 d V8 d i32|3,0,0,2
+15622|x86.avx512.sqrt.ps.512||V16 f V16 f i32|3,0,0,2
+15623|x86.avx512.sub.pd.512||V8 d V8 d V8 d i32|3,0,0,0,2
+15624|x86.avx512.sub.ps.512||V16 f V16 f V16 f i32|3,0,0,0,2
+15625|x86.avx512.uitofp.round|o|k0:512 k0:257 i32|3,0,0,2
+15626|x86.avx512.vbmacor.v16hi||V16 i16 V16 i16 V16 i16 V16 i16|3
+15627|x86.avx512.vbmacor.v32hi||V32 i16 V32 i16 V32 i16 V32 i16|3
+15628|x86.avx512.vbmacxor.v16hi||V16 i16 V16 i16 V16 i16 V16 i16|3
+15629|x86.avx512.vbmacxor.v32hi||V32 i16 V32 i16 V32 i16 V32 i16|3
+15630|x86.avx512.vcomi.sd||i32 V2 d V2 d i32 i32|3,0,0,0,2,2
+15631|x86.avx512.vcomi.ss||i32 V4 f V4 f i32 i32|3,0,0,0,2,2
+15632|x86.avx512.vcvtsd2si32||i32 V2 d i32|3,0,0,2
+15633|x86.avx512.vcvtsd2si64||i64 V2 d i32|3,0,0,2
+15634|x86.avx512.vcvtsd2usi32||i32 V2 d i32|3,0,0,2
+15635|x86.avx512.vcvtsd2usi64||i64 V2 d i32|3,0,0,2
+15636|x86.avx512.vcvtss2si32||i32 V4 f i32|3,0,0,2
+15637|x86.avx512.vcvtss2si64||i64 V4 f i32|3,0,0,2
+15638|x86.avx512.vcvtss2usi32||i32 V4 f i32|3,0,0,2
+15639|x86.avx512.vcvtss2usi64||i64 V4 f i32|3,0,0,2
+15640|x86.avx512.vfmadd.f32||f f f f i32|3,0,0,0,0,2
+15641|x86.avx512.vfmadd.f64||d d d d i32|3,0,0,0,0,2
+15642|x86.avx512.vfmadd.pd.512||V8 d V8 d V8 d V8 d i32|3,0,0,0,0,2
+15643|x86.avx512.vfmadd.ps.512||V16 f V16 f V16 f V16 f i32|3,0,0,0,0,2
+15644|x86.avx512.vfmaddsub.pd.512||V8 d V8 d V8 d V8 d i32|3,0,0,0,0,2
+15645|x86.avx512.vfmaddsub.ps.512||V16 f V16 f V16 f V16 f i32|3,0,0,0,0,2
+15646|x86.avx512.vp2intersect.d.128||s2 V4 i1 V4 i1 V4 i32 V4 i32|3
+15647|x86.avx512.vp2intersect.d.256||s2 V8 i1 V8 i1 V8 i32 V8 i32|3
+15648|x86.avx512.vp2intersect.d.512||s2 V16 i1 V16 i1 V16 i32 V16 i32|3
+15649|x86.avx512.vp2intersect.q.128||s2 V2 i1 V2 i1 V2 i64 V2 i64|3
+15650|x86.avx512.vp2intersect.q.256||s2 V4 i1 V4 i1 V4 i64 V4 i64|3
+15651|x86.avx512.vp2intersect.q.512||s2 V8 i1 V8 i1 V8 i64 V8 i64|3
+15652|x86.avx512.vpdpbusd.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15653|x86.avx512.vpdpbusd.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15654|x86.avx512.vpdpbusd.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15655|x86.avx512.vpdpbusds.128||V4 i32 V4 i32 V16 i8 V16 i8|3
+15656|x86.avx512.vpdpbusds.256||V8 i32 V8 i32 V32 i8 V32 i8|3
+15657|x86.avx512.vpdpbusds.512||V16 i32 V16 i32 V64 i8 V64 i8|3
+15658|x86.avx512.vpdpwssd.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15659|x86.avx512.vpdpwssd.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15660|x86.avx512.vpdpwssd.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15661|x86.avx512.vpdpwssds.128||V4 i32 V4 i32 V8 i16 V8 i16|3
+15662|x86.avx512.vpdpwssds.256||V8 i32 V8 i32 V16 i16 V16 i16|3
+15663|x86.avx512.vpdpwssds.512||V16 i32 V16 i32 V32 i16 V32 i16|3
+15664|x86.avx512.vpermi2var.d.128||V4 i32 V4 i32 V4 i32 V4 i32|3
+15665|x86.avx512.vpermi2var.d.256||V8 i32 V8 i32 V8 i32 V8 i32|3
+15666|x86.avx512.vpermi2var.d.512||V16 i32 V16 i32 V16 i32 V16 i32|3
+15667|x86.avx512.vpermi2var.hi.128||V8 i16 V8 i16 V8 i16 V8 i16|3
+15668|x86.avx512.vpermi2var.hi.256||V16 i16 V16 i16 V16 i16 V16 i16|3
+15669|x86.avx512.vpermi2var.hi.512||V32 i16 V32 i16 V32 i16 V32 i16|3
+15670|x86.avx512.vpermi2var.pd.128||V2 d V2 d V2 i64 V2 d|3
+15671|x86.avx512.vpermi2var.pd.256||V4 d V4 d V4 i64 V4 d|3
+15672|x86.avx512.vpermi2var.pd.512||V8 d V8 d V8 i64 V8 d|3
+15673|x86.avx512.vpermi2var.ps.128||V4 f V4 f V4 i32 V4 f|3
+15674|x86.avx512.vpermi2var.ps.256||V8 f V8 f V8 i32 V8 f|3
+15675|x86.avx512.vpermi2var.ps.512||V16 f V16 f V16 i32 V16 f|3
+15676|x86.avx512.vpermi2var.q.128||V2 i64 V2 i64 V2 i64 V2 i64|3
+15677|x86.avx512.vpermi2var.q.256||V4 i64 V4 i64 V4 i64 V4 i64|3
+15678|x86.avx512.vpermi2var.q.512||V8 i64 V8 i64 V8 i64 V8 i64|3
+15679|x86.avx512.vpermi2var.qi.128||V16 i8 V16 i8 V16 i8 V16 i8|3
+15680|x86.avx512.vpermi2var.qi.256||V32 i8 V32 i8 V32 i8 V32 i8|3
+15681|x86.avx512.vpermi2var.qi.512||V64 i8 V64 i8 V64 i8 V64 i8|3
+15682|x86.avx512.vpermilvar.pd.512||V8 d V8 d V8 i64|3
+15683|x86.avx512.vpermilvar.ps.512||V16 f V16 f V16 i32|3
+15684|x86.avx512.vpmadd52h.uq.128||V2 i64 V2 i64 V2 i64 V2 i64|3
+15685|x86.avx512.vpmadd52h.uq.256||V4 i64 V4 i64 V4 i64 V4 i64|3
+15686|x86.avx512.vpmadd52h.uq.512||V8 i64 V8 i64 V8 i64 V8 i64|3
+15687|x86.avx512.vpmadd52l.uq.128||V2 i64 V2 i64 V2 i64 V2 i64|3
+15688|x86.avx512.vpmadd52l.uq.256||V4 i64 V4 i64 V4 i64 V4 i64|3
+15689|x86.avx512.vpmadd52l.uq.512||V8 i64 V8 i64 V8 i64 V8 i64|3
+15690|x86.avx512.vpshufbitqmb.128||V16 i1 V16 i8 V16 i8|3
+15691|x86.avx512.vpshufbitqmb.256||V32 i1 V32 i8 V32 i8|3
+15692|x86.avx512.vpshufbitqmb.512||V64 i1 V64 i8 V64 i8|3
+15693|x86.avx512bf16.cvtne2ps2bf16.128||V8 b V4 f V4 f|3
+15694|x86.avx512bf16.cvtne2ps2bf16.256||V16 b V8 f V8 f|3
+15695|x86.avx512bf16.cvtne2ps2bf16.512||V32 b V16 f V16 f|3
+15696|x86.avx512bf16.cvtneps2bf16.256||V8 b V8 f|3
+15697|x86.avx512bf16.cvtneps2bf16.512||V16 b V16 f|3
+15698|x86.avx512bf16.dpbf16ps.128||V4 f V4 f V8 b V8 b|3
+15699|x86.avx512bf16.dpbf16ps.256||V8 f V8 f V16 b V16 b|3
+15700|x86.avx512bf16.dpbf16ps.512||V16 f V16 f V32 b V32 b|3
+15701|x86.avx512bf16.mask.cvtneps2bf16.128||V8 b V4 f V8 b V4 i1|3
+15702|x86.avx512fp16.add.ph.512||V32 h V32 h V32 h i32|3,0,0,0,2
+15703|x86.avx512fp16.div.ph.512||V32 h V32 h V32 h i32|3,0,0,0,2
+15704|x86.avx512fp16.fpclass.ph.128||V8 i1 V8 h i32|3,0,0,2
+15705|x86.avx512fp16.fpclass.ph.256||V16 i1 V16 h i32|3,0,0,2
+15706|x86.avx512fp16.fpclass.ph.512||V32 i1 V32 h i32|3,0,0,2
+15707|x86.avx512fp16.mask.add.sh.round||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15708|x86.avx512fp16.mask.cmp.ph.128||V8 i1 V8 h V8 h i32 V8 i1|3,0,0,0,2,0
+15709|x86.avx512fp16.mask.cmp.ph.256||V16 i1 V16 h V16 h i32 V16 i1|3,0,0,0,2,0
+15710|x86.avx512fp16.mask.cmp.ph.512||V32 i1 V32 h V32 h i32 V32 i1 i32|3,0,0,0,2,0,2
+15711|x86.avx512fp16.mask.cmp.sh||i8 V8 h V8 h i32 i8 i32|3,0,0,0,2,0,2
+15712|x86.avx512fp16.mask.div.sh.round||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15713|x86.avx512fp16.mask.fpclass.sh||i8 V8 h i32 i8|3,0,0,2,0
+15714|x86.avx512fp16.mask.getexp.ph.128||V8 h V8 h V8 h i8|3
+15715|x86.avx512fp16.mask.getexp.ph.256||V16 h V16 h V16 h i16|3
+15716|x86.avx512fp16.mask.getexp.ph.512||V32 h V32 h V32 h i32 i32|3,0,0,0,0,2
+15717|x86.avx512fp16.mask.getexp.sh||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15718|x86.avx512fp16.mask.getmant.ph.128||V8 h V8 h i32 V8 h i8|3,0,0,2,0,0
+15719|x86.avx512fp16.mask.getmant.ph.256||V16 h V16 h i32 V16 h i16|3,0,0,2,0,0
+15720|x86.avx512fp16.mask.getmant.ph.512||V32 h V32 h i32 V32 h i32 i32|3,0,0,2,0,0,2
+15721|x86.avx512fp16.mask.getmant.sh||V8 h V8 h V8 h i32 V8 h i8 i32|3,0,0,0,2,0,0,2
+15722|x86.avx512fp16.mask.max.sh.round||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15723|x86.avx512fp16.mask.min.sh.round||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15724|x86.avx512fp16.mask.mul.sh.round||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15725|x86.avx512fp16.mask.rcp.ph.128||V8 h V8 h V8 h i8|3
+15726|x86.avx512fp16.mask.rcp.ph.256||V16 h V16 h V16 h i16|3
+15727|x86.avx512fp16.mask.rcp.ph.512||V32 h V32 h V32 h i32|3
+15728|x86.avx512fp16.mask.rcp.sh||V8 h V8 h V8 h V8 h i8|3
+15729|x86.avx512fp16.mask.reduce.ph.128||V8 h V8 h i32 V8 h i8|3,0,0,2,0,0
+15730|x86.avx512fp16.mask.reduce.ph.256||V16 h V16 h i32 V16 h i16|3,0,0,2,0,0
+15731|x86.avx512fp16.mask.reduce.ph.512||V32 h V32 h i32 V32 h i32 i32|3,0,0,2,0,0,2
+15732|x86.avx512fp16.mask.reduce.sh||V8 h V8 h V8 h V8 h i8 i32 i32|3,0,0,0,0,0,2,2
+15733|x86.avx512fp16.mask.rndscale.ph.128||V8 h V8 h i32 V8 h i8|3,0,0,2,0,0
+15734|x86.avx512fp16.mask.rndscale.ph.256||V16 h V16 h i32 V16 h i16|3,0,0,2,0,0
+15735|x86.avx512fp16.mask.rndscale.ph.512||V32 h V32 h i32 V32 h i32 i32|3,0,0,2,0,0,2
+15736|x86.avx512fp16.mask.rndscale.sh||V8 h V8 h V8 h V8 h i8 i32 i32|3,0,0,0,0,0,2,2
+15737|x86.avx512fp16.mask.rsqrt.ph.128||V8 h V8 h V8 h i8|3
+15738|x86.avx512fp16.mask.rsqrt.ph.256||V16 h V16 h V16 h i16|3
+15739|x86.avx512fp16.mask.rsqrt.ph.512||V32 h V32 h V32 h i32|3
+15740|x86.avx512fp16.mask.rsqrt.sh||V8 h V8 h V8 h V8 h i8|3
+15741|x86.avx512fp16.mask.scalef.ph.128||V8 h V8 h V8 h V8 h i8|3
+15742|x86.avx512fp16.mask.scalef.ph.256||V16 h V16 h V16 h V16 h i16|3
+15743|x86.avx512fp16.mask.scalef.ph.512||V32 h V32 h V32 h V32 h i32 i32|3,0,0,0,0,0,2
+15744|x86.avx512fp16.mask.scalef.sh||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15745|x86.avx512fp16.mask.sqrt.sh||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15746|x86.avx512fp16.mask.sub.sh.round||V8 h V8 h V8 h V8 h i8 i32|3,0,0,0,0,0,2
+15747|x86.avx512fp16.mask.vcvtdq2ph.128||V8 h V4 i32 V8 h i8|3
+15748|x86.avx512fp16.mask.vcvtpd2ph.128||V8 h V2 d V8 h i8|3
+15749|x86.avx512fp16.mask.vcvtpd2ph.256||V8 h V4 d V8 h i8|3
+15750|x86.avx512fp16.mask.vcvtpd2ph.512||V8 h V8 d V8 h i8 i32|3,0,0,0,0,2
+15751|x86.avx512fp16.mask.vcvtph2dq.128||V4 i32 V8 h V4 i32 i8|3
+15752|x86.avx512fp16.mask.vcvtph2dq.256||V8 i32 V8 h V8 i32 i8|3
+15753|x86.avx512fp16.mask.vcvtph2dq.512||V16 i32 V16 h V16 i32 i16 i32|3,0,0,0,0,2
+15754|x86.avx512fp16.mask.vcvtph2pd.128||V2 d V8 h V2 d i8|3
+15755|x86.avx512fp16.mask.vcvtph2pd.256||V4 d V8 h V4 d i8|3
+15756|x86.avx512fp16.mask.vcvtph2pd.512||V8 d V8 h V8 d i8 i32|3,0,0,0,0,2
+15757|x86.avx512fp16.mask.vcvtph2psx.128||V4 f V8 h V4 f i8|3
+15758|x86.avx512fp16.mask.vcvtph2psx.256||V8 f V8 h V8 f i8|3
+15759|x86.avx512fp16.mask.vcvtph2psx.512||V16 f V16 h V16 f i16 i32|3,0,0,0,0,2
+15760|x86.avx512fp16.mask.vcvtph2qq.128||V2 i64 V8 h V2 i64 i8|3
+15761|x86.avx512fp16.mask.vcvtph2qq.256||V4 i64 V8 h V4 i64 i8|3
+15762|x86.avx512fp16.mask.vcvtph2qq.512||V8 i64 V8 h V8 i64 i8 i32|3,0,0,0,0,2
+15763|x86.avx512fp16.mask.vcvtph2udq.128||V4 i32 V8 h V4 i32 i8|3
+15764|x86.avx512fp16.mask.vcvtph2udq.256||V8 i32 V8 h V8 i32 i8|3
+15765|x86.avx512fp16.mask.vcvtph2udq.512||V16 i32 V16 h V16 i32 i16 i32|3,0,0,0,0,2
+15766|x86.avx512fp16.mask.vcvtph2uqq.128||V2 i64 V8 h V2 i64 i8|3
+15767|x86.avx512fp16.mask.vcvtph2uqq.256||V4 i64 V8 h V4 i64 i8|3
+15768|x86.avx512fp16.mask.vcvtph2uqq.512||V8 i64 V8 h V8 i64 i8 i32|3,0,0,0,0,2
+15769|x86.avx512fp16.mask.vcvtph2uw.128||V8 i16 V8 h V8 i16 i8|3
+15770|x86.avx512fp16.mask.vcvtph2uw.256||V16 i16 V16 h V16 i16 i16|3
+15771|x86.avx512fp16.mask.vcvtph2uw.512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+15772|x86.avx512fp16.mask.vcvtph2w.128||V8 i16 V8 h V8 i16 i8|3
+15773|x86.avx512fp16.mask.vcvtph2w.256||V16 i16 V16 h V16 i16 i16|3
+15774|x86.avx512fp16.mask.vcvtph2w.512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+15775|x86.avx512fp16.mask.vcvtps2phx.128||V8 h V4 f V8 h i8|3
+15776|x86.avx512fp16.mask.vcvtps2phx.256||V8 h V8 f V8 h i8|3
+15777|x86.avx512fp16.mask.vcvtps2phx.512||V16 h V16 f V16 h i16 i32|3,0,0,0,0,2
+15778|x86.avx512fp16.mask.vcvtqq2ph.128||V8 h V2 i64 V8 h i8|3
+15779|x86.avx512fp16.mask.vcvtqq2ph.256||V8 h V4 i64 V8 h i8|3
+15780|x86.avx512fp16.mask.vcvtsd2sh.round||V8 h V8 h V2 d V8 h i8 i32|3,0,0,0,0,0,2
+15781|x86.avx512fp16.mask.vcvtsh2sd.round||V2 d V2 d V8 h V2 d i8 i32|3,0,0,0,0,0,2
+15782|x86.avx512fp16.mask.vcvtsh2ss.round||V4 f V4 f V8 h V4 f i8 i32|3,0,0,0,0,0,2
+15783|x86.avx512fp16.mask.vcvtss2sh.round||V8 h V8 h V4 f V8 h i8 i32|3,0,0,0,0,0,2
+15784|x86.avx512fp16.mask.vcvttph2dq.128||V4 i32 V8 h V4 i32 i8|3
+15785|x86.avx512fp16.mask.vcvttph2dq.256||V8 i32 V8 h V8 i32 i8|3
+15786|x86.avx512fp16.mask.vcvttph2dq.512||V16 i32 V16 h V16 i32 i16 i32|3,0,0,0,0,2
+15787|x86.avx512fp16.mask.vcvttph2qq.128||V2 i64 V8 h V2 i64 i8|3
+15788|x86.avx512fp16.mask.vcvttph2qq.256||V4 i64 V8 h V4 i64 i8|3
+15789|x86.avx512fp16.mask.vcvttph2qq.512||V8 i64 V8 h V8 i64 i8 i32|3,0,0,0,0,2
+15790|x86.avx512fp16.mask.vcvttph2udq.128||V4 i32 V8 h V4 i32 i8|3
+15791|x86.avx512fp16.mask.vcvttph2udq.256||V8 i32 V8 h V8 i32 i8|3
+15792|x86.avx512fp16.mask.vcvttph2udq.512||V16 i32 V16 h V16 i32 i16 i32|3,0,0,0,0,2
+15793|x86.avx512fp16.mask.vcvttph2uqq.128||V2 i64 V8 h V2 i64 i8|3
+15794|x86.avx512fp16.mask.vcvttph2uqq.256||V4 i64 V8 h V4 i64 i8|3
+15795|x86.avx512fp16.mask.vcvttph2uqq.512||V8 i64 V8 h V8 i64 i8 i32|3,0,0,0,0,2
+15796|x86.avx512fp16.mask.vcvttph2uw.128||V8 i16 V8 h V8 i16 i8|3
+15797|x86.avx512fp16.mask.vcvttph2uw.256||V16 i16 V16 h V16 i16 i16|3
+15798|x86.avx512fp16.mask.vcvttph2uw.512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+15799|x86.avx512fp16.mask.vcvttph2w.128||V8 i16 V8 h V8 i16 i8|3
+15800|x86.avx512fp16.mask.vcvttph2w.256||V16 i16 V16 h V16 i16 i16|3
+15801|x86.avx512fp16.mask.vcvttph2w.512||V32 i16 V32 h V32 i16 i32 i32|3,0,0,0,0,2
+15802|x86.avx512fp16.mask.vcvtudq2ph.128||V8 h V4 i32 V8 h i8|3
+15803|x86.avx512fp16.mask.vcvtuqq2ph.128||V8 h V2 i64 V8 h i8|3
+15804|x86.avx512fp16.mask.vcvtuqq2ph.256||V8 h V4 i64 V8 h i8|3
+15805|x86.avx512fp16.mask.vfcmadd.cph.128||V4 f V4 f V4 f V4 f i8|3
+15806|x86.avx512fp16.mask.vfcmadd.cph.256||V8 f V8 f V8 f V8 f i8|3
+15807|x86.avx512fp16.mask.vfcmadd.cph.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15808|x86.avx512fp16.mask.vfcmadd.csh||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15809|x86.avx512fp16.mask.vfcmul.cph.128||V4 f V4 f V4 f V4 f i8|3
+15810|x86.avx512fp16.mask.vfcmul.cph.256||V8 f V8 f V8 f V8 f i8|3
+15811|x86.avx512fp16.mask.vfcmul.cph.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15812|x86.avx512fp16.mask.vfcmul.csh||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15813|x86.avx512fp16.mask.vfmadd.cph.128||V4 f V4 f V4 f V4 f i8|3
+15814|x86.avx512fp16.mask.vfmadd.cph.256||V8 f V8 f V8 f V8 f i8|3
+15815|x86.avx512fp16.mask.vfmadd.cph.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15816|x86.avx512fp16.mask.vfmadd.csh||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15817|x86.avx512fp16.mask.vfmul.cph.128||V4 f V4 f V4 f V4 f i8|3
+15818|x86.avx512fp16.mask.vfmul.cph.256||V8 f V8 f V8 f V8 f i8|3
+15819|x86.avx512fp16.mask.vfmul.cph.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15820|x86.avx512fp16.mask.vfmul.csh||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15821|x86.avx512fp16.maskz.vfcmadd.cph.128||V4 f V4 f V4 f V4 f i8|3
+15822|x86.avx512fp16.maskz.vfcmadd.cph.256||V8 f V8 f V8 f V8 f i8|3
+15823|x86.avx512fp16.maskz.vfcmadd.cph.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15824|x86.avx512fp16.maskz.vfcmadd.csh||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15825|x86.avx512fp16.maskz.vfmadd.cph.128||V4 f V4 f V4 f V4 f i8|3
+15826|x86.avx512fp16.maskz.vfmadd.cph.256||V8 f V8 f V8 f V8 f i8|3
+15827|x86.avx512fp16.maskz.vfmadd.cph.512||V16 f V16 f V16 f V16 f i16 i32|3,0,0,0,0,0,2
+15828|x86.avx512fp16.maskz.vfmadd.csh||V4 f V4 f V4 f V4 f i8 i32|3,0,0,0,0,0,2
+15829|x86.avx512fp16.max.ph.128||V8 h V8 h V8 h|3
+15830|x86.avx512fp16.max.ph.256||V16 h V16 h V16 h|3
+15831|x86.avx512fp16.max.ph.512||V32 h V32 h V32 h i32|3,0,0,0,2
+15832|x86.avx512fp16.min.ph.128||V8 h V8 h V8 h|3
+15833|x86.avx512fp16.min.ph.256||V16 h V16 h V16 h|3
+15834|x86.avx512fp16.min.ph.512||V32 h V32 h V32 h i32|3,0,0,0,2
+15835|x86.avx512fp16.mul.ph.512||V32 h V32 h V32 h i32|3,0,0,0,2
+15836|x86.avx512fp16.sqrt.ph.512||V32 h V32 h i32|3,0,0,2
+15837|x86.avx512fp16.sub.ph.512||V32 h V32 h V32 h i32|3,0,0,0,2
+15838|x86.avx512fp16.vcomi.sh||i32 V8 h V8 h i32 i32|3,0,0,0,2,2
+15839|x86.avx512fp16.vcvtsh2si32||i32 V8 h i32|3,0,0,2
+15840|x86.avx512fp16.vcvtsh2si64||i64 V8 h i32|3,0,0,2
+15841|x86.avx512fp16.vcvtsh2usi32||i32 V8 h i32|3,0,0,2
+15842|x86.avx512fp16.vcvtsh2usi64||i64 V8 h i32|3,0,0,2
+15843|x86.avx512fp16.vcvtsi2sh||V8 h V8 h i32 i32|3,0,0,0,2
+15844|x86.avx512fp16.vcvtsi642sh||V8 h V8 h i64 i32|3,0,0,0,2
+15845|x86.avx512fp16.vcvttsh2si32||i32 V8 h i32|3,0,0,2
+15846|x86.avx512fp16.vcvttsh2si64||i64 V8 h i32|3,0,0,2
+15847|x86.avx512fp16.vcvttsh2usi32||i32 V8 h i32|3,0,0,2
+15848|x86.avx512fp16.vcvttsh2usi64||i64 V8 h i32|3,0,0,2
+15849|x86.avx512fp16.vcvtusi2sh||V8 h V8 h i32 i32|3,0,0,0,2
+15850|x86.avx512fp16.vcvtusi642sh||V8 h V8 h i64 i32|3,0,0,0,2
+15851|x86.avx512fp16.vfmadd.f16||h h h h i32|3,0,0,0,0,2
+15852|x86.avx512fp16.vfmadd.ph.512||V32 h V32 h V32 h V32 h i32|3,0,0,0,0,2
+15853|x86.avx512fp16.vfmaddsub.ph.128||V8 h V8 h V8 h V8 h|3
+15854|x86.avx512fp16.vfmaddsub.ph.256||V16 h V16 h V16 h V16 h|3
+15855|x86.avx512fp16.vfmaddsub.ph.512||V32 h V32 h V32 h V32 h i32|3,0,0,0,0,2
+15856|x86.axor32||v p0 i32|16
+15857|x86.axor64||v p0 i64|16
+15858|x86.bmi.bextr.32||i32 i32 i32|3
+15859|x86.bmi.bextr.64||i64 i64 i64|3
+15860|x86.bmi.bzhi.32||i32 i32 i32|3
+15861|x86.bmi.bzhi.64||i64 i64 i64|3
+15862|x86.cast.tile.to.vector|o|k0:4096 x|3
+15863|x86.cast.vector.to.tile|o|x k0:4096|3
+15864|x86.cldemote||v p0|8
+15865|x86.clflushopt||v p0|8
+15866|x86.clrssbsy||v p0|8
+15867|x86.clui||v|8
+15868|x86.clwb||v p0|8
+15869|x86.clzero||v p0|8
+15870|x86.cmpccxadd32||i32 p0 i32 i32 i32|16,0,0,0,0,2
+15871|x86.cmpccxadd64||i64 p0 i64 i64 i32|16,0,0,0,0,2
+15872|x86.directstore32||v p0 i32|8
+15873|x86.directstore64||v p0 i64|8
+15874|x86.encodekey128||s7 i32 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 i32 V2 i64|8
+15875|x86.encodekey256||s8 i32 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 V2 i64 i32 V2 i64 V2 i64|8
+15876|x86.enqcmd||i8 p0 p0|8
+15877|x86.enqcmds||i8 p0 p0|8
+15878|x86.flags.read.u32||i32|8
+15879|x86.flags.read.u64||i64|8
+15880|x86.flags.write.u32||v i32|8
+15881|x86.flags.write.u64||v i64|8
+15882|x86.fma.vfmaddsub.pd||V2 d V2 d V2 d V2 d|3
+15883|x86.fma.vfmaddsub.pd.256||V4 d V4 d V4 d V4 d|3
+15884|x86.fma.vfmaddsub.ps||V4 f V4 f V4 f V4 f|3
+15885|x86.fma.vfmaddsub.ps.256||V8 f V8 f V8 f V8 f|3
+15886|x86.fxrstor||v p0|8
+15887|x86.fxrstor64||v p0|8
+15888|x86.fxsave||v p0|8
+15889|x86.fxsave64||v p0|8
+15890|x86.incsspd||v i32|8
+15891|x86.incsspq||v i64|8
+15892|x86.int||v i8|8,0,2
+15893|x86.invpcid||v i32 p0|8
+15894|x86.ldtilecfg||v p0|8
+15895|x86.ldtilecfg.internal||v p0|8
+15896|x86.llwpcb||v p0|8
+15897|x86.loadiwkey||v V2 i64 V2 i64 V2 i64 i32|8
+15898|x86.lwpins32||i8 i32 i32 i32|8,0,0,0,2
+15899|x86.lwpins64||i8 i64 i32 i32|8,0,0,0,2
+15900|x86.lwpval32||v i32 i32 i32|8,0,0,0,2
+15901|x86.lwpval64||v i64 i32 i32|8,0,0,0,2
+15902|x86.mmx.emms||v|8
+15903|x86.mmx.maskmovq||v m m p0|8
+15904|x86.mmx.movnt.dq||v p0 m|8
+15905|x86.mmx.packssdw||m m m|3
+15906|x86.mmx.packsswb||m m m|3
+15907|x86.mmx.packuswb||m m m|3
+15908|x86.mmx.padd.b||m m m|3
+15909|x86.mmx.padd.d||m m m|3
+15910|x86.mmx.padd.q||m m m|3
+15911|x86.mmx.padd.w||m m m|3
+15912|x86.mmx.padds.b||m m m|3
+15913|x86.mmx.padds.w||m m m|3
+15914|x86.mmx.paddus.b||m m m|3
+15915|x86.mmx.paddus.w||m m m|3
+15916|x86.mmx.palignr.b||m m m i8|3,0,0,0,2
+15917|x86.mmx.pand||m m m|3
+15918|x86.mmx.pandn||m m m|3
+15919|x86.mmx.pavg.b||m m m|3
+15920|x86.mmx.pavg.w||m m m|3
+15921|x86.mmx.pcmpeq.b||m m m|3
+15922|x86.mmx.pcmpeq.d||m m m|3
+15923|x86.mmx.pcmpeq.w||m m m|3
+15924|x86.mmx.pcmpgt.b||m m m|3
+15925|x86.mmx.pcmpgt.d||m m m|3
+15926|x86.mmx.pcmpgt.w||m m m|3
+15927|x86.mmx.pextr.w||i32 m i32|3,0,0,2
+15928|x86.mmx.pinsr.w||m m i32 i32|3,0,0,0,2
+15929|x86.mmx.pmadd.wd||m m m|3
+15930|x86.mmx.pmaxs.w||m m m|3
+15931|x86.mmx.pmaxu.b||m m m|3
+15932|x86.mmx.pmins.w||m m m|3
+15933|x86.mmx.pminu.b||m m m|3
+15934|x86.mmx.pmovmskb||i32 m|3
+15935|x86.mmx.pmulh.w||m m m|3
+15936|x86.mmx.pmulhu.w||m m m|3
+15937|x86.mmx.pmull.w||m m m|3
+15938|x86.mmx.pmulu.dq||m m m|3
+15939|x86.mmx.por||m m m|3
+15940|x86.mmx.psad.bw||m m m|3
+15941|x86.mmx.psll.d||m m m|3
+15942|x86.mmx.psll.q||m m m|3
+15943|x86.mmx.psll.w||m m m|3
+15944|x86.mmx.pslli.d||m m i32|3
+15945|x86.mmx.pslli.q||m m i32|3
+15946|x86.mmx.pslli.w||m m i32|3
+15947|x86.mmx.psra.d||m m m|3
+15948|x86.mmx.psra.w||m m m|3
+15949|x86.mmx.psrai.d||m m i32|3
+15950|x86.mmx.psrai.w||m m i32|3
+15951|x86.mmx.psrl.d||m m m|3
+15952|x86.mmx.psrl.q||m m m|3
+15953|x86.mmx.psrl.w||m m m|3
+15954|x86.mmx.psrli.d||m m i32|3
+15955|x86.mmx.psrli.q||m m i32|3
+15956|x86.mmx.psrli.w||m m i32|3
+15957|x86.mmx.psub.b||m m m|3
+15958|x86.mmx.psub.d||m m m|3
+15959|x86.mmx.psub.q||m m m|3
+15960|x86.mmx.psub.w||m m m|3
+15961|x86.mmx.psubs.b||m m m|3
+15962|x86.mmx.psubs.w||m m m|3
+15963|x86.mmx.psubus.b||m m m|3
+15964|x86.mmx.psubus.w||m m m|3
+15965|x86.mmx.punpckhbw||m m m|3
+15966|x86.mmx.punpckhdq||m m m|3
+15967|x86.mmx.punpckhwd||m m m|3
+15968|x86.mmx.punpcklbw||m m m|3
+15969|x86.mmx.punpckldq||m m m|3
+15970|x86.mmx.punpcklwd||m m m|3
+15971|x86.mmx.pxor||m m m|3
+15972|x86.monitorx||v p0 i32 i32|8
+15973|x86.movdir64b||v p0 p0|8
+15974|x86.movrsdi||i64 p0|41
+15975|x86.movrshi||i16 p0|41
+15976|x86.movrsqi||i8 p0|41
+15977|x86.movrssi||i32 p0|41
+15978|x86.mwaitx||v i32 i32 i32|8
+15979|x86.pclmulqdq||V2 i64 V2 i64 V2 i64 i8|3,0,0,0,2
+15980|x86.pclmulqdq.256||V4 i64 V4 i64 V4 i64 i8|3,0,0,0,2
+15981|x86.pclmulqdq.512||V8 i64 V8 i64 V8 i64 i8|3,0,0,0,2
+15982|x86.prefetchrs||v p0|8
+15983|x86.ptwrite32||v i32|8
+15984|x86.ptwrite64||v i64|8
+15985|x86.rdfsbase.32||i32|8
+15986|x86.rdfsbase.64||i64|8
+15987|x86.rdgsbase.32||i32|8
+15988|x86.rdgsbase.64||i64|8
+15989|x86.rdpid||i32|8
+15990|x86.rdpkru||i32|8
+15991|x86.rdpmc||i64 i32|8
+15992|x86.rdpru||i64 i32|8
+15993|x86.rdrand.16||s2 i16 i32|8
+15994|x86.rdrand.32||s2 i32 i32|8
+15995|x86.rdrand.64||s2 i64 i32|8
+15996|x86.rdseed.16||s2 i16 i32|8
+15997|x86.rdseed.32||s2 i32 i32|8
+15998|x86.rdseed.64||s2 i64 i32|8
+15999|x86.rdsspd||i32 i32|8
+16000|x86.rdsspq||i64 i64|8
+16001|x86.rdtsc||i64|8
+16002|x86.rdtscp||s2 i64 i32|8
+16003|x86.rstorssp||v p0|8
+16004|x86.saveprevssp||v|8
+16005|x86.seh.ehguard||v p0|8
+16006|x86.seh.ehregnode||v p0|8
+16007|x86.seh.lsda||p0 p0|13
+16008|x86.senduipi||v i64|8
+16009|x86.serialize||v|8
+16010|x86.setssbsy||v|8
+16011|x86.sha1msg1||V4 i32 V4 i32 V4 i32|3
+16012|x86.sha1msg2||V4 i32 V4 i32 V4 i32|3
+16013|x86.sha1nexte||V4 i32 V4 i32 V4 i32|3
+16014|x86.sha1rnds4||V4 i32 V4 i32 V4 i32 i8|3,0,0,0,2
+16015|x86.sha256msg1||V4 i32 V4 i32 V4 i32|3
+16016|x86.sha256msg2||V4 i32 V4 i32 V4 i32|3
+16017|x86.sha256rnds2||V4 i32 V4 i32 V4 i32 V4 i32|3
+16018|x86.slwpcb||p0|8
+16019|x86.sse.cmp.ps||V4 f V4 f V4 f i8|3,0,0,0,2
+16020|x86.sse.cmp.ss||V4 f V4 f V4 f i8|3,0,0,0,2
+16021|x86.sse.comieq.ss||i32 V4 f V4 f|3
+16022|x86.sse.comige.ss||i32 V4 f V4 f|3
+16023|x86.sse.comigt.ss||i32 V4 f V4 f|3
+16024|x86.sse.comile.ss||i32 V4 f V4 f|3
+16025|x86.sse.comilt.ss||i32 V4 f V4 f|3
+16026|x86.sse.comineq.ss||i32 V4 f V4 f|3
+16027|x86.sse.cvtpd2pi||m V2 d|3
+16028|x86.sse.cvtpi2pd||V2 d m|3
+16029|x86.sse.cvtpi2ps||V4 f V4 f m|3
+16030|x86.sse.cvtps2pi||m V4 f|3
+16031|x86.sse.cvtss2si||i32 V4 f|3
+16032|x86.sse.cvtss2si64||i64 V4 f|3
+16033|x86.sse.cvttpd2pi||m V2 d|3
+16034|x86.sse.cvttps2pi||m V4 f|3
+16035|x86.sse.cvttss2si||i32 V4 f|3
+16036|x86.sse.cvttss2si64||i64 V4 f|3
+16037|x86.sse.ldmxcsr||v p0|8
+16038|x86.sse.max.ps||V4 f V4 f V4 f|3
+16039|x86.sse.max.ss||V4 f V4 f V4 f|3
+16040|x86.sse.min.ps||V4 f V4 f V4 f|3
+16041|x86.sse.min.ss||V4 f V4 f V4 f|3
+16042|x86.sse.movmsk.ps||i32 V4 f|3
+16043|x86.sse.pshuf.w||m m i8|3,0,0,2
+16044|x86.sse.rcp.ps||V4 f V4 f|3
+16045|x86.sse.rcp.ss||V4 f V4 f|3
+16046|x86.sse.rsqrt.ps||V4 f V4 f|3
+16047|x86.sse.rsqrt.ss||V4 f V4 f|3
+16048|x86.sse.sfence||v|8
+16049|x86.sse.stmxcsr||v p0|47
+16050|x86.sse.ucomieq.ss||i32 V4 f V4 f|3
+16051|x86.sse.ucomige.ss||i32 V4 f V4 f|3
+16052|x86.sse.ucomigt.ss||i32 V4 f V4 f|3
+16053|x86.sse.ucomile.ss||i32 V4 f V4 f|3
+16054|x86.sse.ucomilt.ss||i32 V4 f V4 f|3
+16055|x86.sse.ucomineq.ss||i32 V4 f V4 f|3
+16056|x86.sse2.clflush||v p0|8
+16057|x86.sse2.cmp.pd||V2 d V2 d V2 d i8|3,0,0,0,2
+16058|x86.sse2.cmp.sd||V2 d V2 d V2 d i8|3,0,0,0,2
+16059|x86.sse2.comieq.sd||i32 V2 d V2 d|3
+16060|x86.sse2.comige.sd||i32 V2 d V2 d|3
+16061|x86.sse2.comigt.sd||i32 V2 d V2 d|3
+16062|x86.sse2.comile.sd||i32 V2 d V2 d|3
+16063|x86.sse2.comilt.sd||i32 V2 d V2 d|3
+16064|x86.sse2.comineq.sd||i32 V2 d V2 d|3
+16065|x86.sse2.cvtpd2dq||V4 i32 V2 d|3
+16066|x86.sse2.cvtpd2ps||V4 f V2 d|3
+16067|x86.sse2.cvtps2dq||V4 i32 V4 f|3
+16068|x86.sse2.cvtsd2si||i32 V2 d|3
+16069|x86.sse2.cvtsd2si64||i64 V2 d|3
+16070|x86.sse2.cvtsd2ss||V4 f V4 f V2 d|3
+16071|x86.sse2.cvttpd2dq||V4 i32 V2 d|3
+16072|x86.sse2.cvttps2dq||V4 i32 V4 f|3
+16073|x86.sse2.cvttsd2si||i32 V2 d|3
+16074|x86.sse2.cvttsd2si64||i64 V2 d|3
+16075|x86.sse2.lfence||v|8
+16076|x86.sse2.maskmov.dqu||v V16 i8 V16 i8 p0|8
+16077|x86.sse2.max.pd||V2 d V2 d V2 d|3
+16078|x86.sse2.max.sd||V2 d V2 d V2 d|3
+16079|x86.sse2.mfence||v|8
+16080|x86.sse2.min.pd||V2 d V2 d V2 d|3
+16081|x86.sse2.min.sd||V2 d V2 d V2 d|3
+16082|x86.sse2.movmsk.pd||i32 V2 d|3
+16083|x86.sse2.packssdw.128||V8 i16 V4 i32 V4 i32|3
+16084|x86.sse2.packsswb.128||V16 i8 V8 i16 V8 i16|3
+16085|x86.sse2.packuswb.128||V16 i8 V8 i16 V8 i16|3
+16086|x86.sse2.pause||v|8
+16087|x86.sse2.pavg.b||V16 i8 V16 i8 V16 i8|3
+16088|x86.sse2.pavg.w||V8 i16 V8 i16 V8 i16|3
+16089|x86.sse2.pmadd.wd||V4 i32 V8 i16 V8 i16|3
+16090|x86.sse2.pmovmskb.128||i32 V16 i8|3
+16091|x86.sse2.pmulh.w||V8 i16 V8 i16 V8 i16|3
+16092|x86.sse2.pmulhu.w||V8 i16 V8 i16 V8 i16|3
+16093|x86.sse2.psad.bw||V2 i64 V16 i8 V16 i8|3
+16094|x86.sse2.psll.d||V4 i32 V4 i32 V4 i32|3
+16095|x86.sse2.psll.q||V2 i64 V2 i64 V2 i64|3
+16096|x86.sse2.psll.w||V8 i16 V8 i16 V8 i16|3
+16097|x86.sse2.pslli.d||V4 i32 V4 i32 i32|3
+16098|x86.sse2.pslli.q||V2 i64 V2 i64 i32|3
+16099|x86.sse2.pslli.w||V8 i16 V8 i16 i32|3
+16100|x86.sse2.psra.d||V4 i32 V4 i32 V4 i32|3
+16101|x86.sse2.psra.w||V8 i16 V8 i16 V8 i16|3
+16102|x86.sse2.psrai.d||V4 i32 V4 i32 i32|3
+16103|x86.sse2.psrai.w||V8 i16 V8 i16 i32|3
+16104|x86.sse2.psrl.d||V4 i32 V4 i32 V4 i32|3
+16105|x86.sse2.psrl.q||V2 i64 V2 i64 V2 i64|3
+16106|x86.sse2.psrl.w||V8 i16 V8 i16 V8 i16|3
+16107|x86.sse2.psrli.d||V4 i32 V4 i32 i32|3
+16108|x86.sse2.psrli.q||V2 i64 V2 i64 i32|3
+16109|x86.sse2.psrli.w||V8 i16 V8 i16 i32|3
+16110|x86.sse2.ucomieq.sd||i32 V2 d V2 d|3
+16111|x86.sse2.ucomige.sd||i32 V2 d V2 d|3
+16112|x86.sse2.ucomigt.sd||i32 V2 d V2 d|3
+16113|x86.sse2.ucomile.sd||i32 V2 d V2 d|3
+16114|x86.sse2.ucomilt.sd||i32 V2 d V2 d|3
+16115|x86.sse2.ucomineq.sd||i32 V2 d V2 d|3
+16116|x86.sse3.addsub.pd||V2 d V2 d V2 d|3
+16117|x86.sse3.addsub.ps||V4 f V4 f V4 f|3
+16118|x86.sse3.hadd.pd||V2 d V2 d V2 d|3
+16119|x86.sse3.hadd.ps||V4 f V4 f V4 f|3
+16120|x86.sse3.hsub.pd||V2 d V2 d V2 d|3
+16121|x86.sse3.hsub.ps||V4 f V4 f V4 f|3
+16122|x86.sse3.ldu.dq||V16 i8 p0|32
+16123|x86.sse3.monitor||v p0 i32 i32|8
+16124|x86.sse3.mwait||v i32 i32|8
+16125|x86.sse41.blendvpd||V2 d V2 d V2 d V2 d|3
+16126|x86.sse41.blendvps||V4 f V4 f V4 f V4 f|3
+16127|x86.sse41.dppd||V2 d V2 d V2 d i8|3,0,0,0,2
+16128|x86.sse41.dpps||V4 f V4 f V4 f i8|3,0,0,0,2
+16129|x86.sse41.insertps||V4 f V4 f V4 f i8|3,0,0,0,2
+16130|x86.sse41.mpsadbw||V8 i16 V16 i8 V16 i8 i8|3,0,0,0,2
+16131|x86.sse41.packusdw||V8 i16 V4 i32 V4 i32|3
+16132|x86.sse41.pblendvb||V16 i8 V16 i8 V16 i8 V16 i8|3
+16133|x86.sse41.phminposuw||V8 i16 V8 i16|3
+16134|x86.sse41.ptestc||i32 V2 i64 V2 i64|3
+16135|x86.sse41.ptestnzc||i32 V2 i64 V2 i64|3
+16136|x86.sse41.ptestz||i32 V2 i64 V2 i64|3
+16137|x86.sse41.round.pd||V2 d V2 d i32|3,0,0,2
+16138|x86.sse41.round.ps||V4 f V4 f i32|3,0,0,2
+16139|x86.sse41.round.sd||V2 d V2 d V2 d i32|3,0,0,0,2
+16140|x86.sse41.round.ss||V4 f V4 f V4 f i32|3,0,0,0,2
+16141|x86.sse42.crc32.32.16||i32 i32 i16|3
+16142|x86.sse42.crc32.32.32||i32 i32 i32|3
+16143|x86.sse42.crc32.32.8||i32 i32 i8|3
+16144|x86.sse42.crc32.64.64||i64 i64 i64|3
+16145|x86.sse42.pcmpestri128||i32 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16146|x86.sse42.pcmpestria128||i32 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16147|x86.sse42.pcmpestric128||i32 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16148|x86.sse42.pcmpestrio128||i32 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16149|x86.sse42.pcmpestris128||i32 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16150|x86.sse42.pcmpestriz128||i32 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16151|x86.sse42.pcmpestrm128||V16 i8 V16 i8 i32 V16 i8 i32 i8|3,0,0,0,0,0,2
+16152|x86.sse42.pcmpistri128||i32 V16 i8 V16 i8 i8|3,0,0,0,2
+16153|x86.sse42.pcmpistria128||i32 V16 i8 V16 i8 i8|3,0,0,0,2
+16154|x86.sse42.pcmpistric128||i32 V16 i8 V16 i8 i8|3,0,0,0,2
+16155|x86.sse42.pcmpistrio128||i32 V16 i8 V16 i8 i8|3,0,0,0,2
+16156|x86.sse42.pcmpistris128||i32 V16 i8 V16 i8 i8|3,0,0,0,2
+16157|x86.sse42.pcmpistriz128||i32 V16 i8 V16 i8 i8|3,0,0,0,2
+16158|x86.sse42.pcmpistrm128||V16 i8 V16 i8 V16 i8 i8|3,0,0,0,2
+16159|x86.sse4a.extrq||V2 i64 V2 i64 V16 i8|3
+16160|x86.sse4a.extrqi||V2 i64 V2 i64 i8 i8|3,0,0,2,2
+16161|x86.sse4a.insertq||V2 i64 V2 i64 V2 i64|3
+16162|x86.sse4a.insertqi||V2 i64 V2 i64 V2 i64 i8 i8|3,0,0,0,2,2
+16163|x86.ssse3.pabs.b||m m|3
+16164|x86.ssse3.pabs.d||m m|3
+16165|x86.ssse3.pabs.w||m m|3
+16166|x86.ssse3.phadd.d||m m m|3
+16167|x86.ssse3.phadd.d.128||V4 i32 V4 i32 V4 i32|3
+16168|x86.ssse3.phadd.sw||m m m|3
+16169|x86.ssse3.phadd.sw.128||V8 i16 V8 i16 V8 i16|3
+16170|x86.ssse3.phadd.w||m m m|3
+16171|x86.ssse3.phadd.w.128||V8 i16 V8 i16 V8 i16|3
+16172|x86.ssse3.phsub.d||m m m|3
+16173|x86.ssse3.phsub.d.128||V4 i32 V4 i32 V4 i32|3
+16174|x86.ssse3.phsub.sw||m m m|3
+16175|x86.ssse3.phsub.sw.128||V8 i16 V8 i16 V8 i16|3
+16176|x86.ssse3.phsub.w||m m m|3
+16177|x86.ssse3.phsub.w.128||V8 i16 V8 i16 V8 i16|3
+16178|x86.ssse3.pmadd.ub.sw||m m m|3
+16179|x86.ssse3.pmadd.ub.sw.128||V8 i16 V16 i8 V16 i8|3
+16180|x86.ssse3.pmul.hr.sw||m m m|3
+16181|x86.ssse3.pmul.hr.sw.128||V8 i16 V8 i16 V8 i16|3
+16182|x86.ssse3.pshuf.b||m m m|3
+16183|x86.ssse3.pshuf.b.128||V16 i8 V16 i8 V16 i8|3
+16184|x86.ssse3.psign.b||m m m|3
+16185|x86.ssse3.psign.b.128||V16 i8 V16 i8 V16 i8|3
+16186|x86.ssse3.psign.d||m m m|3
+16187|x86.ssse3.psign.d.128||V4 i32 V4 i32 V4 i32|3
+16188|x86.ssse3.psign.w||m m m|3
+16189|x86.ssse3.psign.w.128||V8 i16 V8 i16 V8 i16|3
+16190|x86.sttilecfg||v p0|8
+16191|x86.stui||v|8
+16192|x86.subborrow.32||s2 i8 i32 i8 i32 i32|3
+16193|x86.subborrow.64||s2 i8 i64 i8 i64 i64|3
+16194|x86.tbm.bextri.u32||i32 i32 i32|3,0,0,2
+16195|x86.tbm.bextri.u64||i64 i64 i64|3,0,0,2
+16196|x86.tcmmimfp16ps||v i8 i8 i8|8,0,2,2,2
+16197|x86.tcmmimfp16ps.internal||x i16 i16 i16 x x x|8
+16198|x86.tcmmrlfp16ps||v i8 i8 i8|8,0,2,2,2
+16199|x86.tcmmrlfp16ps.internal||x i16 i16 i16 x x x|8
+16200|x86.tcvtrowd2ps||V16 f i8 i32|8,0,2,0
+16201|x86.tcvtrowd2ps.internal||V16 f i16 i16 x i32|8
+16202|x86.tcvtrowd2psi||V16 f i8 i32|8,0,2,2
+16203|x86.tcvtrowps2bf16h||V32 b i8 i32|8,0,2,0
+16204|x86.tcvtrowps2bf16h.internal||V32 b i16 i16 x i32|8
+16205|x86.tcvtrowps2bf16hi||V32 b i8 i32|8,0,2,2
+16206|x86.tcvtrowps2bf16l||V32 b i8 i32|8,0,2,0
+16207|x86.tcvtrowps2bf16l.internal||V32 b i16 i16 x i32|8
+16208|x86.tcvtrowps2bf16li||V32 b i8 i32|8,0,2,2
+16209|x86.tcvtrowps2phh||V32 h i8 i32|8,0,2,0
+16210|x86.tcvtrowps2phh.internal||V32 h i16 i16 x i32|8
+16211|x86.tcvtrowps2phhi||V32 h i8 i32|8,0,2,2
+16212|x86.tcvtrowps2phl||V32 h i8 i32|8,0,2,0
+16213|x86.tcvtrowps2phl.internal||V32 h i16 i16 x i32|8
+16214|x86.tcvtrowps2phli||V32 h i8 i32|8,0,2,2
+16215|x86.tdpbf16ps||v i8 i8 i8|8,0,2,2,2
+16216|x86.tdpbf16ps.internal||x i16 i16 i16 x x x|8
+16217|x86.tdpbf8ps||v i8 i8 i8|8,0,2,2,2
+16218|x86.tdpbf8ps.internal||x i16 i16 i16 x x x|8
+16219|x86.tdpbhf8ps||v i8 i8 i8|8,0,2,2,2
+16220|x86.tdpbhf8ps.internal||x i16 i16 i16 x x x|8
+16221|x86.tdpbssd||v i8 i8 i8|8,0,2,2,2
+16222|x86.tdpbssd.internal||x i16 i16 i16 x x x|8
+16223|x86.tdpbsud||v i8 i8 i8|8,0,2,2,2
+16224|x86.tdpbsud.internal||x i16 i16 i16 x x x|8
+16225|x86.tdpbusd||v i8 i8 i8|8,0,2,2,2
+16226|x86.tdpbusd.internal||x i16 i16 i16 x x x|8
+16227|x86.tdpbuud||v i8 i8 i8|8,0,2,2,2
+16228|x86.tdpbuud.internal||x i16 i16 i16 x x x|8
+16229|x86.tdpfp16ps||v i8 i8 i8|8,0,2,2,2
+16230|x86.tdpfp16ps.internal||x i16 i16 i16 x x x|8
+16231|x86.tdphbf8ps||v i8 i8 i8|8,0,2,2,2
+16232|x86.tdphbf8ps.internal||x i16 i16 i16 x x x|8
+16233|x86.tdphf8ps||v i8 i8 i8|8,0,2,2,2
+16234|x86.tdphf8ps.internal||x i16 i16 i16 x x x|8
+16235|x86.testui||i8|8
+16236|x86.tileloadd64||v i8 p0 i64|8,0,2,0,0
+16237|x86.tileloadd64.internal||x i16 i16 p0 i64|8
+16238|x86.tileloaddrs64||v i8 p0 i64|8,0,2,0,0
+16239|x86.tileloaddrs64.internal||x i16 i16 p0 i64|8
+16240|x86.tileloaddrst164||v i8 p0 i64|8,0,2,0,0
+16241|x86.tileloaddrst164.internal||x i16 i16 p0 i64|8
+16242|x86.tileloaddt164||v i8 p0 i64|8,0,2,0,0
+16243|x86.tileloaddt164.internal||x i16 i16 p0 i64|8
+16244|x86.tilemovrow||V16 i32 i8 i32|8,0,2,0
+16245|x86.tilemovrow.internal||V16 i32 i16 i16 x i32|8
+16246|x86.tilemovrowi||V16 i32 i8 i32|8,0,2,2
+16247|x86.tilerelease||v|8
+16248|x86.tilestored64||v i8 p0 i64|8,0,2,0,0
+16249|x86.tilestored64.internal||v i16 i16 p0 i64 x|8
+16250|x86.tilezero||v i8|8,0,2
+16251|x86.tilezero.internal||x i16 i16|8
+16252|x86.tpause||i8 i32 i32 i32|8
+16253|x86.umonitor||v p0|8
+16254|x86.umwait||i8 i32 i32 i32|8
+16255|x86.urdmsr||i64 i64|48
+16256|x86.uwrmsr||v i64 i64|48
+16257|x86.vbcstnebf162ps128||V4 f p0|4
+16258|x86.vbcstnebf162ps256||V8 f p0|4
+16259|x86.vbcstnesh2ps128||V4 f p0|4
+16260|x86.vbcstnesh2ps256||V8 f p0|4
+16261|x86.vcvtneebf162ps128||V4 f p0|4
+16262|x86.vcvtneebf162ps256||V8 f p0|4
+16263|x86.vcvtneeph2ps128||V4 f p0|4
+16264|x86.vcvtneeph2ps256||V8 f p0|4
+16265|x86.vcvtneobf162ps128||V4 f p0|4
+16266|x86.vcvtneobf162ps256||V8 f p0|4
+16267|x86.vcvtneoph2ps128||V4 f p0|4
+16268|x86.vcvtneoph2ps256||V8 f p0|4
+16269|x86.vcvtneps2bf16128||V8 b V4 f|3
+16270|x86.vcvtneps2bf16256||V8 b V8 f|3
+16271|x86.vcvtps2ph.128||V8 i16 V4 f i32|3,0,0,2
+16272|x86.vcvtps2ph.256||V8 i16 V8 f i32|3,0,0,2
+16273|x86.vgf2p8affineinvqb.128||V16 i8 V16 i8 V16 i8 i8|3,0,0,0,2
+16274|x86.vgf2p8affineinvqb.256||V32 i8 V32 i8 V32 i8 i8|3,0,0,0,2
+16275|x86.vgf2p8affineinvqb.512||V64 i8 V64 i8 V64 i8 i8|3,0,0,0,2
+16276|x86.vgf2p8affineqb.128||V16 i8 V16 i8 V16 i8 i8|3,0,0,0,2
+16277|x86.vgf2p8affineqb.256||V32 i8 V32 i8 V32 i8 i8|3,0,0,0,2
+16278|x86.vgf2p8affineqb.512||V64 i8 V64 i8 V64 i8 i8|3,0,0,0,2
+16279|x86.vgf2p8mulb.128||V16 i8 V16 i8 V16 i8|3
+16280|x86.vgf2p8mulb.256||V32 i8 V32 i8 V32 i8|3
+16281|x86.vgf2p8mulb.512||V64 i8 V64 i8 V64 i8|3
+16282|x86.vsha512msg1||V4 i64 V4 i64 V2 i64|3
+16283|x86.vsha512msg2||V4 i64 V4 i64 V4 i64|3
+16284|x86.vsha512rnds2||V4 i64 V4 i64 V4 i64 V2 i64|3
+16285|x86.vsm3msg1||V4 i32 V4 i32 V4 i32 V4 i32|3
+16286|x86.vsm3msg2||V4 i32 V4 i32 V4 i32 V4 i32|3
+16287|x86.vsm3rnds2||V4 i32 V4 i32 V4 i32 V4 i32 i32|3,0,0,0,0,2
+16288|x86.vsm4key4128||V4 i32 V4 i32 V4 i32|3
+16289|x86.vsm4key4256||V8 i32 V8 i32 V8 i32|3
+16290|x86.vsm4key4512||V16 i32 V16 i32 V16 i32|3
+16291|x86.vsm4rnds4128||V4 i32 V4 i32 V4 i32|3
+16292|x86.vsm4rnds4256||V8 i32 V8 i32 V8 i32|3
+16293|x86.vsm4rnds4512||V16 i32 V16 i32 V16 i32|3
+16294|x86.wbinvd||v|8
+16295|x86.wbnoinvd||v|8
+16296|x86.wrfsbase.32||v i32|8
+16297|x86.wrfsbase.64||v i64|8
+16298|x86.wrgsbase.32||v i32|8
+16299|x86.wrgsbase.64||v i64|8
+16300|x86.wrpkru||v i32|8
+16301|x86.wrssd||v i32 p0|8
+16302|x86.wrssq||v i64 p0|8
+16303|x86.wrussd||v i32 p0|8
+16304|x86.wrussq||v i64 p0|8
+16305|x86.xabort||v i8|8,0,2
+16306|x86.xbegin||i32|8
+16307|x86.xend||v|8
+16308|x86.xgetbv||i64 i32|8
+16309|x86.xop.vfrcz.pd||V2 d V2 d|3
+16310|x86.xop.vfrcz.pd.256||V4 d V4 d|3
+16311|x86.xop.vfrcz.ps||V4 f V4 f|3
+16312|x86.xop.vfrcz.ps.256||V8 f V8 f|3
+16313|x86.xop.vfrcz.sd||V2 d V2 d|3
+16314|x86.xop.vfrcz.ss||V4 f V4 f|3
+16315|x86.xop.vpermil2pd||V2 d V2 d V2 d V2 i64 i8|3,0,0,0,0,2
+16316|x86.xop.vpermil2pd.256||V4 d V4 d V4 d V4 i64 i8|3,0,0,0,0,2
+16317|x86.xop.vpermil2ps||V4 f V4 f V4 f V4 i32 i8|3,0,0,0,0,2
+16318|x86.xop.vpermil2ps.256||V8 f V8 f V8 f V8 i32 i8|3,0,0,0,0,2
+16319|x86.xop.vphaddbd||V4 i32 V16 i8|3
+16320|x86.xop.vphaddbq||V2 i64 V16 i8|3
+16321|x86.xop.vphaddbw||V8 i16 V16 i8|3
+16322|x86.xop.vphadddq||V2 i64 V4 i32|3
+16323|x86.xop.vphaddubd||V4 i32 V16 i8|3
+16324|x86.xop.vphaddubq||V2 i64 V16 i8|3
+16325|x86.xop.vphaddubw||V8 i16 V16 i8|3
+16326|x86.xop.vphaddudq||V2 i64 V4 i32|3
+16327|x86.xop.vphadduwd||V4 i32 V8 i16|3
+16328|x86.xop.vphadduwq||V2 i64 V8 i16|3
+16329|x86.xop.vphaddwd||V4 i32 V8 i16|3
+16330|x86.xop.vphaddwq||V2 i64 V8 i16|3
+16331|x86.xop.vphsubbw||V8 i16 V16 i8|3
+16332|x86.xop.vphsubdq||V2 i64 V4 i32|3
+16333|x86.xop.vphsubwd||V4 i32 V8 i16|3
+16334|x86.xop.vpmacsdd||V4 i32 V4 i32 V4 i32 V4 i32|3
+16335|x86.xop.vpmacsdqh||V2 i64 V4 i32 V4 i32 V2 i64|3
+16336|x86.xop.vpmacsdql||V2 i64 V4 i32 V4 i32 V2 i64|3
+16337|x86.xop.vpmacssdd||V4 i32 V4 i32 V4 i32 V4 i32|3
+16338|x86.xop.vpmacssdqh||V2 i64 V4 i32 V4 i32 V2 i64|3
+16339|x86.xop.vpmacssdql||V2 i64 V4 i32 V4 i32 V2 i64|3
+16340|x86.xop.vpmacsswd||V4 i32 V8 i16 V8 i16 V4 i32|3
+16341|x86.xop.vpmacssww||V8 i16 V8 i16 V8 i16 V8 i16|3
+16342|x86.xop.vpmacswd||V4 i32 V8 i16 V8 i16 V4 i32|3
+16343|x86.xop.vpmacsww||V8 i16 V8 i16 V8 i16 V8 i16|3
+16344|x86.xop.vpmadcsswd||V4 i32 V8 i16 V8 i16 V4 i32|3
+16345|x86.xop.vpmadcswd||V4 i32 V8 i16 V8 i16 V4 i32|3
+16346|x86.xop.vpperm||V16 i8 V16 i8 V16 i8 V16 i8|3
+16347|x86.xop.vpshab||V16 i8 V16 i8 V16 i8|3
+16348|x86.xop.vpshad||V4 i32 V4 i32 V4 i32|3
+16349|x86.xop.vpshaq||V2 i64 V2 i64 V2 i64|3
+16350|x86.xop.vpshaw||V8 i16 V8 i16 V8 i16|3
+16351|x86.xop.vpshlb||V16 i8 V16 i8 V16 i8|3
+16352|x86.xop.vpshld||V4 i32 V4 i32 V4 i32|3
+16353|x86.xop.vpshlq||V2 i64 V2 i64 V2 i64|3
+16354|x86.xop.vpshlw||V8 i16 V8 i16 V8 i16|3
+16355|x86.xresldtrk||v|8
+16356|x86.xrstor||v p0 i32 i32|8
+16357|x86.xrstor64||v p0 i32 i32|8
+16358|x86.xrstors||v p0 i32 i32|8
+16359|x86.xrstors64||v p0 i32 i32|8
+16360|x86.xsave||v p0 i32 i32|8
+16361|x86.xsave64||v p0 i32 i32|8
+16362|x86.xsavec||v p0 i32 i32|8
+16363|x86.xsavec64||v p0 i32 i32|8
+16364|x86.xsaveopt||v p0 i32 i32|8
+16365|x86.xsaveopt64||v p0 i32 i32|8
+16366|x86.xsaves||v p0 i32 i32|8
+16367|x86.xsaves64||v p0 i32 i32|8
+16368|x86.xsetbv||v i32 i32 i32|8
+16369|x86.xsusldtrk||v|8
+16370|x86.xtest||i32|8

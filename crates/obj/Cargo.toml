@@ -1,0 +1,10 @@
+[package]
+name = "zeus-obj"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+zeus-ir = { path = "../ir" }

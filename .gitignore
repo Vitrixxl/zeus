@@ -1,0 +1,15 @@
+target/
+# Downloaded: outils/fetch.sh, corpus/fetch.sh
+/outils/*
+!/outils/*.sh
+!/outils/*.md
+/corpus/*
+!/corpus/*.sh
+!/corpus/*.txt
+!/corpus/*.md
+!/corpus/drivers/
+!/corpus/data/
+/corpus/data/*
+!/corpus/data/*.py
+__pycache__/
+*.prof

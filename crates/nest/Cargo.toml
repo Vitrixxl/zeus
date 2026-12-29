@@ -1,0 +1,12 @@
+[package]
+name = "zeus-nest"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+zeus-ir = { path = "../ir" }
+zeus-opt = { path = "../opt" }
+zeus-loops = { path = "../loops" }

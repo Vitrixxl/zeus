@@ -1,0 +1,16 @@
+[package]
+name = "zeus"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+zeus-ir = { path = "../ir" }
+zeus-ll = { path = "../ll" }
+zeus-bc = { path = "../bc" }
+zeus-opt = { path = "../opt" }
+zeus-ipo = { path = "../ipo" }
+zeus-loops = { path = "../loops" }
+zeus-nest = { path = "../nest" }
+zeus-legal = { path = "../legal" }
+zeus-obj = { path = "../obj" }
+zeus-x64 = { path = "../x64" }

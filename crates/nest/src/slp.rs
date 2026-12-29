@@ -1,0 +1,1502 @@
+//! Superword-level parallelism: finds the same computation done on neighbouring values in straight-line code, and does it once
+//! on a vector.
+//!
+//! From a seed (consecutive stores, the terms of a long sum, phis of one block) a tree of bundles grows towards the operands.
+//! It is costed, then scheduled: each block it touches is reordered so that the members of a bundle meet. A cycle in there means
+//! that the bundle is not possible, and the seed is dropped.
+use crate::cost::{Arg, Cost, NEVER, Shape};
+use crate::mem::{Mem, Touch, is_simple, touch};
+use crate::poly::Polys;
+use zeus_ir::util::{Map, Set};
+use zeus_ir::{Alias, Block, Cfg, Ctx, Dom, Feat, Fl, Func, Inst, Intrinsic, Loops, Mem as Access, Op, Ty, Val};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+const MAX_DEPTH: u32 = 12;
+const MAX_NODES: usize = 96;
+/// Instructions between the first and the last member of the bundles of a block.
+const MAX_REGION: usize = 4000;
+/// Pairs of memory accesses compared for one tree.
+const MAX_PAIRS: usize = 20_000;
+
+#[derive(Clone, PartialEq, Debug)]
+enum Kind {
+    Const,
+    Splat,
+    /// Built lane by lane.
+    Gather,
+    /// Lanes of another node.
+    Perm(u32, Vec<u32>),
+    /// Two nodes of half the size.
+    Concat(u32, u32),
+    /// Consecutive, in order.
+    Load,
+    Store,
+    /// The same operation on every lane. For comparisons, lanes written the other way round have their operands swapped.
+    Same,
+    /// Two operations on the same operands: the second one where the mask says so.
+    Alt(Op, u64),
+    /// One condition for all lanes.
+    SelectOne,
+    Phi,
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    kind: Kind,
+    lanes: Vec<Val>,
+    ops: Vec<u32>,
+    /// Once emitted.
+    vec: Val,
+    /// Where `vec` can be used again (nodes that belong to no block of their own).
+    at: Block,
+}
+
+impl Kind {
+    /// The scalars of the bundle go away.
+    fn is_bundle(&self) -> bool {
+        matches!(self, Kind::Load | Kind::Store | Kind::Same | Kind::Alt(..) | Kind::SelectOne | Kind::Phi)
+    }
+}
+
+struct Slp<'a> {
+    ctx: &'a Ctx,
+    f: &'a mut Func,
+    cost: Cost,
+    polys: Polys,
+    mem: Mem,
+    depth: Vec<u32>,
+    order: Vec<u32>,
+    /// Users of each value, as chains in `chain`.
+    head: Vec<u32>,
+    chain: Vec<(Val, u32)>,
+    /// Rank of an instruction in its block.
+    pos: Vec<u32>,
+    stale: Vec<bool>,
+    // ---- the current tree ----
+    nodes: Vec<Node>,
+    bundled: Map<Val, (u32, u32)>,
+    /// Operations of a reduction, replaced as a whole.
+    inner: Set<Val>,
+    scalars: Map<Val, Val>,
+}
+
+const END: u32 = u32::MAX;
+
+/// Quick look: is there anything to start from?
+fn worth_it(f: &Func) -> bool {
+    for &b in &f.layout {
+        let (mut stores, mut phis, mut sums) = (0, 0, 0);
+        for v in f.block_insts(b) {
+            match f.op(v) {
+                Op::Store => stores += 1,
+                Op::Phi if f.ty(v).is_float() => phis += 1,
+                Op::Add | Op::FAdd | Op::Xor | Op::Or | Op::And => sums += 1,
+                _ => {}
+            }
+        }
+        if stores >= 2 || phis >= 2 || sums >= 3 {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn run(ctx: &Ctx, f: &mut Func, feat: Feat) -> bool {
+    if !worth_it(f) {
+        return false;
+    }
+    let cfg = Cfg::new(f);
+    let depth = {
+        let loops = Loops::new(&cfg, &Dom::new(&cfg));
+        (0..f.blocks.len()).map(|b| loops.depth(Block(b as u32))).collect()
+    };
+    let n = f.insts.len();
+    let mut s = Slp {
+        ctx,
+        cost: Cost::new(feat),
+        polys: Polys::default(),
+        mem: Mem::default(),
+        depth,
+        order: cfg.order.clone(),
+        head: vec![END; n],
+        chain: Vec::with_capacity(2 * n),
+        pos: vec![0; n],
+        stale: vec![true; f.blocks.len()],
+        nodes: Vec::new(),
+        bundled: Map::default(),
+        inner: Set::default(),
+        scalars: Map::default(),
+        f,
+    };
+    for &b in &cfg.rpo {
+        let mut v = s.f.first(b);
+        while v.is_some() {
+            s.add_uses(v);
+            v = s.f.next(v);
+        }
+    }
+    let mut changed = false;
+    // Users before what they use: trees grow upwards.
+    for &b in cfg.rpo.iter().rev() {
+        changed |= s.stores(b);
+        changed |= s.reductions(b);
+        changed |= s.phis(b);
+    }
+    changed
+}
+
+impl Slp<'_> {
+    // ---- bookkeeping ----
+
+    fn add_uses(&mut self, v: Val) {
+        let (f, head, chain) = (&*self.f, &mut self.head, &mut self.chain);
+        f.each_operand(v, |o| {
+            if !f.op(o).is_const() {
+                chain.push((v, head[o.ix()]));
+                head[o.ix()] = chain.len() as u32 - 1;
+            }
+        });
+    }
+    /// Instructions that use `v` now. One that uses it twice may come twice.
+    fn users(&self, v: Val) -> impl Iterator<Item = Val> + '_ {
+        let mut at = self.head[v.ix()];
+        std::iter::from_fn(move || {
+            while at != END {
+                let (u, next) = self.chain[at as usize];
+                at = next;
+                let mut uses = false;
+                self.f.each_operand(u, |o| uses |= o == v);
+                if uses && !self.f.block_of(u).is_none() {
+                    return Some(u);
+                }
+            }
+            None
+        })
+    }
+    fn one_use(&self, v: Val) -> bool {
+        let mut n = 0;
+        let mut at = self.head[v.ix()];
+        while at != END && n < 2 {
+            let (u, next) = self.chain[at as usize];
+            at = next;
+            if !self.f.block_of(u).is_none() {
+                self.f.each_operand(u, |o| n += (o == v) as u32);
+            }
+        }
+        n == 1
+    }
+    fn insert(&mut self, at: Val, i: Inst) -> Val {
+        let v = self.f.insert_before(at, i);
+        self.grown(v);
+        v
+    }
+    fn grown(&mut self, v: Val) {
+        self.head.resize(self.f.insts.len(), END);
+        self.pos.resize(self.f.insts.len(), 0);
+        self.add_uses(v);
+        self.stale[self.f.block_of(v).ix()] = true;
+    }
+    fn number(&mut self, b: Block) {
+        if std::mem::replace(&mut self.stale[b.ix()], false) {
+            let (mut v, mut n) = (self.f.first(b), 0);
+            while v.is_some() {
+                self.pos[v.ix()] = n;
+                n += 1;
+                v = self.f.next(v);
+            }
+        }
+    }
+    fn replace(&mut self, old: Val, new: Val, only: impl Fn(&Self, Val) -> bool) {
+        let users: Vec<Val> = self.users(old).collect();
+        for u in users {
+            if u != new && only(self, u) {
+                self.f.map_operands(u, |o| if o == old { new } else { o });
+                self.chain.push((u, self.head[new.ix()]));
+                self.head[new.ix()] = self.chain.len() as u32 - 1;
+            }
+        }
+    }
+
+    // ---- seeds ----
+
+    fn stores(&mut self, b: Block) -> bool {
+        // Groups of stores with the same type and the same address but for a constant.
+        let mut groups: Vec<(Ty, Vec<(i64, Val)>)> = Vec::new();
+        let mut key: Map<(Ty, Vec<(crate::poly::Mono, i64)>), usize> = Map::default();
+        let all: Vec<Val> = self.f.block_insts(b).filter(|&v| self.f.op(v) == Op::Store).collect();
+        if all.len() < 2 {
+            return false;
+        }
+        for v in all {
+            let i = *self.f.inst(v);
+            let ty = self.f.ty(i.va());
+            if !Cost::lane_ok(ty) || !is_simple(self.f, v) {
+                continue;
+            }
+            let p = self.polys.get(self.f, i.vb());
+            let g = *key.entry((ty, p.terms)).or_insert_with(|| {
+                groups.push((ty, Vec::new()));
+                groups.len() - 1
+            });
+            groups[g].1.push((p.k, v));
+        }
+        let mut changed = false;
+        for (ty, mut g) in groups {
+            if g.len() < 2 {
+                continue;
+            }
+            // Stable: of two stores to one place, the first in program order comes first. Runs take each place once.
+            g.sort_by_key(|s| s.0);
+            let step = ty.store_bytes() as i64;
+            while g.len() >= 2 {
+                let (mut run, mut rest) = (vec![g[0].1], Vec::new());
+                let mut at = g[0].0;
+                for &(k, v) in &g[1..] {
+                    if k == at + step && rest.is_empty() || k == at + step && run.len() < 64 {
+                        run.push(v);
+                        at = k;
+                    } else {
+                        rest.push((k, v));
+                    }
+                }
+                changed |= self.store_run(ty, &run);
+                g = rest;
+            }
+        }
+        changed
+    }
+
+    fn store_run(&mut self, ty: Ty, run: &[Val]) -> bool {
+        let mut done = vec![false; run.len()];
+        let mut changed = false;
+        let mut n = (self.cost.width() / ty.bits()) as usize;
+        while n >= 2 {
+            // Vectors of less than 8 bytes are not worth handling.
+            if n as u32 * ty.bits() < 64 {
+                break;
+            }
+            let mut i = 0;
+            while i + n <= run.len() {
+                if done[i..i + n].contains(&true) {
+                    i += 1;
+                    continue;
+                }
+                if self.try_stores(&run[i..i + n]) {
+                    done[i..i + n].fill(true);
+                    changed = true;
+                    i += n;
+                } else {
+                    i += 1;
+                }
+            }
+            n /= 2;
+        }
+        changed
+    }
+
+    fn try_stores(&mut self, s: &[Val]) -> bool {
+        self.start();
+        let vals: Vec<Val> = s.iter().map(|&v| self.f.inst(v).va()).collect();
+        // Cheap rejection: something must look alike in what is stored.
+        let f = &*self.f;
+        let alike = vals.windows(2).filter(|w| f.op(w[0]) == f.op(w[1]) || f.op(w[0]).is_const() && f.op(w[1]).is_const()).count();
+        if alike * 2 < vals.len() - 1 {
+            return false;
+        }
+        let root = self.node(Kind::Store, s);
+        let val = self.build(&vals, 0);
+        self.nodes[root as usize].ops.push(val);
+        self.finish(0)
+    }
+
+    fn phis(&mut self, b: Block) -> bool {
+        let phis: Vec<Val> = self.f.block_insts(b).take_while(|&v| self.f.op(v) == Op::Phi).collect();
+        let mut changed = false;
+        let mut i = 0;
+        while i + 1 < phis.len() {
+            let ty = self.f.ty(phis[i]);
+            if !ty.is_float() || !Cost::lane_ok(ty) || self.f.block_of(phis[i]).is_none() {
+                i += 1;
+                continue;
+            }
+            let mut n = (self.cost.width() / ty.bits()) as usize;
+            let mut ok = false;
+            while n >= 2 && !ok {
+                if i + n <= phis.len() {
+                    let s = &phis[i..i + n];
+                    if s.iter().all(|&p| self.f.ty(p) == ty && !self.f.block_of(p).is_none()) {
+                        self.start();
+                        self.build(s, 0);
+                        ok = self.nodes[0].kind == Kind::Phi && self.finish(0);
+                    }
+                }
+                n /= if ok { 1 } else { 2 };
+            }
+            changed |= ok;
+            i += if ok { n } else { 1 };
+        }
+        changed
+    }
+
+    /// Sums (and products, minima...) of many terms: the terms are bundled, then added across.
+    fn reductions(&mut self, b: Block) -> bool {
+        let mut changed = false;
+        let mut v = self.f.term(b);
+        while v.is_some() {
+            let prev = self.f.prev(v);
+            if self.reduction_op(v).is_some() {
+                // Only from the last operation of the chain.
+                let op = self.reduction_op(v);
+                let mut users = self.users(v);
+                let first = users.next();
+                let last = users.next().is_some() || first.is_none_or(|u| self.reduction_op(u) != op || self.f.block_of(u) != b);
+                drop(users);
+                if last && self.reduction(v) {
+                    changed = true;
+                }
+            }
+            v = prev;
+        }
+        changed
+    }
+    /// The intrinsic that does this operation across a vector.
+    fn reduction_op(&self, v: Val) -> Option<Intrinsic> {
+        let i = self.f.inst(v);
+        if !Cost::lane_ok(i.ty) {
+            return None;
+        }
+        Some(match i.op {
+            Op::Add => Intrinsic::ReduceAdd,
+            Op::Mul => Intrinsic::ReduceMul,
+            Op::And => Intrinsic::ReduceAnd,
+            Op::Or => Intrinsic::ReduceOr,
+            Op::Xor => Intrinsic::ReduceXor,
+            Op::FAdd if i.flags.has(Fl::REASSOC) => Intrinsic::ReduceFAdd,
+            Op::FMul if i.flags.has(Fl::REASSOC) => Intrinsic::ReduceFMul,
+            Op::Intrin => match Intrinsic::from(i.sub) {
+                Intrinsic::SMin => Intrinsic::ReduceSMin,
+                Intrinsic::SMax => Intrinsic::ReduceSMax,
+                Intrinsic::UMin => Intrinsic::ReduceUMin,
+                Intrinsic::UMax => Intrinsic::ReduceUMax,
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+    fn two_args(&self, v: Val) -> [Val; 2] {
+        let i = self.f.inst(v);
+        if i.op == Op::Intrin {
+            let a = self.f.args(v);
+            [a[0], a[1]]
+        } else {
+            [i.va(), i.vb()]
+        }
+    }
+
+    fn reduction(&mut self, root: Val) -> bool {
+        let (rop, block, proto) = (self.reduction_op(root), self.f.block_of(root), *self.f.inst(root));
+        let (mut leaves, mut chain) = (Vec::new(), vec![root]);
+        let mut flags = proto.flags;
+        let mut i = 0;
+        while i < chain.len() {
+            for o in self.two_args(chain[i]) {
+                if self.reduction_op(o) == rop && self.f.block_of(o) == block && self.one_use(o) && chain.len() < 256 {
+                    flags = Fl(flags.0 & self.f.inst(o).flags.0);
+                    chain.push(o);
+                } else {
+                    leaves.push(o);
+                }
+            }
+            i += 1;
+        }
+        if leaves.len() < 4 {
+            return false;
+        }
+        leaves.reverse();
+        // Terms that look alike together; loads of one array by address.
+        let mut keyed: Vec<((Op, u16, u32, i64), usize, Val)> = Vec::new();
+        let mut bases: Map<Vec<(crate::poly::Mono, i64)>, u32> = Map::default();
+        for (n, &l) in leaves.iter().enumerate() {
+            if self.f.op(l).is_global() || self.f.block_of(l) != block || !self.one_use(l) {
+                continue;
+            }
+            let i = *self.f.inst(l);
+            // A product or a cast is sorted by the first load below it.
+            let mut p = l;
+            for _ in 0..4 {
+                let j = self.f.inst(p);
+                if j.op == Op::Load || self.f.op(p).is_global() || j.op == Op::Phi {
+                    break;
+                }
+                let mut o = Val::NONE;
+                self.f.each_operand(p, |x| if o.is_none() && !self.f.op(x).is_global() { o = x });
+                if o.is_none() {
+                    break;
+                }
+                p = o;
+            }
+            let (mut base, mut k) = (u32::MAX, 0);
+            if self.f.op(p) == Op::Load {
+                let a = self.polys.get(self.f, self.f.inst(p).va());
+                let next = bases.len() as u32;
+                base = *bases.entry(a.terms).or_insert(next);
+                k = a.k;
+            }
+            let sub = if i.op == Op::Load { 0 } else { i.sub };
+            keyed.push(((i.op, sub, base, k), n, l));
+        }
+        keyed.sort_by(|a, b| (a.0.0, a.0.1, a.0.2, a.0.3, a.1).cmp(&(b.0.0, b.0.1, b.0.2, b.0.3, b.1)));
+        let mut done: Vec<Val> = Vec::new();
+        let mut sums: Vec<Val> = Vec::new();
+        self.start();
+        let mut i = 0;
+        while i < keyed.len() {
+            let same = keyed[i..].iter().take_while(|k| k.0.0 == keyed[i].0.0 && k.0.1 == keyed[i].0.1).count();
+            let max = (self.cost.width() / proto.ty.bits()) as usize;
+            let mut n = max.min(if same < 2 { 1 } else { 1 << same.ilog2() });
+            let mut ok = false;
+            while n >= 4 || n >= 2 && proto.ty.bits() == 64 && !ok {
+                self.start();
+                self.inner.extend(chain.iter().copied());
+                let lanes: Vec<Val> = keyed[i..i + n].iter().map(|k| k.2).collect();
+                let tree = self.build(&lanes, 0);
+                let op = Shape { op: proto.op, sub: proto.sub, ty: proto.ty, from: proto.ty, n: n as u32, arg: Arg::Any };
+                let one = self.cost.op(Shape { n: 1, ..op });
+                let extra = self.cost.reduce(self.cost.op(op).min(NEVER), proto.ty, n as u32) - (n as i32 - 1) * one;
+                if self.nodes[tree as usize].kind.is_bundle() && self.finish(extra) {
+                    sums.push(self.nodes[tree as usize].vec);
+                    done.extend(lanes);
+                    ok = true;
+                    break;
+                }
+                n /= 2;
+            }
+            i += if ok { n } else { 1 };
+        }
+        if sums.is_empty() {
+            return false;
+        }
+        // What is left, and the sums across.
+        let keep = Fl(if proto.op.is_float_bin() { flags.0 } else { 0 });
+        let mut terms: Vec<Val> = Vec::new();
+        for v in sums {
+            let ty = self.f.ty(v);
+            let args = if proto.op.is_float_bin() {
+                // The neutral element: -0.0 for a sum, 1 for a product.
+                let bits = match (proto.op, ty.scalar()) {
+                    (Op::FAdd, Ty::F32) => 1 << 31,
+                    (Op::FAdd, _) => 1 << 63,
+                    (_, Ty::F32) => 1f32.to_bits() as u64,
+                    _ => 1f64.to_bits(),
+                };
+                vec![self.f.fconst(ty.scalar(), bits), v]
+            } else {
+                vec![v]
+            };
+            let a = self.f.add_extra_vals(&args);
+            let i = Inst { sub: rop.unwrap() as u16, ..Inst::new(Op::Intrin, proto.ty, a, args.len() as u32, 0) };
+            terms.push(self.insert(root, i.with(keep)));
+        }
+        let mut taken = done.clone();
+        for l in leaves {
+            if let Some(p) = taken.iter().position(|&d| d == l) {
+                taken.swap_remove(p);
+            } else {
+                terms.push(l);
+            }
+        }
+        let mut acc = terms[0];
+        for &t in &terms[1..] {
+            let i = if proto.op == Op::Intrin {
+                let a = self.f.add_extra_vals(&[acc, t]);
+                Inst { a, ..proto }
+            } else {
+                Inst::bin(proto.op, proto.ty, acc, t).with(keep)
+            };
+            acc = self.insert(root, i);
+        }
+        self.replace(root, acc, |_, _| true);
+        for v in chain {
+            self.f.remove(v);
+        }
+        self.stale[block.ix()] = true;
+        true
+    }
+
+    // ---- growing the tree ----
+
+    fn start(&mut self) {
+        self.nodes.clear();
+        self.bundled.clear();
+        self.inner.clear();
+        self.scalars.clear();
+    }
+    fn node(&mut self, kind: Kind, lanes: &[Val]) -> u32 {
+        let id = self.nodes.len() as u32;
+        if kind.is_bundle() {
+            for (i, &v) in lanes.iter().enumerate() {
+                self.bundled.insert(v, (id, i as u32));
+            }
+        }
+        self.nodes.push(Node { kind, lanes: lanes.to_vec(), ops: Vec::new(), vec: Val::NONE, at: Block::NONE });
+        id
+    }
+
+    fn build(&mut self, s: &[Val], depth: u32) -> u32 {
+        let f = &*self.f;
+        if s.iter().all(|&v| f.op(v).is_const() && !matches!(f.op(v), Op::SymAddr | Op::BlockAddr)) {
+            return self.node(Kind::Const, s);
+        }
+        if s.iter().all(|&v| v == s[0]) {
+            return self.node(Kind::Splat, s);
+        }
+        // Already there, maybe in another order.
+        if let Some(&(n, _)) = self.bundled.get(&s[0]) {
+            let mask: Vec<u32> = s.iter().filter_map(|v| self.bundled.get(v).filter(|b| b.0 == n).map(|b| b.1)).collect();
+            if mask.len() == s.len() {
+                if s == self.nodes[n as usize].lanes {
+                    return n;
+                }
+                if self.nodes[n as usize].lanes.len() == s.len() {
+                    return self.node(Kind::Perm(n, mask), s);
+                }
+            }
+            return self.node(Kind::Gather, s);
+        }
+        if depth > MAX_DEPTH || self.nodes.len() > MAX_NODES {
+            return self.node(Kind::Gather, s);
+        }
+        // The same value on several lanes.
+        let mut unique: Vec<Val> = Vec::with_capacity(s.len());
+        let mask: Vec<u32> = s
+            .iter()
+            .map(|v| {
+                unique.iter().position(|u| u == v).unwrap_or_else(|| {
+                    unique.push(*v);
+                    unique.len() - 1
+                }) as u32
+            })
+            .collect();
+        if unique.len() < s.len() {
+            // Widened by repeating: the shuffle works on vectors of the same number of lanes.
+            if unique.len() >= 2 && unique.len().is_power_of_two() && self.alike(&unique) {
+                let n = self.build(&unique, depth);
+                if self.nodes[n as usize].kind.is_bundle() || matches!(self.nodes[n as usize].kind, Kind::Perm(..)) {
+                    return self.node(Kind::Perm(n, mask), s);
+                }
+            }
+            return self.node(Kind::Gather, s);
+        }
+        if !self.alike(s) {
+            if s.len() >= 4 {
+                let (lo, hi) = s.split_at(s.len() / 2);
+                if self.f.ty(s[0]).bits() * lo.len() as u32 >= 64 && self.alike(lo) && self.alike(hi) {
+                    let lo = self.build(lo, depth + 1);
+                    let hi = self.build(hi, depth + 1);
+                    return self.node(Kind::Concat(lo, hi), s);
+                }
+            }
+            return self.node(Kind::Gather, s);
+        }
+        self.bundle(s, depth)
+    }
+
+    /// Could these be one bundle? They are instructions of one block and one operation (or an operation and its opposite),
+    /// not in the tree yet. Loads must be neighbours.
+    fn alike(&mut self, s: &[Val]) -> bool {
+        let f = &*self.f;
+        let (first, block) = (*f.inst(s[0]), f.block_of(s[0]));
+        if block.is_none() || !(Cost::lane_ok(first.ty) || first.ty == Ty::I1) {
+            return false;
+        }
+        let mut other = first.op;
+        for &v in s {
+            let i = f.inst(v);
+            if f.block_of(v) != block || i.ty != first.ty || self.bundled.contains_key(&v) || self.inner.contains(&v) {
+                return false;
+            }
+            if i.op != first.op {
+                let pair = matches!((first.op, i.op), (Op::Add, Op::Sub) | (Op::Sub, Op::Add) | (Op::FAdd, Op::FSub) | (Op::FSub, Op::FAdd));
+                if !pair {
+                    return false;
+                }
+                other = i.op;
+            }
+        }
+        if other != first.op {
+            return true;
+        }
+        match first.op {
+            Op::Load => s.iter().all(|&v| is_simple(f, v)) && first.ty != Ty::I1 && self.load_order(s).is_some(),
+            Op::Phi => true,
+            Op::ICmp | Op::FCmp => {
+                let ty = f.ty(first.va());
+                Cost::lane_ok(ty)
+                    && s.iter().all(|&v| {
+                        let i = f.inst(v);
+                        f.ty(i.va()) == ty && (i.sub == first.sub || swapped(i) == first.sub)
+                    })
+            }
+            op if op.is_cast() => {
+                let ty = f.ty(first.va());
+                (Cost::lane_ok(ty) || ty == Ty::I1) && s.iter().all(|&v| f.ty(f.inst(v).va()) == ty)
+            }
+            Op::Select => s.iter().all(|&v| f.ty(f.inst(v).va()) == Ty::I1),
+            Op::Intrin => {
+                let id = Intrinsic::from(first.sub);
+                lanewise(id) && s.iter().all(|&v| f.inst(v).sub == first.sub && f.ty(f.args(v)[0]) == first.ty) && {
+                    // A flag argument must be the same everywhere.
+                    let last = |v: Val| *f.args(v).last().unwrap();
+                    !has_flag(id) || s.iter().all(|&v| last(v) == last(s[0]))
+                }
+            }
+            Op::FNeg | Op::Freeze => true,
+            op if op.is_int_bin() || op.is_float_bin() => first.ty != Ty::I1 || matches!(op, Op::And | Op::Or | Op::Xor),
+            _ => false,
+        }
+    }
+
+    /// Where each load goes in the vector that covers them all.
+    fn load_order(&mut self, s: &[Val]) -> Option<Vec<u32>> {
+        let step = self.f.ty(s[0]).store_bytes() as i64;
+        let first = self.polys.get(self.f, self.f.inst(s[0]).va());
+        let mut at = Vec::with_capacity(s.len());
+        for &v in s {
+            at.push(self.polys.get(self.f, self.f.inst(v).va()).distance(&first)?);
+        }
+        let min = *at.iter().min().unwrap();
+        let mut seen = 0u64;
+        for a in &mut at {
+            *a -= min;
+            if *a % step != 0 || *a / step >= s.len() as i64 {
+                return None;
+            }
+            *a /= step;
+            seen |= 1 << *a;
+        }
+        (seen.count_ones() as usize == s.len()).then(|| at.iter().map(|&a| a as u32).collect())
+    }
+
+    fn bundle(&mut self, s: &[Val], depth: u32) -> u32 {
+        let first = *self.f.inst(s[0]);
+        let f = &*self.f;
+        match first.op {
+            Op::Load => {
+                let order = self.load_order(s).unwrap();
+                if order.iter().enumerate().all(|(i, &o)| i as u32 == o) {
+                    return self.node(Kind::Load, s);
+                }
+                let mut sorted = s.to_vec();
+                for (i, &o) in order.iter().enumerate() {
+                    sorted[o as usize] = s[i];
+                }
+                let n = self.node(Kind::Load, &sorted);
+                self.node(Kind::Perm(n, order), s)
+            }
+            Op::Phi => {
+                let preds: Vec<Block> = f.phi_pairs(s[0]).map(|p| p.1).collect();
+                let mut ins: Vec<Vec<Val>> = Vec::with_capacity(preds.len());
+                for &p in &preds {
+                    match s.iter().map(|&v| f.phi_from(v, p)).collect::<Option<Vec<Val>>>() {
+                        Some(i) => ins.push(i),
+                        None => return self.node(Kind::Gather, s),
+                    }
+                }
+                let n = self.node(Kind::Phi, s);
+                for i in ins {
+                    let o = self.build(&i, depth + 1);
+                    self.nodes[n as usize].ops.push(o);
+                }
+                n
+            }
+            Op::Select if s.iter().all(|&v| f.inst(v).va() == first.va()) => {
+                let (t, e): (Vec<Val>, Vec<Val>) = s.iter().map(|&v| (f.inst(v).vb(), f.inst(v).vc())).unzip();
+                let n = self.node(Kind::SelectOne, s);
+                let t = self.build(&t, depth + 1);
+                let e = self.build(&e, depth + 1);
+                self.nodes[n as usize].ops = vec![t, e];
+                n
+            }
+            _ => {
+                let count = match first.op {
+                    Op::Select => 3,
+                    Op::Intrin => f.args(s[0]).len() - has_flag(Intrinsic::from(first.sub)) as usize,
+                    op if op.is_cast() || matches!(op, Op::FNeg | Op::Freeze) => 1,
+                    _ => 2,
+                };
+                let mut cols: Vec<Vec<Val>> = vec![Vec::with_capacity(s.len()); count];
+                for &v in s {
+                    let i = f.inst(v);
+                    let mut k = 0;
+                    f.each_operand(v, |o| {
+                        if k < count {
+                            cols[k].push(o);
+                        }
+                        k += 1;
+                    });
+                    if matches!(i.op, Op::ICmp | Op::FCmp) && i.sub != first.sub {
+                        let (a, b) = (cols[0].pop().unwrap(), cols[1].pop().unwrap());
+                        cols[0].push(b);
+                        cols[1].push(a);
+                    }
+                }
+                let mut alt = 0u64;
+                let mut other = first.op;
+                for (l, &v) in s.iter().enumerate() {
+                    if f.op(v) != first.op {
+                        alt |= 1 << l;
+                        other = f.op(v);
+                    }
+                }
+                self.align_operands(s, &mut cols);
+                let n = self.node(if alt != 0 { Kind::Alt(other, alt) } else { Kind::Same }, s);
+                for c in cols {
+                    let o = self.build(&c, depth + 1);
+                    self.nodes[n as usize].ops.push(o);
+                }
+                n
+            }
+        }
+    }
+
+    /// Swaps the operands of commutative lanes so that both columns look like something.
+    fn align_operands(&mut self, s: &[Val], cols: &mut [Vec<Val>]) {
+        if cols.len() != 2 {
+            return;
+        }
+        let commutes = |f: &Func, v: Val| {
+            let i = f.inst(v);
+            i.op.is_commutative()
+                || i.op == Op::Intrin && commutative(Intrinsic::from(i.sub))
+                || i.op == Op::ICmp && i.sub <= 1
+                || i.op == Op::FCmp && swapped(i) == i.sub
+        };
+        for l in 1..s.len() {
+            if !commutes(self.f, s[l]) {
+                continue;
+            }
+            let (a, b) = (cols[0][l], cols[1][l]);
+            // A commutative first lane may be the odd one: try both of its orders with the second lane.
+            if l == 1 && commutes(self.f, s[0]) {
+                let (p, q) = (cols[0][0], cols[1][0]);
+                let keep = self.score(p, a, 2) + self.score(q, b, 2);
+                let swap = self.score(p, b, 2) + self.score(q, a, 2);
+                if swap > keep {
+                    cols[0][1] = b;
+                    cols[1][1] = a;
+                }
+                continue;
+            }
+            let (p, q) = (cols[0][l - 1], cols[1][l - 1]);
+            let keep = self.score(p, a, 2) + self.score(q, b, 2);
+            let swap = self.score(p, b, 2) + self.score(q, a, 2);
+            if swap > keep {
+                cols[0][l] = b;
+                cols[1][l] = a;
+            }
+        }
+    }
+    /// How well `b` follows `a` on the next lane.
+    fn score(&mut self, a: Val, b: Val, depth: u32) -> i32 {
+        if a == b {
+            return 6;
+        }
+        let (x, y) = (*self.f.inst(a), *self.f.inst(b));
+        if x.op.is_const() && y.op.is_const() {
+            return 6;
+        }
+        if x.op != y.op || x.ty != y.ty || self.f.block_of(a) != self.f.block_of(b) {
+            let pair = matches!((x.op, y.op), (Op::Add, Op::Sub) | (Op::Sub, Op::Add) | (Op::FAdd, Op::FSub) | (Op::FSub, Op::FAdd));
+            return if pair && x.ty == y.ty { 2 } else { 0 };
+        }
+        if x.op == Op::Load {
+            let (p, q) = (self.polys.get(self.f, x.va()), self.polys.get(self.f, y.va()));
+            return match q.distance(&p) {
+                Some(d) if d == x.ty.store_bytes() as i64 => 12,
+                Some(d) if d.abs() <= 64 => 5,
+                Some(_) => 3,
+                None => 1,
+            };
+        }
+        if x.op.is_global() || x.op == Op::Phi {
+            return 1;
+        }
+        let mut best = 4;
+        if depth > 0 && x.op != Op::Intrin && x.op != Op::Select && x.sub == y.sub {
+            if x.op.is_int_bin() || x.op.is_float_bin() {
+                let straight = self.score(x.va(), y.va(), depth - 1) + self.score(x.vb(), y.vb(), depth - 1);
+                let cross = if x.op.is_commutative() {
+                    self.score(x.va(), y.vb(), depth - 1) + self.score(x.vb(), y.va(), depth - 1)
+                } else {
+                    0
+                };
+                best += straight.max(cross) / 4;
+            } else if x.op.is_cast() || x.op == Op::FNeg {
+                best += self.score(x.va(), y.va(), depth - 1) / 2;
+            }
+        }
+        best
+    }
+
+    // ---- cost ----
+
+    fn arg_of(&self, n: u32) -> Arg {
+        let n = &self.nodes[n as usize];
+        match n.kind {
+            Kind::Const if n.lanes.iter().all(|&v| v == n.lanes[0]) => {
+                self.f.as_iconst(n.lanes[0]).map_or(Arg::Const, Arg::Splat)
+            }
+            Kind::Const => Arg::Const,
+            Kind::Splat => Arg::Uniform,
+            _ => Arg::Any,
+        }
+    }
+    fn shape(&self, v: Val, n: u32, arg: Arg) -> Shape {
+        let i = self.f.inst(v);
+        let from = match i.op {
+            Op::Intrin => i.ty,
+            Op::Store => self.f.ty(i.va()),
+            _ => self.f.ty(i.va()),
+        };
+        Shape { op: i.op, sub: i.sub, ty: if i.op == Op::Store { from } else { i.ty }, from, n, arg }
+    }
+
+    /// Vector minus scalar.
+    fn tree_cost(&self) -> i32 {
+        let mut total = 0;
+        for (id, n) in self.nodes.iter().enumerate() {
+            let lanes = n.lanes.len() as u32;
+            let elt = self.f.ty(n.lanes[0]);
+            let cost = match &n.kind {
+                Kind::Const => {
+                    let zero = n.lanes.iter().all(|&v| matches!(self.f.op(v), Op::Undef | Op::Poison) || self.f.inst(v).imm() == 0);
+                    if zero { 0 } else { 1 }
+                }
+                Kind::Splat => {
+                    let mut c = self.cost.splat(elt, lanes);
+                    if self.f.op(n.lanes[0]) == Op::Load && self.cost.avx2() {
+                        c = 1;
+                    }
+                    self.hoisted(id as u32, c)
+                }
+                Kind::Gather => self.hoisted(id as u32, self.gather_cost(n)),
+                Kind::Perm(from, _) => {
+                    if self.nodes[*from as usize].lanes.len() == n.lanes.len() {
+                        self.cost.permute(elt, lanes)
+                    } else {
+                        self.cost.permute(elt, lanes).max(2)
+                    }
+                }
+                Kind::Concat(..) => 2,
+                Kind::Load => 2 * self.cost.regs(elt, lanes) - 2 * lanes as i32,
+                Kind::Store => {
+                    let elt = self.f.ty(self.f.inst(n.lanes[0]).va());
+                    2 * self.cost.regs(elt, lanes) - 2 * lanes as i32
+                }
+                Kind::Phi => 0,
+                Kind::SelectOne => self.cost.op(self.shape(n.lanes[0], lanes, Arg::Any)) + 4 - self.scalar_cost(n),
+                Kind::Same => {
+                    let arg = n.ops.get(1).map_or(Arg::Any, |&o| self.arg_of(o));
+                    let mut c = self.cost.op(self.shape(n.lanes[0], lanes, arg));
+                    if elt == Ty::I1 {
+                        c = c.min(2);
+                    }
+                    c - self.scalar_cost(n)
+                }
+                Kind::Alt(op, mask) => {
+                    let s = self.shape(n.lanes[0], lanes, Arg::Any);
+                    let every_other = matches!(*mask & 3, 1 | 2) && (0..lanes).all(|l| (mask >> l & 1 != 0) == (mask >> (l & 1) & 1 != 0));
+                    if s.ty.is_float() && every_other && self.cost.feat.has(Feat::SSE3) && {
+                        // addsub subtracts on even lanes.
+                        (*op == Op::FSub) == (mask & 1 != 0)
+                    } {
+                        self.cost.op(s) - self.scalar_cost(n)
+                    } else {
+                        self.cost.op(s) + self.cost.op(Shape { op: *op, ..s }) + self.cost.blend(elt, lanes) - self.scalar_cost(n)
+                    }
+                }
+            };
+            total += cost;
+            if total > NEVER / 2 {
+                return NEVER;
+            }
+            // Scalars still wanted outside.
+            if n.kind.is_bundle() && n.kind != Kind::Store {
+                for (l, &v) in n.lanes.iter().enumerate() {
+                    if let Some(d) = self.outside(v) {
+                        let c = self.cost.extract(elt, l as u32, lanes);
+                        total += if d < self.depth[self.f.block_of(v).ix()] { c / 4 } else { c };
+                    }
+                }
+            }
+        }
+        total
+    }
+    fn scalar_cost(&self, n: &Node) -> i32 {
+        n.lanes
+            .iter()
+            .map(|&v| {
+                let i = self.f.inst(v);
+                let arg = if i.op.is_int_bin() { self.f.as_iconst(i.vb()).map_or(Arg::Any, Arg::Splat) } else { Arg::Any };
+                self.cost.op(self.shape(v, 1, arg))
+            })
+            .sum()
+    }
+    fn gather_cost(&self, n: &Node) -> i32 {
+        let elt = self.f.ty(n.lanes[0]);
+        let mut c = 0;
+        let konst = n.lanes.iter().any(|&v| self.f.op(v).is_const());
+        for (l, &v) in n.lanes.iter().enumerate() {
+            if self.f.op(v).is_const() {
+                continue;
+            }
+            // Loads straight into a lane, and values that already are in vectors, cost less than integers in registers.
+            let mut one = self.cost.insert(elt, l as u32);
+            if self.f.op(v) == Op::Load && self.one_use(v) && (elt.bits() >= 32 || self.cost.sse41()) {
+                one = if elt.is_float() { one } else { one - 2 };
+            }
+            c += one;
+        }
+        let far = n.lanes.len() as u32 * elt.bits() > 128;
+        c + 2 * konst as i32 + 2 * far as i32
+    }
+    /// The cost of making `n`, when it can be made out of the loop that uses it.
+    fn hoisted(&self, id: u32, cost: i32) -> i32 {
+        let user = self.nodes.iter().find(|n| n.kind.is_bundle() && n.ops.contains(&id));
+        let Some(user) = user else { return cost };
+        let mut at = self.f.block_of(user.lanes[0]);
+        if user.kind == Kind::Phi {
+            let k = user.ops.iter().position(|&o| o == id).unwrap();
+            at = self.f.phi_pairs(user.lanes[0]).nth(k).unwrap().1;
+        }
+        let n = &self.nodes[id as usize];
+        let inner = self.depth[at.ix()];
+        let mine = self.depth[self.f.block_of(user.lanes[0]).ix()];
+        if self.home(&n.lanes).is_some_and(|h| self.depth[h.ix()] < inner) || inner < mine { cost / 4 } else { cost }
+    }
+    /// The last block, among those that define these values: all are available at its end. None if one is in the tree.
+    fn home(&self, lanes: &[Val]) -> Option<Block> {
+        let mut home = self.f.entry();
+        for &v in lanes {
+            if self.bundled.contains_key(&v) {
+                return None;
+            }
+            let b = self.f.block_of(v);
+            if !b.is_none() && self.order[b.ix()] > self.order[home.ix()] {
+                home = b;
+            }
+        }
+        Some(home)
+    }
+    /// Is `v`, of a bundle, used by something that stays scalar? Gives the smallest loop depth of such users.
+    fn outside(&self, v: Val) -> Option<u32> {
+        let mut best: Option<u32> = None;
+        for u in self.users(v) {
+            if self.inner.contains(&u) {
+                continue;
+            }
+            if let Some(&(n, l)) = self.bundled.get(&u) {
+                // Fine if the vector user takes it from a bundle, on the lane where it wants it.
+                if self.fed(n, l, v) {
+                    continue;
+                }
+            }
+            let d = self.depth[self.f.block_of(u).ix()];
+            best = Some(best.map_or(d, |b| b.max(d)));
+        }
+        best
+    }
+    /// Does lane `l` of bundle `n` get `v` from vectors everywhere it uses it?
+    fn fed(&self, n: u32, l: u32, v: Val) -> bool {
+        fn direct(nodes: &[Node], o: u32, l: u32, v: Val) -> Option<bool> {
+            let n = &nodes[o as usize];
+            if n.lanes[l as usize] != v {
+                return None;
+            }
+            Some(match n.kind {
+                Kind::Concat(a, b) => {
+                    let half = n.lanes.len() as u32 / 2;
+                    let (o, l) = if l < half { (a, l) } else { (b, l - half) };
+                    direct(nodes, o, l, v).unwrap_or(false)
+                }
+                Kind::Gather | Kind::Splat => false,
+                _ => true,
+            })
+        }
+        let node = &self.nodes[n as usize];
+        if node.kind == Kind::SelectOne && self.f.inst(node.lanes[0]).va() == v {
+            return false;
+        }
+        let mut seen = false;
+        for &o in &node.ops {
+            match direct(&self.nodes, o, l, v) {
+                Some(false) => return false,
+                Some(true) => seen = true,
+                None => {}
+            }
+        }
+        seen
+    }
+
+    // ---- scheduling and output ----
+
+    /// Emits the tree if it pays and can be scheduled. `extra`: cost of what is done with the root.
+    fn finish(&mut self, extra: i32) -> bool {
+        if self.nodes.len() > MAX_NODES || self.tree_cost() + extra > -2 {
+            return false;
+        }
+        let mut blocks: Vec<Block> =
+            self.nodes.iter().filter(|n| n.kind.is_bundle()).map(|n| self.f.block_of(n.lanes[0])).collect();
+        blocks.sort_by_key(|b| self.order[b.ix()]);
+        blocks.dedup();
+        let mut plans = Vec::new();
+        for &b in &blocks {
+            match self.schedule(b) {
+                Some(p) => plans.push((b, p)),
+                None => return false,
+            }
+        }
+        self.emit(plans);
+        true
+    }
+
+    /// New order of the part of `b` between the first and the last member of its bundles, and the instruction that follows it.
+    #[allow(clippy::type_complexity)]
+    fn schedule(&mut self, b: Block) -> Option<(Vec<Item>, Val)> {
+        self.number(b);
+        let (mut lo, mut hi) = (Val::NONE, Val::NONE);
+        for n in &self.nodes {
+            if !n.kind.is_bundle() || n.kind == Kind::Phi || self.f.block_of(n.lanes[0]) != b {
+                continue;
+            }
+            for &v in &n.lanes {
+                if lo.is_none() || self.pos[v.ix()] < self.pos[lo.ix()] {
+                    lo = v;
+                }
+                if hi.is_none() || self.pos[v.ix()] > self.pos[hi.ix()] {
+                    hi = v;
+                }
+            }
+        }
+        if lo.is_none() {
+            return Some((Vec::new(), Val::NONE));
+        }
+        let base = self.pos[lo.ix()];
+        let len = (self.pos[hi.ix()] - base + 1) as usize;
+        if len > MAX_REGION {
+            return None;
+        }
+        // Groups: one per instruction, but the members of a bundle share that of the first one.
+        let mut group: Vec<u32> = (0..len as u32).collect();
+        let mut key: Vec<u32> = (0..len as u32).collect();
+        let mut bundle: Vec<u32> = vec![u32::MAX; len];
+        for (id, n) in self.nodes.iter().enumerate() {
+            if !n.kind.is_bundle() || n.kind == Kind::Phi || self.f.block_of(n.lanes[0]) != b {
+                continue;
+            }
+            let g = n.lanes.iter().map(|v| self.pos[v.ix()] - base).min().unwrap();
+            bundle[g as usize] = id as u32;
+            for v in &n.lanes {
+                let at = self.pos[v.ix()] - base;
+                group[at as usize] = g;
+                key[g as usize] = key[g as usize].max(at);
+            }
+        }
+        let mut edges: Vec<(u32, u32)> = Vec::with_capacity(2 * len);
+        let mut items: Vec<Val> = Vec::with_capacity(len);
+        let mut memory: Vec<(u32, Touch)> = Vec::new();
+        let mut barrier: Option<u32> = None;
+        let mut pairs = 0;
+        let mut v = lo;
+        for at in 0..len as u32 {
+            items.push(v);
+            if self.inner.contains(&v) {
+                v = self.f.next(v);
+                continue;
+            }
+            let g = group[at as usize];
+            let mut bad = false;
+            self.f.each_operand(v, |o| {
+                if self.f.block_of(o) == b && self.f.op(o) != Op::Phi && self.pos[o.ix()] >= base {
+                    let from = self.pos[o.ix()] - base;
+                    if from < at {
+                        let from = group[from as usize];
+                        bad |= from == g;
+                        edges.push((from, g));
+                    }
+                }
+            });
+            if bad {
+                return None;
+            }
+            let t = touch(self.f, v);
+            if t != Touch::Nothing {
+                for &(other, u) in &memory {
+                    if t == Touch::Read && u == Touch::Read {
+                        continue;
+                    }
+                    pairs += 1;
+                    let o = group[other as usize];
+                    let both = self.f.op(v) != Op::Call && self.f.op(items[other as usize]) != Op::Call;
+                    let clash = t == Touch::Barrier
+                        || u == Touch::Barrier
+                        || !both
+                        || self.mem.may_overlap(self.ctx, self.f, &mut self.polys, v, items[other as usize]);
+                    if clash {
+                        if o == g {
+                            return None;
+                        }
+                        edges.push((o, g));
+                    }
+                }
+                if pairs > MAX_PAIRS {
+                    return None;
+                }
+                memory.push((at, t));
+                if t == Touch::Barrier {
+                    barrier = Some(g);
+                }
+            } else if let Some(o) = barrier
+                && !self.f.can_speculate(v)
+            {
+                edges.push((o, g));
+            }
+            v = self.f.next(v);
+        }
+        // Topological order, as close to the current one as it can.
+        edges.sort_unstable();
+        edges.dedup();
+        let mut waits = vec![0u32; len];
+        let mut start = vec![0u32; len + 1];
+        for &(a, b) in &edges {
+            waits[b as usize] += 1;
+            start[a as usize + 1] += 1;
+        }
+        for i in 0..len {
+            start[i + 1] += start[i];
+        }
+        let live = |i: usize| group[i] as usize == i && !self.inner.contains(&items[i]);
+        let mut heap: BinaryHeap<Reverse<(u32, u32)>> =
+            (0..len).filter(|&i| live(i) && waits[i] == 0).map(|i| Reverse((key[i], i as u32))).collect();
+        let total = (0..len).filter(|&i| live(i)).count();
+        let mut out = Vec::with_capacity(total);
+        while let Some(Reverse((_, g))) = heap.pop() {
+            out.push(if bundle[g as usize] != u32::MAX { Item::Bundle(bundle[g as usize]) } else { Item::One(items[g as usize]) });
+            for &(_, t) in &edges[start[g as usize] as usize..start[g as usize + 1] as usize] {
+                waits[t as usize] -= 1;
+                if waits[t as usize] == 0 {
+                    heap.push(Reverse((key[t as usize], t)));
+                }
+            }
+        }
+        (out.len() == total).then(|| (out, self.f.next(hi)))
+    }
+
+    fn emit(&mut self, plans: Vec<(Block, (Vec<Item>, Val))>) {
+        // Phis first: they are used before their operands exist.
+        for id in 0..self.nodes.len() as u32 {
+            let n = &self.nodes[id as usize];
+            if n.kind != Kind::Phi {
+                continue;
+            }
+            let ty = Ty::vec(n.lanes.len() as u32, self.f.ty(n.lanes[0])).unwrap();
+            let first = n.lanes[0];
+            let v = self.f.insert_before(first, Inst::new(Op::Phi, ty, 0, 0, 0));
+            self.grown(v);
+            self.nodes[id as usize].vec = v;
+            let at = self.f.first_non_phi(self.f.block_of(first));
+            self.extracts(id, at);
+        }
+        for (_, (items, at)) in &plans {
+            for i in items {
+                match *i {
+                    Item::One(v) => self.f.move_before(*at, v),
+                    Item::Bundle(id) => {
+                        self.emit_bundle(id, *at);
+                        self.extracts(id, *at);
+                    }
+                }
+            }
+        }
+        for id in 0..self.nodes.len() as u32 {
+            if self.nodes[id as usize].kind != Kind::Phi {
+                continue;
+            }
+            let (first, ops, v) = (self.nodes[id as usize].lanes[0], self.nodes[id as usize].ops.clone(), self.nodes[id as usize].vec);
+            let preds: Vec<Block> = self.f.phi_pairs(first).map(|p| p.1).collect();
+            let mut pairs = Vec::with_capacity(preds.len());
+            for (o, p) in ops.into_iter().zip(preds) {
+                let at = self.f.term(p);
+                pairs.push((self.value(o, at), p));
+            }
+            let i = self.f.phi(self.f.ty(v), &pairs);
+            *self.f.inst_mut(v) = i;
+            self.add_uses(v);
+        }
+        let gone: Vec<Val> = self.nodes.iter().filter(|n| n.kind.is_bundle()).flat_map(|n| n.lanes.iter().copied()).collect();
+        for v in gone {
+            self.stale[self.f.block_of(v).ix()] = true;
+            self.f.remove(v);
+        }
+        for (b, _) in &plans {
+            self.stale[b.ix()] = true;
+        }
+    }
+
+    /// Right after a bundle: scalars for whoever still wants some.
+    fn extracts(&mut self, id: u32, at: Val) {
+        let (vec, lanes) = (self.nodes[id as usize].vec, self.nodes[id as usize].lanes.clone());
+        if self.nodes[id as usize].kind == Kind::Store {
+            return;
+        }
+        for (l, &v) in lanes.iter().enumerate() {
+            if self.outside(v).is_none() {
+                continue;
+            }
+            let lane = self.f.iconst(Ty::I32, l as u64);
+            let x = self.insert(at, Inst::new(Op::ExtractElt, self.f.ty(v), vec.0, lane.0, 0));
+            self.scalars.insert(v, x);
+            // Bundled users go away: what they need goes through `value`.
+            self.replace(v, x, |s, u| !s.bundled.contains_key(&u));
+        }
+    }
+    fn scalar(&self, v: Val) -> Val {
+        self.scalars.get(&v).copied().unwrap_or(v)
+    }
+
+    /// The vector of a node, for use before `at`.
+    fn value(&mut self, id: u32, at: Val) -> Val {
+        let n = &self.nodes[id as usize];
+        let here = self.f.block_of(at);
+        if n.kind.is_bundle() {
+            debug_assert!(n.vec.is_some());
+            return n.vec;
+        }
+        if n.vec.is_some() && (n.at == here || n.at.is_none()) {
+            return n.vec;
+        }
+        let (kind, lanes) = (n.kind.clone(), n.lanes.clone());
+        let elt = self.f.ty(lanes[0]);
+        let ty = Ty::vec(lanes.len() as u32, elt).unwrap();
+        let mut home = here;
+        let v = match kind {
+            Kind::Const => {
+                home = Block::NONE;
+                const_vector(self.f, ty, &lanes)
+            }
+            Kind::Perm(from, mask) => {
+                let x = self.value(from, at);
+                self.shuffle(ty, x, x, &mask, at)
+            }
+            Kind::Concat(lo, hi) => {
+                let (lo, hi) = (self.value(lo, at), self.value(hi, at));
+                let mask: Vec<u32> = (0..lanes.len() as u32).collect();
+                self.shuffle(ty, lo, hi, &mask, at)
+            }
+            _ => {
+                // Out of the loop when nothing in there is needed.
+                let mut at = at;
+                if let Some(h) = self.home(&lanes)
+                    && self.depth[h.ix()] < self.depth[here.ix()]
+                {
+                    home = h;
+                    at = self.f.term(h);
+                }
+                if kind == Kind::Splat {
+                    let x = self.scalar(lanes[0]);
+                    splat(self.f, ty, x, at, |_| {})
+                } else {
+                    self.gather(ty, &lanes, at)
+                }
+            }
+        };
+        self.catch_up();
+        let n = &mut self.nodes[id as usize];
+        (n.vec, n.at) = (v, home);
+        v
+    }
+    /// Takes note of instructions inserted behind our back.
+    fn catch_up(&mut self) {
+        for i in self.head.len()..self.f.insts.len() {
+            self.head.push(END);
+            self.pos.push(0);
+            let v = Val(i as u32);
+            if !self.f.block_of(v).is_none() {
+                self.add_uses(v);
+                self.stale[self.f.block_of(v).ix()] = true;
+            }
+        }
+    }
+    fn shuffle(&mut self, ty: Ty, a: Val, b: Val, mask: &[u32], at: Val) -> Val {
+        let c = self.f.add_extra(mask);
+        let v = self.f.insert_before(at, Inst::new(Op::Shuffle, ty, a.0, b.0, c));
+        self.catch_up();
+        v
+    }
+    fn gather(&mut self, ty: Ty, lanes: &[Val], at: Val) -> Val {
+        // Lanes that all sit in one or two vectors: a shuffle.
+        let from: Vec<Option<(u32, u32)>> = lanes.iter().map(|v| self.bundled.get(v).copied()).collect();
+        if from.iter().all(|f| f.is_some_and(|(n, _)| self.nodes[n as usize].vec.is_some())) {
+            let a = from[0].unwrap().0;
+            let b = from.iter().map(|f| f.unwrap().0).find(|&n| n != a).unwrap_or(a);
+            let (va, vb) = (self.nodes[a as usize].vec, self.nodes[b as usize].vec);
+            let two = from.iter().all(|f| f.unwrap().0 == a || f.unwrap().0 == b);
+            if two && self.f.ty(va) == self.f.ty(vb) {
+                let n = self.f.ty(va).lanes();
+                let mask: Vec<u32> = from.iter().map(|f| f.unwrap()).map(|(m, l)| if m == a { l } else { n + l }).collect();
+                return self.shuffle(ty, va, vb, &mask, at);
+            }
+        }
+        let poison = self.f.poison(ty.scalar());
+        let consts: Vec<Val> =
+            lanes.iter().map(|&v| if self.f.op(v).is_const() && self.f.op(v) != Op::SymAddr { v } else { poison }).collect();
+        let mut x = if consts.iter().all(|&c| c == poison) { self.f.poison(ty) } else { const_vector(self.f, ty, &consts) };
+        for (l, &v) in lanes.iter().enumerate() {
+            if consts[l] == poison {
+                let s = self.scalar(v);
+                let lane = self.f.iconst(Ty::I32, l as u64);
+                x = self.f.insert_before(at, Inst::new(Op::InsertElt, ty, x.0, s.0, lane.0));
+            }
+        }
+        x
+    }
+
+    fn emit_bundle(&mut self, id: u32, at: Val) {
+        let Node { kind, lanes, ops, .. } = self.nodes[id as usize].clone();
+        let first = *self.f.inst(lanes[0]);
+        let n = lanes.len() as u32;
+        let args: Vec<Val> = ops.iter().map(|&o| self.value(o, at)).collect();
+        // Only what is true on every lane.
+        let mut flags = lanes.iter().fold(Fl(255), |fl, &v| Fl(fl.0 & self.f.inst(v).flags.0));
+        let vec = |t: Ty| Ty::vec(n, t).unwrap();
+        let i = match kind {
+            Kind::Load => {
+                let c = self.alias_of(&lanes);
+                let mem = Access::plain(first.mem().align);
+                let ptr = self.scalar(first.va());
+                Inst { c, ..Inst::load(vec(first.ty), ptr, mem) }
+            }
+            Kind::Store => {
+                let c = self.alias_of(&lanes);
+                let mem = Access::plain(first.mem().align);
+                let ptr = self.scalar(first.vb());
+                Inst { c, ..Inst::store(args[0], ptr, mem) }
+            }
+            Kind::SelectOne => Inst::new(Op::Select, vec(first.ty), self.scalar(first.va()).0, args[0].0, args[1].0),
+            Kind::Alt(other, mask) => {
+                let ty = vec(first.ty);
+                flags = Fl(flags.0 & if first.ty.is_float() { 255 } else { 0 });
+                let x = self.insert(at, Inst::bin(first.op, ty, args[0], args[1]).with(flags));
+                let y = self.insert(at, Inst::bin(other, ty, args[0], args[1]).with(flags));
+                let mask: Vec<u32> = (0..n).map(|l| if mask >> l & 1 != 0 { n + l } else { l }).collect();
+                let c = self.f.add_extra(&mask);
+                flags = Fl::NONE;
+                Inst::new(Op::Shuffle, ty, x.0, y.0, c)
+            }
+            _ if first.op == Op::Intrin => {
+                let mut args = args;
+                if has_flag(Intrinsic::from(first.sub)) {
+                    args.push(*self.f.args(lanes[0]).last().unwrap());
+                }
+                let a = self.f.add_extra_vals(&args);
+                Inst { sub: first.sub, ..Inst::new(Op::Intrin, vec(first.ty), a, args.len() as u32, 0) }
+            }
+            _ => {
+                let get = |k: usize| args.get(k).map_or(0, |v| v.0);
+                Inst { sub: first.sub, ..Inst::new(first.op, vec(first.ty), get(0), get(1), get(2)) }
+            }
+        };
+        let v = self.insert(at, i.with(flags));
+        self.nodes[id as usize].vec = v;
+    }
+
+    /// What holds for all these accesses.
+    fn alias_of(&mut self, lanes: &[Val]) -> u32 {
+        merge_alias(self.f, lanes)
+    }
+}
+
+/// Alias information true of an access that covers all of these.
+pub fn merge_alias(f: &mut Func, accesses: &[Val]) -> u32 {
+    let first = f.inst(accesses[0]).c;
+    if accesses.iter().all(|&v| f.inst(v).c == first) {
+        return first;
+    }
+    if accesses.iter().any(|&v| f.inst(v).c == 0) {
+        return 0;
+    }
+    let mut all = f.alias[first as usize - 1];
+    for &v in &accesses[1..] {
+        let a = f.alias[f.inst(v).c as usize - 1];
+        if a.tbaa != all.tbaa {
+            all.tbaa = 0;
+        }
+        all.scopes = if a.scopes == 0 || all.scopes == 0 { 0 } else { a.scopes | all.scopes };
+        all.noalias &= a.noalias;
+    }
+    if all == Alias::default() {
+        return 0;
+    }
+    f.alias.push(all);
+    f.alias.len() as u32
+}
+
+enum Item {
+    One(Val),
+    Bundle(u32),
+}
+
+fn swapped(i: &Inst) -> u16 {
+    if i.op == Op::ICmp { i.ipred().swapped() as u16 } else { i.fpred().swapped() as u16 }
+}
+
+/// Works lane by lane on arguments of the type of the result.
+pub fn lanewise(i: Intrinsic) -> bool {
+    use Intrinsic::*;
+    matches!(
+        i,
+        Ctpop | Ctlz | Cttz | Bswap | BitReverse | Fshl | Fshr | Abs | SMin | SMax | UMin | UMax | SAddSat | UAddSat | SSubSat
+            | USubSat | Fabs | Sqrt | Copysign | Floor | Ceil | TruncF | Rint | NearbyInt | RoundEven | Fma | FMulAdd | MinNum
+            | MaxNum | Minimum | Maximum | MinimumNum | MaximumNum
+    )
+}
+/// The last argument is an i1 that stays scalar.
+pub fn has_flag(i: Intrinsic) -> bool {
+    matches!(i, Intrinsic::Ctlz | Intrinsic::Cttz | Intrinsic::Abs)
+}
+fn commutative(i: Intrinsic) -> bool {
+    use Intrinsic::*;
+    matches!(i, SMin | SMax | UMin | UMax | SAddSat | UAddSat | MinNum | MaxNum | Minimum | Maximum | MinimumNum | MaximumNum)
+}
+
+/// A vector of constants, one per lane.
+pub fn const_vector(f: &mut Func, ty: Ty, lanes: &[Val]) -> Val {
+    let step = ty.scalar().store_bytes() as usize;
+    if ty.scalar() != Ty::I1 && lanes.iter().all(|&v| matches!(f.op(v), Op::IConst | Op::FConst)) {
+        let mut bytes = Vec::with_capacity(lanes.len() * step);
+        for &v in lanes {
+            bytes.extend_from_slice(&f.inst(v).imm().to_le_bytes()[..step]);
+        }
+        return f.wconst(ty, &bytes);
+    }
+    if lanes.iter().all(|&v| f.op(v) == Op::Poison) {
+        return f.poison(ty);
+    }
+    f.agg_const(ty, lanes)
+}
+
+/// `x` on every lane, built before `at`.
+pub fn splat(f: &mut Func, ty: Ty, x: Val, at: Val, mut made: impl FnMut(Val)) -> Val {
+    let n = ty.lanes();
+    if matches!(f.op(x), Op::IConst | Op::FConst) {
+        return const_vector(f, ty, &vec![x; n as usize]);
+    }
+    let (poison, zero) = (f.poison(ty), f.iconst(Ty::I32, 0));
+    let one = f.insert_before(at, Inst::new(Op::InsertElt, ty, poison.0, x.0, zero.0));
+    made(one);
+    let c = f.add_extra(&vec![0; n as usize]);
+    let v = f.insert_before(at, Inst::new(Op::Shuffle, ty, one.0, poison.0, c));
+    made(v);
+    v
+}

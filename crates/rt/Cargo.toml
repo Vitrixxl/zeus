@@ -1,0 +1,7 @@
+[package]
+name = "zeus-rt"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+doctest = false
