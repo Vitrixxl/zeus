@@ -276,6 +276,10 @@ struct Asmr<'a> {
     intel: bool,
     /// Registers have no `%` in AT&T syntax (`.intel_syntax noprefix` never has).
     func: bool,
+    /// The address just read has a ymm index.
+    wide_index: bool,
+    /// Intel: `ymmword ptr`.
+    wide_mem: bool,
     secs: Vec<Sect>,
     cur: usize,
     prev: usize,
@@ -441,6 +445,8 @@ impl<'a> Asmr<'a> {
             args,
             intel,
             func: false,
+            wide_index: false,
+            wide_mem: false,
             secs: vec![Sect { head, asm: Asm::new(false) }],
             cur: 0,
             prev: 0,
@@ -1294,7 +1300,11 @@ impl<'a> Asmr<'a> {
         if p.eat(b',') {
             if p.peek() == b'%' {
                 match self.att_register(p)? {
-                    O::R(r, Size::Q) | O::V(r, _) => index = r,
+                    O::R(r, Size::Q) => index = r,
+                    O::V(r, y) => {
+                        index = r;
+                        self.wide_index |= y;
+                    }
                     _ => return Err("assembly: bad index register".into()),
                 }
             }
@@ -1370,6 +1380,7 @@ impl<'a> Asmr<'a> {
                 p.i = from;
                 break;
             }
+            self.wide_mem |= w == b"ymmword";
             (size, sized) = (s, true);
         }
         if let Some((m, s, _)) = self.marked(p) {
@@ -1412,7 +1423,11 @@ impl<'a> Asmr<'a> {
                 }
                 let from = p.i;
                 let reg = match register(p.word()) {
-                    Some(O::R(r, Size::Q) | O::V(r, _)) => Some(r),
+                    Some(O::R(r, Size::Q)) => Some(r),
+                    Some(O::V(r, y)) => {
+                        self.wide_index |= y;
+                        Some(r)
+                    }
                     _ => {
                         p.i = from;
                         if p.word().eq_ignore_ascii_case(b"rip") {
@@ -1442,14 +1457,30 @@ impl<'a> Asmr<'a> {
                         return Err("assembly: too many registers in an address".into());
                     }
                 } else {
-                    let t = self.expr_at(p, 2)?;
                     // 4*rax
-                    if p.eat(b'*') {
-                        match register(p.word()) {
-                            Some(O::R(r, Size::Q)) if index.is_none() => (index, scale) = (r, t.off as u8),
-                            _ => return Err("assembly: address not understood".into()),
+                    let from = p.i;
+                    let mut scaled = None;
+                    if p.peek().is_ascii_digit()
+                        && let Ok(k) = p.number()
+                        && p.eat(b'*')
+                    {
+                        scaled = match register(p.word()) {
+                            Some(O::R(r, Size::Q)) => Some((r, k)),
+                            Some(O::V(r, y)) => {
+                                self.wide_index |= y;
+                                Some((r, k))
+                            }
+                            _ => None,
+                        };
+                    }
+                    if let Some((r, k)) = scaled {
+                        if index.is_some() {
+                            return Err("assembly: two index registers".into());
                         }
+                        (index, scale) = (r, k as u8);
                     } else {
+                        p.i = from;
+                        let t = self.expr_at(p, 2)?;
                         e.off += if minus { -t.off } else { t.off };
                         e.at = e.at.or(t.at);
                         if t.plus.is_some() {
@@ -1507,6 +1538,7 @@ impl<'a> Asmr<'a> {
                 _ => {
                     let jump = name.starts_with('j') || name.starts_with("call") || name.starts_with("loop") || name.starts_with("xbegin");
                     let mut ops = Vec::new();
+                    (self.wide_index, self.wide_mem) = (false, false);
                     while !p.end() {
                         ops.push(if self.intel { self.intel_operand(p, jump)? } else { self.att_operand(p, jump)? });
                         if !p.eat(b',') {
@@ -1541,6 +1573,10 @@ impl<'a> Asmr<'a> {
         if self.integer(name, ops, None)? || self.x87(name, ops)? {
             return Ok(true);
         }
+        // cvttss2si (%rax), %eax
+        if !vector && self.vector(name, ops, None)? {
+            return Ok(true);
+        }
         let Some((short, last)) = name.split_at_checked(name.len() - 1) else { return Ok(false) };
         let size = match last {
             "b" => Size::B,
@@ -1549,7 +1585,7 @@ impl<'a> Asmr<'a> {
             "q" => Size::Q,
             _ => return Ok(false),
         };
-        if vector && self.vector(short, ops, Some(size))? {
+        if self.vector(short, ops, Some(size))? {
             return Ok(true);
         }
         self.integer(short, ops, Some(size))
@@ -1874,7 +1910,7 @@ impl<'a> Asmr<'a> {
                     self.a().u8(0x90 | r.0 & 7);
                 } else {
                     let (a, b) = (*a, *b);
-                    self.a().xchg(*sz, a, b);
+                    self.a().xchg(*sz, b, a);
                 }
             }
             ("xchg", [O::M(m, _), O::R(r, sz)] | [O::R(r, sz), O::M(m, _)]) => self.a().xchg(*sz, *m, *r),
@@ -2192,6 +2228,8 @@ impl<'a> Asmr<'a> {
             "fstsw" => ("fnstsw", true),
             "fstenv" => ("fnstenv", true),
             "fsave" => ("fnsave", true),
+            "fucompi" => ("fucomip", false),
+            "fcompi" => ("fcomip", false),
             "finit" => ("fninit", true),
             "fclex" => ("fnclex", true),
             "fwait" | "wait" => {
@@ -2207,9 +2245,6 @@ impl<'a> Asmr<'a> {
         match ops {
             [] | [O::R(RAX, Size::W)] => {
                 if let Some(&op) = X87z::ALL.iter().find(|x| named(x.row())) {
-                    if op == X87z::FnstswAx && ops.is_empty() {
-                        return Ok(false);
-                    }
                     self.a().x87_z(op);
                     return Ok(true);
                 }
@@ -2280,13 +2315,13 @@ impl<'a> Asmr<'a> {
         let mut ops = ops.to_vec();
         ops.extend(pred);
         // `vcvtpd2psx` and `...y`: the size of the memory operand.
-        let mut long = false;
+        let mut long;
         let mut try_names = vec![name];
         if name.ends_with(['x', 'y']) {
             try_names.push(&name[..name.len() - 1]);
         }
         for n in try_names {
-            long = n.len() < name.len() && name.ends_with('y');
+            long = n.len() < name.len() && name.ends_with('y') || self.wide_mem;
             let (vex, list) = match rows.get(n) {
                 Some(l) => (n.starts_with('v'), l),
                 None => match n.strip_prefix('v').and_then(|n| rows.get(n)) {
@@ -2300,7 +2335,6 @@ impl<'a> Asmr<'a> {
                 }
             }
         }
-        _ = long;
         Ok(false)
     }
     fn vector_row(&mut self, v: V, vex: bool, ops: &[O], suffix: Option<Size>, long: bool) -> Res<bool> {
@@ -2367,6 +2401,7 @@ impl<'a> Asmr<'a> {
         }
         if f.has(VFl::GA) {
             let [O::V(d, _), O::M(m, _), O::V(k, _)] = &ops[..] else { return Ok(false) };
+            let y = y || self.wide_index;
             self.a().v_gather(v, y, *d, *m, *k);
             return Ok(true);
         }

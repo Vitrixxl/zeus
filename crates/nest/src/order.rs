@@ -515,7 +515,7 @@ impl Deps {
     /// Where each access goes in a schedule. An access may be made in more loops than before, or in several places.
     fn places(&self, sched: &[Sched]) -> Vec<Vec<Vec<Step>>> {
         fn walk(d: &Deps, s: &[Sched], (vloop, vf): (u32, u32), at: &mut Vec<Step>, out: &mut Vec<Vec<Vec<Step>>>) {
-            let mut code = |nodes: &[u32], (vloop, vf): (u32, u32), at: &mut Vec<Step>, out: &mut Vec<Vec<Vec<Step>>>| {
+            let code = |nodes: &[u32], (vloop, vf): (u32, u32), at: &mut Vec<Step>, out: &mut Vec<Vec<Vec<Step>>>| {
                 for (j, n) in nodes.iter().enumerate() {
                     if let Some(r) = d.refs.iter().position(|r| r.node == *n) {
                         at.push(Step::Last { rank: j as u32, vloop, vf });

@@ -99,14 +99,15 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(usize, &T)
     out.into_iter().map(|r| r.unwrap()).collect()
 }
 
-/// Whether two outputs agree: token by token, numbers within `tol` (relative, or absolute near zero) when it is not 0.
-pub fn same_output(a: &[u8], b: &[u8], tol: f64) -> bool {
-    if a == b {
-        return true;
-    }
-    if tol == 0.0 {
-        return false;
-    }
+/// Size of one unit of the last printed digit: 0.01 for `3.14`, 100 for `1.23e4`.
+fn last_digit(t: &str) -> f64 {
+    let (m, e) = t.split_once(['e', 'E']).map_or((t, 0), |(m, e)| (m, e.trim_start_matches('+').parse::<i32>().unwrap_or(0)));
+    let decimals = m.split_once('.').map_or(0, |(_, d)| d.len() as i32);
+    10f64.powi(e - decimals)
+}
+
+/// Token by token: equal text, or two numbers that `close` accepts.
+fn tokens_agree(a: &[u8], b: &[u8], close: impl Fn(&str, &str, f64, f64) -> bool) -> bool {
     let (a, b) = (String::from_utf8_lossy(a), String::from_utf8_lossy(b));
     let split = |c: char| c.is_whitespace() || matches!(c, ',' | '=' | ':' | '(' | ')' | '[' | ']' | ';' | '%');
     let (mut x, mut y) = (a.split(split).filter(|t| !t.is_empty()), b.split(split).filter(|t| !t.is_empty()));
@@ -114,16 +115,46 @@ pub fn same_output(a: &[u8], b: &[u8], tol: f64) -> bool {
         match (x.next(), y.next()) {
             (None, None) => return true,
             (Some(p), Some(q)) => {
-                if p == q {
-                    continue;
-                }
-                let (Ok(u), Ok(v)) = (p.parse::<f64>(), q.parse::<f64>()) else { return false };
-                let d = (u - v).abs();
-                if !(d <= tol * u.abs().max(v.abs()) || d <= tol) {
-                    return false;
+                if p != q {
+                    let (Ok(u), Ok(v)) = (p.parse::<f64>(), q.parse::<f64>()) else { return false };
+                    // Only numbers written with decimals may differ.
+                    if !close(p, q, u, v) {
+                        return false;
+                    }
                 }
             }
             _ => return false,
         }
+    }
+}
+
+/// Whether two outputs agree: numbers within `tol` (relative, or absolute near zero) when it is not 0.
+pub fn same_output(a: &[u8], b: &[u8], tol: f64) -> bool {
+    a == b || tol != 0.0 && tokens_agree(a, b, |_, _, u, v| (u - v).abs() <= tol * u.abs().max(v.abs()).max(1.0))
+}
+
+/// Whether outputs differ only by what fused multiply-adds may change: a relative 1e-6, or one unit of the last digit printed.
+/// Whole numbers must be equal.
+pub fn same_but_rounding(a: &[u8], b: &[u8], tol: f64) -> bool {
+    tokens_agree(a, b, |p, q, u, v| {
+        let decimals = p.contains('.') && q.contains('.');
+        decimals && (u - v).abs() <= (tol.max(1e-6) * u.abs().max(v.abs())).max(1.01 * last_digit(p).max(last_digit(q)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounding() {
+        let ok = |a: &str, b: &str| same_but_rounding(a.as_bytes(), b.as_bytes(), 0.0);
+        assert!(ok("x 0.59 1.234567891e+05", "x 0.60 1.234567892e+05"));
+        assert!(!ok("0.59", "0.05"));
+        assert!(!ok("12", "13"));
+        assert!(!ok("0.59 1", "0.59"));
+        assert!(!ok("nan", "0.5"));
+        assert!(same_output(b"a 1.0000001", b"a 1.0", 1e-6));
+        assert!(!same_output(b"a 1.0000001", b"a 1.0", 0.0));
     }
 }

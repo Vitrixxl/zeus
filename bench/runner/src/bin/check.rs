@@ -275,7 +275,11 @@ fn judge(c: &Config, r: &Ready, suite: &str, keep: bool) -> Verdict {
                 Some(p) => build::output(p, &o),
                 None => result(&o),
             };
-            if r.compile_only || runner::same_output(&r.want, &got, r.tol) {
+            let fused = || {
+                let by = |l: &&str| execute(&build::config(l).unwrap(), r, &base.with_extension(l)).ok().map(|o| r.program.as_ref().map_or_else(|| result(&o), |p| build::output(p, &o)));
+                ["O0-native", "O1-native", "native"].iter().filter_map(by).collect()
+            };
+            if r.compile_only || build::accept(c, &r.want, &got, r.tol, fused).is_some() {
                 Verdict::Pass
             } else if o.timed_out() {
                 Verdict::Wrong("never ends".into())

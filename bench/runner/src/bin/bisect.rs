@@ -10,7 +10,7 @@ usage: zeus-bisect PROGRAM|FILE... [--config C] [-- arguments of the program]
   PROGRAM   a name of zeus-bench --list, or files (.ll, .bc, .c, .cpp) that make one program
   --config  the failing configuration: zeus (default), zeus-O1, zeus:OPTIONS…
 Compares with clang -O0. Finds the file, then with --passes=<n> the first pass that breaks it, and leaves the IR before
-and after that pass in target/bench/bisect/.";
+and after that pass in target/bench/bisect/<program>-<process>/.";
 
 struct Case {
     p: Program,
@@ -20,6 +20,9 @@ struct Case {
     dir: PathBuf,
     /// The Zeus command, with {in} and {out}.
     command: Vec<String>,
+    config: Config,
+    /// Outputs of clang with FMA, when the configuration has it.
+    fused: Vec<Vec<u8>>,
 }
 
 fn main() {
@@ -37,9 +40,10 @@ fn main() {
     if names.is_empty() {
         runner::die(HELP);
     }
-    let Config { kind: Kind::Command(command), .. } = build::config(&config).unwrap_or_else(|e| runner::die(&e)) else { runner::die("--config: a Zeus configuration") };
-    let dir = runner::work().join("bisect");
-    let _ = std::fs::remove_dir_all(&dir);
+    let parsed = build::config(&config).unwrap_or_else(|e| runner::die(&e));
+    let Kind::Command(command) = parsed.kind.clone() else { runner::die("--config: a Zeus configuration") };
+    let label: String = names[0].rsplit('/').next().unwrap_or("").chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    let dir = runner::work().join("bisect").join(format!("{label}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (p, units, link) = match manifest::load().into_iter().find(|p| names.len() == 1 && p.name == names[0]) {
         Some(mut p) => {
@@ -56,11 +60,22 @@ fn main() {
             (p, units, vec!["-lm".into()])
         }
     };
-    let mut c = Case { p, units, link, want: Vec::new(), dir, command };
+    let mut c = Case { p, units, link, want: Vec::new(), dir, command, config: parsed, fused: Vec::new() };
     let all: Vec<usize> = (0..c.units.len()).collect();
     match c.output(&[], None) {
         Ok(w) => c.want = w,
         Err(e) => runner::die(&format!("clang -O0: {e}")),
+    }
+    if build::may_fuse(&c.config) {
+        let command = std::mem::take(&mut c.command);
+        let any: Vec<PathBuf> = c.units.iter().map(|u| build::unpinned(u).unwrap_or_else(|_| u.clone())).collect();
+        let units = std::mem::replace(&mut c.units, any);
+        for level in ["-O0", "-O1", "-O3"] {
+            c.command = ["clang", level, "-w", "-march=native", "-c", "{in}", "-o", "{out}"].map(String::from).to_vec();
+            c.fused.extend(c.output(&all, None));
+        }
+        c.command = command;
+        c.units = units;
     }
     let Some(why) = c.fails(&all, None) else { return println!("nothing wrong with {config}") };
     println!("fails: {why}");
@@ -188,7 +203,7 @@ impl Case {
     fn fails(&self, by_zeus: &[usize], passes: Option<u64>) -> Option<String> {
         match self.output(by_zeus, passes) {
             Err(e) => Some(e),
-            Ok(o) if runner::same_output(&self.want, &o, self.p.tol) => None,
+            Ok(o) if build::accept(&self.config, &self.want, &o, self.p.tol, || self.fused.clone()).is_some() => None,
             Ok(o) => {
                 let (w, g) = (String::from_utf8_lossy(&self.want).into_owned(), String::from_utf8_lossy(&o).into_owned());
                 let d = w.lines().zip(g.lines()).find(|(a, b)| a != b);

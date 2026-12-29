@@ -13,7 +13,7 @@ local_jobs=${LOCAL-4}
 far=.cache/zeus-fuzz # everything there, nothing elsewhere
 
 cargo build -q --release --manifest-path bench/runner/Cargo.toml --target-dir target/bench/runner || exit 1
-zeus=${ZEUS:-$(ls -t target/release/zeus target/fast/zeus 2>/dev/null | head -1)}
+zeus=${ZEUS:-$(ls -t target/{,coord/}{release,fast}/zeus 2>/dev/null | head -1)}
 [ -x "$zeus" ] || { echo "no zeus binary: build it or set ZEUS=path" >&2; exit 1; }
 # A frozen copy: the binary may be rebuilt while this runs.
 pack="$root/target/bench/fuzz/pack-$$"
@@ -40,14 +40,14 @@ work_on() {
   fi
   tar -C "$pack" -c zeus fuzz | on "$h" "cd ~/$far && rm -rf new && mkdir new && tar -x -C new" || return
   # One run at a time on a machine; the oldest priority, eight processes at most.
-  on "$h" "cd ~/$far && exec 9> lock && { flock -n 9 || { echo busy with another run; exit 9; }; } && mv -f new/zeus new/fuzz . && rm -rf out && mkdir out && ZEUS_ROOT=\$PWD ZEUS=\$PWD/zeus nice -n 19 ./fuzz run --time $seconds --jobs 8 --out \$PWD/out $*" 2>&1 | sed "s/^/$h | /"
+  on "$h" "cd ~/$far && exec 9> lock && { flock -n 9 || { echo busy with another run; exit 9; }; } && mv -f new/zeus new/fuzz . && rm -rf out && mkdir out && ZEUS_ROOT=\$PWD ZEUS=\$PWD/zeus nice -n 19 ./fuzz run --time $seconds --jobs 8 --out \$PWD/out $*" 2>&1 | sed -u "s/^/$h | /"
   on "$h" "cd ~/$far && [ -d out ] && tar -c -C out . && rm -rf out target/bench/fuzz" | tar -x -C tests/fuzz 2>/dev/null
 }
 
 before=$(ls tests/fuzz | wc -l)
 for h in $hosts; do work_on "$h" "$@" & done
 if [ "$local_jobs" -gt 0 ]; then
-  ZEUS_ROOT="$root" ZEUS="$pack/zeus" nice -n 19 "$pack/fuzz" run --time "$seconds" --jobs "$local_jobs" "$@" 2>&1 | sed 's/^/here | /' &
+  ZEUS_ROOT="$root" ZEUS="$pack/zeus" nice -n 19 "$pack/fuzz" run --time "$seconds" --jobs "$local_jobs" "$@" 2>&1 | sed -u 's/^/here | /' &
 fi
 wait
 echo "$(($(ls tests/fuzz | wc -l) - before)) new files in tests/fuzz/"

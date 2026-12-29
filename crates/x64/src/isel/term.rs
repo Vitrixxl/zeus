@@ -94,7 +94,10 @@ impl Isel<'_> {
                 self.end(after, Term::Jmp, &[(self.s.mb[ok.ix()], 1.0, oa)]);
                 let regs = self.result_mask(t)?;
                 self.s.blocks[after as usize].live_in = regs;
-                let lp = self.f.first_non_phi(pad);
+                let mut lp = self.f.first(pad);
+                while self.f.op(lp) == Op::Phi {
+                    lp = self.f.next(lp);
+                }
                 if self.f.op(lp) != Op::LandingPad {
                     return Err("x64: unwind destination without a landing pad".into());
                 }

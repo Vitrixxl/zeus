@@ -441,9 +441,6 @@ impl Gen {
             });
         }
         for mask in [3u32, 0x3fc, 0x204, 0x1f8, 0x207, 0x200, 0x60, 1, 2, 0x90, 0x108, 0x3c, 0x2a5] {
-            if wide && matches!(mask, 1 | 2 | 0x90 | 0x108 | 0x3c | 0x2a5) {
-                continue;
-            }
             self.result(format!("is.fpclass {ty} {mask:#x}"), b1, |g| {
                 let x = g.load(t, 0);
                 g.call(&b1.name(), &format!("llvm.is.fpclass.{}", t.suffix()), &[(ty.clone(), x), ("i32".into(), mask.to_string())])
@@ -807,4 +804,166 @@ pub fn all() -> Vec<(String, Vec<String>)> {
     group(&mut |g| g.bitcasts());
     group(&mut |g| g.others());
     groups
+}
+
+/// A call and the function it calls: argument types, result, C type letters for variable arguments.
+pub struct Call {
+    /// `define void @F_n(ptr %o, ptr %i)` around the call, and the declaration of what it calls.
+    pub caller: String,
+    /// `define R @C_n(...)`: stores its arguments, returns something from memory.
+    pub callee: String,
+}
+
+/// Types that need care when passed: (text, pieces that can be stored one by one).
+const PASSED: [(&str, &[(&str, T)]); 34] = {
+    const fn s(e: E) -> T {
+        T { n: 0, e }
+    }
+    const fn v(n: u32, e: E) -> T {
+        T { n, e }
+    }
+    [
+        ("i32", &[("", s(I(32)))]),
+        ("i64", &[("", s(I(64)))]),
+        ("ptr", &[("ptr", s(I(64)))]),
+        ("i8", &[("", s(I(8)))]),
+        ("i1", &[("", s(I(1)))]),
+        ("i24", &[("", s(I(24)))]),
+        ("i33", &[("", s(I(33)))]),
+        ("i128", &[("", s(I(128)))]),
+        ("i128", &[("", s(I(128)))]),
+        ("i96", &[("", s(I(96)))]),
+        ("half", &[("", s(Half))]),
+        ("bfloat", &[("", s(Bf))]),
+        ("float", &[("", s(F32))]),
+        ("double", &[("", s(F64))]),
+        ("x86_fp80", &[("", s(F80))]),
+        ("fp128", &[("", s(F128))]),
+        ("<2 x float>", &[("", v(2, F32))]),
+        ("<3 x float>", &[("", v(3, F32))]),
+        ("<4 x i1>", &[("", v(4, I(1)))]),
+        ("<2 x i1>", &[("", v(2, I(1)))]),
+        ("<16 x i1>", &[("", v(16, I(1)))]),
+        ("<8 x i8>", &[("", v(8, I(8)))]),
+        ("<2 x i32>", &[("", v(2, I(32)))]),
+        ("<4 x i32>", &[("", v(4, I(32)))]),
+        ("<8 x i32>", &[("", v(8, I(32)))]),
+        ("<8 x float>", &[("", v(8, F32))]),
+        ("<8 x i64>", &[("", v(8, I(64)))]),
+        ("<1 x i64>", &[("", v(1, I(64)))]),
+        ("<4 x half>", &[("", v(4, Half))]),
+        ("<2 x i128>", &[("", v(2, I(128)))]),
+        ("{ i64, i32 }", &[("0", s(I(64))), ("1", s(I(32)))]),
+        ("[2 x double]", &[("0", s(F64)), ("1", s(F64))]),
+        ("{ i128, i8 }", &[("0", s(I(128))), ("1", s(I(8)))]),
+        ("{ { float, i64 }, <2 x float> }", &[("0, 0", s(F32)), ("0, 1", s(I(64))), ("1", v(2, F32))]),
+    ]
+};
+/// Results that do not fit in registers.
+const LARGE: [(&str, &[(&str, T)]); 3] = [
+    ("{ i64, i64, i64, i64 }", &[("0", T { n: 0, e: I(64) }), ("1", T { n: 0, e: I(64) }), ("2", T { n: 0, e: I(64) }), ("3", T { n: 0, e: I(64) })]),
+    ("<16 x i64>", &[("", T { n: 16, e: I(64) })]),
+    ("{ fp128, fp128, fp128 }", &[("0", T { n: 0, e: F128 }), ("1", T { n: 0, e: F128 }), ("2", T { n: 0, e: F128 })]),
+];
+
+type Passed = (&'static str, &'static [(&'static str, T)]);
+
+impl Gen {
+    fn read(&mut self, (ty, parts): Passed, at: u32) -> String {
+        if parts[0].0.is_empty() {
+            return self.load(parts[0].1, at);
+        }
+        if ty == "ptr" {
+            let x = self.load(parts[0].1, at);
+            return self.i(format!("inttoptr i64 {x} to ptr"));
+        }
+        let mut x = "poison".to_string();
+        for (k, (path, t)) in parts.iter().enumerate() {
+            let f = self.load(*t, at + 32 * k as u32);
+            x = self.i(format!("insertvalue {ty} {x}, {} {f}, {path}", t.name()));
+        }
+        x
+    }
+    fn write(&mut self, (ty, parts): Passed, x: &str, at: u32) {
+        if ty == "ptr" {
+            let y = self.i(format!("ptrtoint ptr {x} to i64"));
+            return self.store(parts[0].1, &y, at);
+        }
+        for (k, (path, t)) in parts.iter().enumerate() {
+            let f = if path.is_empty() { x.to_string() } else { self.i(format!("extractvalue {ty} {x}, {path}")) };
+            self.store(*t, &f, at + 32 * k as u32);
+        }
+    }
+}
+
+/// Calls with random signatures. Arguments are written from out + 256, 128 bytes each.
+pub fn calls(count: usize, seed: u64) -> (Vec<Call>, Vec<String>) {
+    let mut rng = Rng(seed);
+    let (mut out, mut names) = (Vec::new(), Vec::new());
+    for n in 0..count {
+        let args: Vec<Passed> = (0..1 + rng.below(9)).map(|_| PASSED[rng.below(34) as usize]).collect();
+        let ret = if rng.below(8) == 0 { LARGE[rng.below(3) as usize] } else { PASSED[rng.below(34) as usize] };
+        let attr = |a: &Passed| match a.0 {
+            "i1" | "i8" => format!("{} zeroext", a.0),
+            "i24" => "i24 signext".into(),
+            t => t.to_string(),
+        };
+        let types: Vec<String> = args.iter().map(attr).collect();
+        names.push(format!("{} ({})", ret.0, types.join(", ")));
+        let decl = format!("{} @C_{n}(ptr, ptr{})", ret.0, types.iter().map(|t| format!(", {t}")).collect::<String>());
+        // The function called.
+        let mut g = Gen::new(1);
+        let params: String = types.iter().enumerate().map(|(k, t)| format!(", {t} %a{k}")).collect();
+        g.out = format!("define {} @C_{n}(ptr %o, ptr %i{params}) {{\n", ret.0);
+        for (k, a) in args.iter().enumerate() {
+            g.write(*a, &format!("%a{k}"), 256 + 128 * k as u32);
+        }
+        let r = g.read(ret, 0);
+        g.line(format!("ret {} {r}\n}}", ret.0));
+        let callee = g.text();
+        // The caller, through an invoke half of the time.
+        let invoke = n % 2 == 1;
+        let mut g = Gen::new(1);
+        g.out = format!("define void @F_{n}(ptr %o, ptr %i) {}{{\n", if invoke { "personality ptr @__gxx_personality_v0 " } else { "" });
+        let vals: Vec<String> = args.iter().enumerate().map(|(k, a)| g.read(*a, 128 + 128 * k as u32)).collect();
+        let list: String = types.iter().zip(&vals).map(|(t, v)| format!(", {t} {v}")).collect();
+        let call = format!("{} @C_{n}(ptr %o, ptr %i{list})", ret.0);
+        let r = if invoke {
+            let c = g.load(I1, 1900);
+            g.line(format!("br i1 {c}, label %go, label %other\ngo:"));
+            let r = g.i(format!("invoke {call} to label %ok unwind label %bad"));
+            g.line("br label %ok\nbad:\n %l = landingpad { ptr, i32 } cleanup\n resume { ptr, i32 } %l\nok:".replace("br label %ok\n", ""));
+            // Another way into the block after the call.
+            let p = g.i(format!("phi {} [ {r}, %go ], [ zeroinitializer, %other ]", ret.0));
+            g.write(ret, &p, 0);
+            g.line("ret void\nother:\n br label %ok".into());
+            String::new()
+        } else {
+            g.i(format!("call {call}"))
+        };
+        if !invoke {
+            g.write(ret, &r, 0);
+            g.line("ret void".into());
+        }
+        g.out += "}\n";
+        out.push(Call { caller: format!("{}declare {decl}\n", g.text()), callee });
+    }
+    (out, names)
+}
+
+/// Calls of the C function `va_take(ptr out, ptr format, ...)`.
+pub fn variadic(count: usize) -> (String, Vec<String>) {
+    let mut g = Gen::new(5);
+    let list = [('i', t(0, I(32))), ('l', t(0, I(64))), ('q', t(0, I(128))), ('d', t(0, F64)), ('v', t(4, F32)), ('x', t(0, F80)), ('q', t(0, I(128)))];
+    let mut formats = String::new();
+    for n in 0..count {
+        let args: Vec<(char, T)> = (0..1 + g.rng.below(12)).map(|_| list[g.rng.below(7) as usize]).collect();
+        let text: String = args.iter().map(|a| a.0).collect();
+        formats += &format!("@fmt{n} = private constant [{} x i8] c\"{text}\\00\"\n", text.len() + 1);
+        g.case(format!("va_take {text}"), |g| {
+            let vals: Vec<String> = args.iter().enumerate().map(|(k, a)| format!(", {} {}", a.1.name(), g.load(a.1, 64 * k as u32))).map(|s| s).collect();
+            g.line(format!("call void (ptr, ptr, ...) @va_take(ptr %o, ptr @fmt{n}{})", vals.concat()));
+        });
+    }
+    (g.text() + &formats + "declare void @va_take(ptr, ptr, ...)\n", g.names)
 }

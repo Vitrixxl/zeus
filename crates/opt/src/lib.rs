@@ -4,6 +4,8 @@ pub mod bits;
 pub mod clean;
 pub mod combine;
 pub mod dce;
+pub mod dse;
+pub mod flow;
 pub mod fold;
 pub mod fwd;
 pub mod libc;
@@ -44,9 +46,13 @@ pub struct Opt {
     clean: clean::Clean,
     combine: combine::Combine,
     threader: thread::Threader,
+    flow: flow::Flow,
+    dse: dse::Dse,
     uses: Vec<u32>,
     stack: Vec<Val>,
     cfg: Cfg,
+    alias: alias::Alias,
+    libs: libc::Libs,
     /// Fill `times`.
     pub timing: bool,
     /// Print the function after each step.
@@ -91,15 +97,31 @@ impl Opt {
         }
         self.step("clean", ctx, f, |o, f| o.clean.run(f));
         self.step("sroa", ctx, f, |o, f| o.split_allocas(ctx, f));
-        let opt = combine::Options { last: phase == Phase::Late };
+        let opt = combine::Options { last: phase == Phase::Late, partial: phase != Phase::Early };
         self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 3, &mut o.clean));
-        if self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f)) {
+        if phase != Phase::Early {
+            self.step("dse", ctx, f, |o, f| o.dead_stores(ctx, f));
+        }
+        for round in 0..2 {
+            let last = phase == Phase::Late && round == 1;
+            let mut changed = self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f));
+            changed |= self.step("flow", ctx, f, |o, f| o.flow.run(ctx, f, last));
+            if !changed {
+                break;
+            }
             self.step("clean", ctx, f, |o, f| o.clean.run(f));
             self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 2, &mut o.clean));
         }
         self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
         self.step("clean", ctx, f, |o, f| o.clean.run(f));
-        Vec::new()
+        self.flow.take_tables()
+    }
+
+    fn dead_stores(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
+        self.cfg.compute(f);
+        self.alias.compute(ctx, f, &self.cfg);
+        self.libs.update(ctx);
+        self.dse.run(ctx, f, &self.cfg, &self.alias, &self.libs)
     }
 
     fn split_allocas(&mut self, ctx: &Ctx, f: &mut Func) -> bool {

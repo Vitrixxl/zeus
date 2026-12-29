@@ -80,7 +80,10 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
         reserved |= 1 << 5;
     }
     l.build(m, reserved, None);
-    l.budget(m, reserved);
+    let entry = m.blocks[0].freq;
+    let frame = wrap::early(m, l);
+    let cost = frame.as_ref().map_or(2.0 * entry, |f| f.1);
+    l.budget(m, reserved, cost, frame.as_ref().map(|f| &f.0[..]));
     s.spill.active = false;
     if l.min_room[0] < 0 || l.min_room[1] < 0 {
         spill::loop_room(m, l);
@@ -91,8 +94,7 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
         }
     }
     let sp = s.spill.active.then_some(&s.spill);
-    let entry = m.blocks[0].freq;
-    s.color.run(m, l, 2.0 * entry)?;
+    s.color.run(m, l, cost)?;
     if let Some(t) = &mut s.text {
         dump::machine(t, "colored", m, Some(&s.color));
     }

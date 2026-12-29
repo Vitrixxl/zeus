@@ -12,7 +12,7 @@ clang -O3 $flags "$c" -o "$t/o3" -lm &
 clang -O3 $flags -march=x86-64-v3 "$c" -o "$t/native" -lm &
 clang -O2 $flags -Xclang -disable-llvm-passes -emit-llvm -c "$c" -o "$t/raw.bc" || exit 1
 opt "-passes=default<O2>" -vectorize-loops=false -vectorize-slp=false -interleave-loops=false ${UNROLL:--disable-loop-unrolling} \
-  -disable-loop-idiom-memset -disable-loop-idiom-memcpy "$t/raw.bc" -S -o "$t/ref.ll" || exit 1
+  -disable-loop-idiom-memset -disable-loop-idiom-memcpy -runtime-check-per-loop-load-elim=0 "$t/raw.bc" -S -o "$t/ref.ll" || exit 1
 # Until the reader takes flags in this order (tests/ll/uitofp_fast_nneg.ll).
 sed -i "s/uitofp contract nneg/uitofp contract/" "$t/ref.ll"
 (llc -O2 -relocation-model=pic -filetype=obj "$t/ref.ll" -o "$t/ref.o" && clang "$t/ref.o" -o "$t/ref" -lm) &

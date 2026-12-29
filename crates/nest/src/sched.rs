@@ -196,6 +196,10 @@ impl<'a> Estimator<'a> {
                     return NEVER as f64;
                 }
                 todo.push((n.args[0], if vector && way != Way::Each { 1 } else { 2 }));
+                if quiet && self.moves.partner(w, nodes).is_none() {
+                    // Only the last one counts.
+                    continue;
+                }
                 if quiet {
                     // Runs through the loop as a sum.
                     if let Some(l) = self.moves.partner(w, nodes) {
@@ -244,10 +248,13 @@ impl<'a> Estimator<'a> {
         }
         for (k, r) in nest.loops[m as usize].recs.iter().enumerate() {
             let red = self.moves.reds[m as usize][k];
+            todo.push((r.next, 1));
+            if r.last {
+                continue;
+            }
             if vf > 1 && vloop == m && red.is_none() {
                 return NEVER as f64;
             }
-            todo.push((r.next, 1));
             let ty = nest.nodes[r.node as usize].ty;
             let around = nest.nodes[r.node as usize].vary & !bit(m);
             let parts = if red.is_some() { m_width as i32 / if vloop == m { vf as i32 } else { 1 } } else { 1 };
@@ -644,9 +651,9 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<(SLoop, f64)> {
         // Loops inside must run as many times for all copies, and recurrences go through them in order.
         let uniform = holds.iter().all(|&c| {
             let t = &nest.loops[c as usize].trip;
-            !t.num.has(lp.atom) && t.test.as_ref().is_none_or(|x| !x.1.has(lp.atom) && !x.2.has(lp.atom)) && nest.loops[c as usize].pred == NOR
+            !t.num.has(lp.atom) && t.test.as_ref().is_none_or(|x| !x.1.has(lp.atom) && !x.2.has(lp.atom)) && nest.node(nest.loops[c as usize].pred).is_none_or(|p| p.vary >> l & 1 == 0)
         });
-        if !uniform || holds.is_empty() && false || !lp.recs.is_empty() {
+        if !uniform || lp.recs.iter().any(|r| !r.last) {
             continue;
         }
         let max = lp.trip.exact.map_or(16, |n| n.min(16)) as u32;
@@ -749,7 +756,7 @@ pub fn calm(f: &Func, nest: &Nest, polys: &Polys, cost: Cost, deps: &Deps) -> Ve
             let mut own = w.steps.iter().enumerate().fold(0, |m, (l, s)| if *s == Some(0) { m } else { m | 1 << l });
             // Not read at all when a loop around it does not run: it cannot leave that loop.
             for l in chain(nest, n.home) {
-                if !nest.loops[l as usize].trip.nonzero {
+                if !nest.loops[l as usize].trip.nonzero || nest.loops[l as usize].pred != NOR {
                     own |= 1 << l;
                 }
             }

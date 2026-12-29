@@ -103,7 +103,8 @@ pub fn zeus() -> Option<PathBuf> {
         if let Some(f) = std::env::var_os("ZEUS") {
             return Some(PathBuf::from(f));
         }
-        ["release", "fast"]
+        // `coord` is where the coordinator builds.
+        ["release", "fast", "coord/release", "coord/fast"]
             .iter()
             .map(|d| root().join("target").join(d).join("zeus"))
             .filter(|p| p.exists())
@@ -126,6 +127,7 @@ pub fn config(s: &str) -> Result<Config, String> {
     };
     let kind = match s {
         "O0" | "O1" | "O2" | "O3" | "Os" => clang(&format!("-{s}"), false, false, false),
+        "O0-native" | "O1-native" => clang(&format!("-{}", &s[..2]), true, false, false),
         "native" => clang("-O3", true, false, false),
         "lto" => clang("-O3", false, true, false),
         "lto-native" => clang("-O3", true, true, false),
@@ -160,7 +162,7 @@ pub struct Built {
 }
 
 /// Bitcode without the processor written in its attributes, so that -march=native applies.
-fn unpinned(bc: &Path) -> Result<PathBuf, String> {
+pub fn unpinned(bc: &Path) -> Result<PathBuf, String> {
     let out = bc.with_extension("any.bc");
     if out.exists() {
         return Ok(out);
@@ -387,6 +389,30 @@ fn link(p: &Program, bc: &Bitcode, objs: &[PathBuf], exe: &Path, extra: &[OsStri
     if o.code != 0 { Err(fail("link", &o)) } else { Ok(o.cpu) }
 }
 
+/// Whether this configuration may fuse multiplications and additions, which changes the last digits legitimately.
+pub fn may_fuse(c: &Config) -> bool {
+    match &c.kind {
+        Kind::Clang { native, .. } => *native,
+        Kind::Command(v) => v.iter().any(|x| ["-march=", "-mcpu=", "-mattr="].iter().any(|k| x.starts_with(k)) && !x.ends_with("=x86-64")),
+    }
+}
+
+/// How an output of this configuration can be accepted: `Some("")` = as clang -O0's, `Some(why)` = only as FMA allows.
+/// `fused` gives clang's own outputs with FMA, computed when needed.
+pub fn accept(c: &Config, want: &[u8], got: &[u8], tol: f64, fused: impl Fn() -> Vec<Vec<u8>>) -> Option<&'static str> {
+    if crate::same_output(want, got, tol) {
+        return Some("");
+    }
+    if !may_fuse(c) {
+        return None;
+    }
+    if crate::same_but_rounding(want, got, tol) {
+        return Some("last digits differ, as FMA allows");
+    }
+    let near = |f: &Vec<u8>| crate::same_output(f, got, tol) || crate::same_but_rounding(f, got, tol);
+    fused().iter().any(near).then_some("equal to clang -O0, -O1 or -O3 with -march=native, not to -O0 without FMA")
+}
+
 /// A directory to run in, with the program's data files.
 pub fn scratch(p: &Program, under: &Path) -> PathBuf {
     let d = under.join("run");
@@ -424,17 +450,27 @@ pub fn output(p: &Program, o: &Outcome) -> Vec<u8> {
 
 /// Output of the program compiled by `clang -O0` from the same bitcode, kept once known.
 pub fn reference(p: &Program, bc: &Bitcode) -> Result<Vec<u8>, String> {
-    let key = hash(format!("{FORMAT}{:x}{:?}{:?}{:?}{:?}", bc.key, p.args, p.stdin, p.files, p.drop).as_bytes()) as u64;
+    reference_by(p, bc, "O0")
+}
+
+/// Outputs of clang with FMA: what a configuration that fuses may give too.
+pub fn fused_references(p: &Program, bc: &Bitcode) -> Vec<Vec<u8>> {
+    ["O0-native", "O1-native", "native"].iter().filter_map(|c| reference_by(p, bc, c).ok()).collect()
+}
+
+fn reference_by(p: &Program, bc: &Bitcode, by: &str) -> Result<Vec<u8>, String> {
+    let salt = if by == "O0" { "" } else { by };
+    let key = hash(format!("{salt}{FORMAT}{:x}{:?}{:?}{:?}{:?}", bc.key, p.args, p.stdin, p.files, p.drop).as_bytes()) as u64;
     let f = work().join("ref").join(format!("{}-{key:016x}", p.name));
     if let Ok(d) = std::fs::read(&f) {
         return Ok(d);
     }
-    let b = build(p, bc, &config("O0")?, false)?;
+    let b = build(p, bc, &config(by)?, false)?;
     let mut r = command(p, &b.exe, &scratch(p, b.exe.parent().unwrap()));
     r.limit = 120;
     let o = r.go();
     if o.code < 0 {
-        return Err(fail("reference run (clang -O0)", &o));
+        return Err(fail(&format!("reference run (clang -{by})"), &o));
     }
     let v = output(p, &o);
     mkdir(&work().join("ref"));

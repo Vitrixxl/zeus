@@ -2,7 +2,7 @@
 use crate::cost::Cost;
 use crate::emit::{Copy4, Gen, Way};
 use crate::leaf::{across, combine, split_edge};
-use crate::lift::{Kind, NOR, Nest, Rec, outer};
+use crate::lift::{Kind, NOR, Nest, R, Rec, outer};
 use crate::order::{Bounds, Deps, SLoop, Sched};
 use crate::poly::{Poly, Polys};
 use crate::sched::{Moves, way};
@@ -253,28 +253,51 @@ impl Weave<'_> {
         let count = self.g.count(s.l, &START);
         let known = self.g.f.as_iconst(count);
         let edges = !s.before.is_empty() || !s.after.is_empty();
+        // Recurrences as scalars, or as lanes of a loop outside.
+        let lanes_outside = s.vf > 1 && s.vloop != s.l && s.vloop != u32::MAX;
+        self.lanes(s.vloop, if lanes_outside { s.vf } else { 1 });
+        let around = self.copies(s.vloop, if lanes_outside { s.vf } else { 1 });
+        // First values, one for each copy of the loops around. Those read just before the loop have to wait.
+        let mut sums: Vec<Sum> = Vec::new();
+        for (k, r) in lp.recs.iter().enumerate() {
+            let vary = nest.nodes[r.node as usize].vary & !(1 << s.l);
+            let vector = lanes_outside && vary >> s.vloop & 1 != 0;
+            let late = r.last || depends(nest, r.init, &s.before);
+            for copy in self.unique(&around, vary) {
+                let val = match (late, vector) {
+                    (true, _) => Val::NONE,
+                    (_, true) => self.g.vector(r.init, copy),
+                    _ => self.g.scalar(r.init, copy),
+                };
+                sums.push(Sum { rec: k as u32, copy, vector, val });
+            }
+        }
+        let first: Vec<Val> = sums.iter().map(|x| x.val).collect();
         // Everything that depends on the loop running at all goes under one test.
-        let test = if edges && !lp.trip.nonzero {
+        let some = (edges && !lp.trip.nonzero).then(|| {
             let zero = self.g.f.iconst(Ty::I64, 0);
-            let some = self.g.icmp(IPred::Ne, count, zero);
-            Some(self.g.guard(some))
-        } else {
-            None
+            self.g.icmp(IPred::Ne, count, zero)
+        });
+        // And what comes under a condition of its own.
+        let on = (lp.pred != NOR).then(|| self.g.scalar(lp.pred, START));
+        let test = match (on, some) {
+            (Some(a), Some(b)) => Some(self.g.here(Inst::bin(Op::And, Ty::I1, a, b))),
+            (a, b) => a.or(b),
         };
+        let test = test.map(|t| self.g.split(t));
         if edges {
             self.lanes(s.edge.0, s.edge.1);
             self.slots.clear();
             self.region(None, &s.before);
             self.flush(|_| true);
             self.slots.clear();
-            // What was just read is not there on the other side of the test.
-            if test.is_some() {
-                self.g.levels.last_mut().unwrap().seal();
+            self.lanes(s.vloop, if lanes_outside { s.vf } else { 1 });
+            for x in sums.iter_mut().filter(|x| x.val.is_none() && !lp.recs[x.rec as usize].last) {
+                let init = lp.recs[x.rec as usize].init;
+                x.val = if x.vector { self.g.vector(init, x.copy) } else { self.g.scalar(init, x.copy) };
             }
         }
-        let sure_runs = lp.trip.nonzero || test.is_some();
-        // Recurrences as scalars, or as lanes of a loop outside.
-        let lanes_outside = s.vf > 1 && s.vloop != s.l && s.vloop != u32::MAX;
+        let sure_runs = lp.trip.nonzero || edges && test.is_some();
         let mut steps: Vec<SLoop> = vec![s.clone()];
         if s.width > 1 {
             let vf = lanes_along(s, s.l);
@@ -288,19 +311,6 @@ impl Weave<'_> {
             crate::sched::narrow(&mut t, s.l);
             steps.push(t);
         }
-        // First values, one for each copy of the loops around.
-        self.lanes(s.vloop, if lanes_outside { s.vf } else { 1 });
-        let around = self.copies(s.vloop, if lanes_outside { s.vf } else { 1 });
-        let mut sums: Vec<Sum> = Vec::new();
-        for (k, r) in lp.recs.iter().enumerate() {
-            let vary = nest.nodes[r.node as usize].vary & !(1 << s.l);
-            let vector = lanes_outside && vary >> s.vloop & 1 != 0;
-            for copy in self.unique(&around, vary) {
-                let val = if vector { self.g.vector(r.init, copy) } else { self.g.scalar(r.init, copy) };
-                sums.push(Sum { rec: k as u32, copy, vector, val });
-            }
-        }
-        let first: Vec<Val> = sums.iter().map(|x| x.val).collect();
         let mut at = self.g.f.iconst(Ty::I64, 0);
         for (i, t) in steps.iter().enumerate() {
             // Turns of `width` from `at`.
@@ -333,7 +343,8 @@ impl Weave<'_> {
                 // What recurrences are worth, whether it ran or not.
                 for (x, y) in sums.iter_mut().zip(after) {
                     let ty = self.g.f.ty(y.val);
-                    let i = self.g.f.phi(ty, &[(x.val, from), (y.val, inside)]);
+                    let old = if x.val.is_none() { self.g.f.poison(ty) } else { x.val };
+                    let i = self.g.f.phi(ty, &[(old, from), (y.val, inside)]);
                     let cur = self.g.cur;
                     x.val = self.g.f.push(cur, i);
                 }
@@ -342,7 +353,7 @@ impl Weave<'_> {
         }
         let publish = |w: &mut Self, sums: &[Sum]| {
             w.lanes(s.vloop, if lanes_outside { s.vf } else { 1 });
-            for x in sums {
+            for x in sums.iter().filter(|x| x.val.is_some()) {
                 if let Some(n) = w.out_node(s.l, x.rec) {
                     w.g.define(n, x.copy, x.vector, x.val);
                 }
@@ -356,19 +367,17 @@ impl Weave<'_> {
             self.flush(|_| true);
             self.slots.clear();
         }
-        if let Some(from) = test {
-            let inside = self.g.join(from);
-            // Results of the loop, or what they were before when that is known without running it.
+        if let Some(test) = test {
+            let from = test.0;
+            let inside = self.g.rejoin(test);
+            // Results of the loop, or what they were before it when that is known without running it.
             for (x, old) in sums.iter_mut().zip(first) {
                 let ty = self.g.f.ty(x.val);
-                let init = lp.recs[x.rec as usize].init;
-                let read = nest.node(init).is_some_and(|n| n.kind == Kind::Load);
-                let other = if read { self.g.f.poison(ty) } else { old };
+                let other = if old.is_none() { self.g.f.poison(ty) } else { old };
                 let i = self.g.f.phi(ty, &[(other, from), (x.val, inside)]);
                 let cur = self.g.cur;
                 x.val = self.g.f.push(cur, i);
             }
-            self.g.unseal();
             publish(self, &sums);
         }
     }
@@ -392,6 +401,10 @@ impl Weave<'_> {
         let mut firsts: Vec<Vec<Val>> = Vec::new();
         for x in starts {
             let (k, v) = (x.rec, x.val);
+            if recs[k as usize].last {
+                firsts.push(Vec::new());
+                continue;
+            }
             let n = parts(k);
             let mut f = vec![v];
             if n > 1 || own {
@@ -463,6 +476,18 @@ impl Weave<'_> {
                 Sched::Loop(c) => self.run(c, depth + 1),
             }
         }
+        // Places written at each turn and never read: only the last value goes there, after the loop.
+        let mut sunk: Vec<Slot> = Vec::new();
+        if leaf {
+            let mut i = 0;
+            while i < self.slots.len() {
+                let once = self.slots[i].late.is_some_and(|id| {
+                    let w = self.moves.walk(id).unwrap();
+                    self.slots[i].kept.is_none() && s.body.iter().all(|b| matches!(b, Sched::Nodes(n) if self.moves.stays(nest, w, l, n, self.deps)))
+                });
+                if once { sunk.push(self.slots.remove(i)) } else { i += 1 }
+            }
+        }
         self.flush(|s| s.kept.is_none());
 
         // Next values.
@@ -470,6 +495,16 @@ impl Weave<'_> {
         let mut nexts: Vec<Vec<Val>> = Vec::new();
         for (i, x) in starts.iter().enumerate() {
             let r = &recs[x.rec as usize];
+            if r.last {
+                // The last copy, in lanes when that is how it was made.
+                let mut c = x.copy;
+                if let Some(d) = me {
+                    c[d] = (s.width - if own { s.vf } else { 1 }) as u16;
+                }
+                let v = if x.vector || own { self.g.vector(r.next, c) } else { self.g.scalar(r.next, c) };
+                nexts.push(vec![v]);
+                continue;
+            }
             let n = phis[i].len() as u32;
             let mut out = Vec::new();
             for u in 0..n {
@@ -494,6 +529,9 @@ impl Weave<'_> {
             self.g.dims.pop();
         }
         self.g.close(more);
+        self.slots = sunk;
+        self.flush(|_| true);
+        self.slots.clear();
         // What stayed in registers goes back.
         for k in kept {
             if k.late.is_some() {
@@ -505,7 +543,13 @@ impl Weave<'_> {
         let mut outs = Vec::new();
         for (i, x) in starts.iter().enumerate() {
             let mut v = nexts[i].clone();
-            if v.len() > 1 || own {
+            if recs[x.rec as usize].last {
+                if own {
+                    let lane = self.g.f.iconst(Ty::I32, s.vf as u64 - 1);
+                    let ty = self.g.f.ty(v[0]).scalar();
+                    v[0] = self.g.here(Inst::new(Op::ExtractElt, ty, v[0].0, lane.0, 0));
+                }
+            } else if v.len() > 1 || own {
                 let r = red(x.rec).unwrap();
                 while v.len() > 1 {
                     v = v.chunks(2).map(|c| if c.len() == 2 { combine(&mut self.g, &r, c[0], c[1]) } else { c[0] }).collect();
@@ -814,6 +858,11 @@ impl Weave<'_> {
             }
         }
     }
+}
+
+/// Does this value come from one of these loads?
+fn depends(nest: &Nest, r: R, on: &[u32]) -> bool {
+    on.contains(&r) || nest.node(r).is_some_and(|n| n.kind == Kind::Op && n.args.iter().any(|&a| a != NOR && depends(nest, a, on)))
 }
 
 /// Lanes some code in `s` takes along `l`.

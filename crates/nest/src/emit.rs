@@ -62,14 +62,8 @@ pub struct Level {
     phis: Vec<(Val, Val)>,
     /// Block that enters it.
     pre: Block,
-    /// Values made for this level since then are not known everywhere after it.
-    sealed: Option<usize>,
-}
-
-impl Level {
-    pub fn seal(&mut self) {
-        self.sealed = Some(0);
-    }
+    /// Sums made, in order.
+    log: Vec<Poly>,
 }
 
 /// Node, copy, and form: 0 for a scalar, `1 + dimension of the lanes | log2(lanes) << 3` for a vector.
@@ -149,7 +143,7 @@ impl<'a> Gen<'a> {
             made: Vec::new(),
             phis: Vec::new(),
             pre: Block::NONE,
-            sealed: None,
+            log: Vec::new(),
         });
         self.sums.push(Map::default());
         self.cur = b;
@@ -182,7 +176,7 @@ impl<'a> Gen<'a> {
             made: Vec::new(),
             phis: vec![(phi, next)],
             pre,
-            sealed: None,
+            log: Vec::new(),
         });
         self.f.insts[phi.ix()].a = start.0;
         self.sums.push(Map::default());
@@ -195,6 +189,23 @@ impl<'a> Gen<'a> {
         self.levels.last_mut().unwrap().gate = gate;
         self.cur = yes;
         from
+    }
+    /// Like `guard`, for code of the current level itself: what it makes is forgotten by `rejoin`.
+    pub fn split(&mut self, cond: Val) -> (Block, usize, usize) {
+        let from = self.guard(cond);
+        let lv = self.levels.last_mut().unwrap();
+        lv.gate = Val::NONE;
+        (from, lv.made.len(), lv.log.len())
+    }
+    pub fn rejoin(&mut self, (from, made, log): (Block, usize, usize)) -> Block {
+        let lv = self.levels.last_mut().unwrap();
+        for k in lv.made.drain(made..) {
+            self.cache.remove(&k);
+        }
+        for p in lv.log.drain(log..) {
+            self.sums.last_mut().unwrap().remove(&p);
+        }
+        self.join(from)
     }
     /// Ends what `guard` started. Gives the block that comes from the guarded code; both meet in the new current block.
     pub fn join(&mut self, from: Block) -> Block {
@@ -375,6 +386,7 @@ impl<'a> Gen<'a> {
                 }
                 let w = self.put(level, Inst::un(if e == Ext::S { Op::SExt } else { Op::ZExt }, Ty::I64, x));
                 if c == [0; 4] {
+                    self.levels[level].log.push(key.clone());
                     self.sums[level].insert(key, w);
                 }
                 w
@@ -453,6 +465,7 @@ impl<'a> Gen<'a> {
             acc = self.add_mul(level, acc, x, &coef, c);
         }
         if shared {
+            self.levels[level].log.push(body.clone());
             self.sums[level].insert(body, acc);
         }
         (acc, k)

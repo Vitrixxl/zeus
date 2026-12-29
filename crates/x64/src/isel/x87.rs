@@ -75,6 +75,37 @@ impl Isel<'_> {
     pub(super) fn x87_pop(&mut self, a: Addr) {
         self.x87_mem(X87m::Fstp80, a);
     }
+    /// Operand of inline assembly: any float type.
+    pub(super) fn x87_push_any(&mut self, v: Val) -> Res {
+        let ty = self.f.ty(v);
+        if ty == Ty::F80 {
+            return self.x87_push(v);
+        }
+        let t = self.x87_temp();
+        let a = self.reg(v)?;
+        let l = self.load_op(ty, true);
+        self.emit(MInst { op: O::v(Shape::Store, l.op.vop()), ..l }.a(a).mem(t));
+        self.x87_mem(if ty == Ty::F32 { X87m::Fld32 } else { X87m::Fld64 }, t);
+        Ok(())
+    }
+    pub(super) fn x87_asm_result(&mut self, v: Val, field: u32, ty: Ty) -> Res {
+        if ty == Ty::F80 {
+            return self.x87_result(v, field, field != NONE);
+        }
+        let d = if field != NONE { self.field(v, field) } else { Some(self.s.vmap[v.ix()]).filter(|r| r.is_some()) };
+        let Some(d) = d else {
+            self.x87_drop();
+            return Ok(());
+        };
+        let t = self.x87_temp();
+        self.x87_mem(if ty == Ty::F32 { X87m::Fstp32 } else { X87m::Fstp64 }, t);
+        let l = self.load_op(ty, true);
+        self.emit(l.d(d).mem(t));
+        Ok(())
+    }
+    pub(super) fn x87_drop(&mut self) {
+        self.x87_op(X87::Fstp, 0);
+    }
     pub(super) fn x87_param(&mut self, v: Val, at: i32) {
         self.x87_mem(X87m::Fld80, Addr::base(R::INARG, at));
         let a = self.x87_slot(v);
@@ -165,6 +196,7 @@ impl Isel<'_> {
             // Its place is already that of the field.
             Op::ExtractValue => {}
             Op::Call => self.call(v)?,
+            Op::Asm => self.inline_asm(v)?,
             Op::Select => {
                 // Chooses between two addresses.
                 let (a, b) = (self.x87_address(i.vb())?, self.x87_address(i.vc())?);

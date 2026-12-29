@@ -221,7 +221,9 @@ impl Out<'_> {
             O::LEA => {
                 let m = self.mem(i);
                 if m.kind == MemKind::Plain && m.index.is_none() && m.disp == 0 && m.base.is_some() {
-                    self.a.mov(sz, d, m.base);
+                    if d != m.base || sz != Size::Q {
+                        self.a.mov(sz, d, m.base);
+                    }
                 } else {
                     self.a.lea(sz, d, m);
                 }
@@ -507,8 +509,10 @@ impl Out<'_> {
             O::SJSET => {
                 let m = self.mem(i);
                 let l = self.ir_label(i.imm as u32);
-                self.a.lea(Size::Q, RAX, Mem::label(l));
-                self.a.store(Size::Q, m, RAX);
+                // Any register will do, but that of the address.
+                let t = if m.base == RAX || m.index == RAX { RCX } else { RAX };
+                self.a.lea(Size::Q, t, Mem::label(l));
+                self.a.store(Size::Q, m, t);
             }
             O::SJJMP => {
                 let sp = self.reg(i.base);
@@ -584,8 +588,23 @@ impl Out<'_> {
         Ok(())
     }
 
-    fn inline_asm(&mut self, _ctx: &Ctx, _f: &Func, _i: &MInst) -> Result<(), String> {
-        Err("x64: inline assembly".into())
+    fn inline_asm(&mut self, ctx: &Ctx, f: &Func, i: &MInst) -> Result<(), String> {
+        use inline::Arg;
+        let x = &self.m.asms[i.imm as usize];
+        let mut args = Vec::with_capacity(x.ops.len());
+        for o in &x.ops {
+            args.push(match *o {
+                AsmOp::Reg(r, s) => Arg::Reg(Reg(r), s),
+                AsmOp::Vec(r, y) => Arg::Vec(Reg(r), y),
+                AsmOp::St(n) => Arg::St(n),
+                AsmOp::Mem(m) => Arg::Mem(self.mem_of(m), None),
+                AsmOp::Imm(v) => Arg::Imm(v),
+                AsmOp::Sym(s, off) => Arg::Sym(zeus_ir::Sym(s), off),
+                AsmOp::Label(b) => Arg::Label(self.ir_label(b.0)),
+            });
+        }
+        let t = &f.asms[x.id as usize];
+        inline::assemble(self.a, ctx, &t.template, t.intel, &args)
     }
 
     fn prologue(&mut self, probe: bool) {

@@ -591,7 +591,7 @@ impl Inliner {
 }
 
 /// Takes away the blocks nothing leads to, and what phis say of them.
-fn prune(f: &mut Func) {
+pub(crate) fn prune(f: &mut Func) {
     let mut seen = BitSet::new(f.blocks.len());
     let mut work = vec![f.entry()];
     seen.add(f.entry().ix());

@@ -1,5 +1,6 @@
 //! Instruction selection: from SSA to machine IR, one block at a time, backwards. A value is only computed if something that
 //! was already selected asked for it in a register: folding an operand into its user makes the original disappear by itself.
+mod asm;
 mod call;
 mod cmp;
 mod fp;
@@ -860,6 +861,14 @@ impl<'a> Isel<'a> {
     }
 
     // ---- facts ----
+
+    /// The constant second operand of an integer operation or comparison (any other instruction: `None`).
+    fn rhs(&self, i: &Inst) -> Option<u64> {
+        if i.op.is_int_bin() || i.op == Op::ICmp { self.f.as_iconst(i.vb()) } else { None }
+    }
+    fn rhs_signed(&self, i: &Inst) -> Option<i64> {
+        if i.op.is_int_bin() || i.op == Op::ICmp { self.f.as_sconst(i.vb()) } else { None }
+    }
 
     /// How many low bits of the register of a value can be set: everything above is known to be zero.
     fn bits(&self, v: Val, depth: u32) -> u32 {

@@ -19,7 +19,7 @@ build() {
   k=$1; c=$(find $P -name $k.c); t=$dir/$k; rm -f $t.{ref,zeus,zeus3,zeusm,o3,native}
   clang $flags -Xclang -disable-llvm-passes -emit-llvm -c $c -o $t.bc || return
   opt "-passes=default<O2>" -vectorize-loops=false -vectorize-slp=false -interleave-loops=false -disable-loop-unrolling \
-    -disable-loop-idiom-memset -disable-loop-idiom-memcpy $t.bc -S -o $t.ref.ll
+    -disable-loop-idiom-memset -disable-loop-idiom-memcpy -runtime-check-per-loop-load-elim=0 $t.bc -S -o $t.ref.ll
   if [ -n "$time" ]; then clang $flags $c $dir/polybench.o -o $t.o3 -lm & clang $flags -march=x86-64-v3 $c $dir/polybench.o -o $t.native -lm &
   else (llc -O2 -relocation-model=pic -filetype=obj $t.ref.ll -o $t.ref.o && clang $t.ref.o $dir/polybench.o -o $t.ref -lm) & fi
   for v in ${VERSIONS:-zeus zeus3}; do (

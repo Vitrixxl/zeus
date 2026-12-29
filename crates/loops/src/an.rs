@@ -1,5 +1,5 @@
 //! The control-flow facts loop passes share.
-use zeus_ir::{Block, Cfg, Ctx, Dom, Func, Loops, Op};
+use zeus_ir::{Block, Cfg, Ctx, Dom, Func, Loops};
 
 pub struct Analyses {
     pub cfg: Cfg,
@@ -17,7 +17,26 @@ pub struct Cx<'a> {
 
 pub const NO_LOOP: u32 = u32::MAX;
 
+impl Default for Analyses {
+    /// Of nothing: to fill with [`Analyses::update`].
+    fn default() -> Analyses {
+        Analyses { cfg: Cfg::default(), dom: Dom::default(), loops: Loops::default() }
+    }
+}
+
 impl Analyses {
+    /// Everything, or false when the function has no cycle: `dom` and `loops` are then not computed.
+    pub fn find_loops(&mut self, f: &Func) -> bool {
+        self.cfg.compute(f);
+        let c = &self.cfg;
+        // An edge that goes back in the order of the blocks.
+        if !c.rpo.iter().any(|&b| c.succs(b).iter().any(|s| c.order[s.ix()] <= c.order[b.ix()])) {
+            return false;
+        }
+        self.dom = Dom::new(&self.cfg);
+        self.loops = Loops::new(&self.cfg, &self.dom);
+        !self.loops.loops.is_empty()
+    }
     pub fn new(f: &Func) -> Analyses {
         let cfg = Cfg::new(f);
         let dom = Dom::new(&cfg);
@@ -91,10 +110,4 @@ impl Analyses {
         let b = f.block_of(v);
         !b.is_none() && self.loops.contains(l, b)
     }
-}
-
-/// Is it a branch on a condition with two different targets?
-pub fn is_real_branch(f: &Func, term: zeus_ir::Val) -> bool {
-    let i = f.inst(term);
-    i.op == Op::CondBr && i.b != i.c
 }

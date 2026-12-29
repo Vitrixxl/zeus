@@ -5,6 +5,7 @@
 //! code is made, and comes back from one ([`raise`]) when bitcode is read.
 #![allow(dangerous_implicit_autorefs, clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 mod api;
+mod asm;
 mod attrs;
 mod big;
 mod consts;

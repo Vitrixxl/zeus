@@ -749,6 +749,9 @@ pub struct MAsm {
 pub enum AsmOp {
     /// A fixed register and its size.
     Reg(u8, Size),
+    /// A vector register (true: ymm), or one of the x87 stack.
+    Vec(u8, bool),
+    St(u8),
     Mem(Addr),
     Imm(i64),
     /// Symbol + offset.

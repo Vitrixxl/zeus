@@ -143,7 +143,7 @@ pub fn inst(ctx: &Ctx, f: &Func, c: Caps, v: Val, parts: Option<&[(u32, u32)]>) 
             if !t.is_agg() {
                 return !legal(t);
             }
-            !returned(ctx, f, c, i.va()) && !f.op(i.va()).is_const() || parts.is_some_and(|p| p.get(i.a as usize).is_some_and(|p| *p != UNSET))
+            t != ctx.get_sig(f.sig).ret || !returned(ctx, f, c, i.va()) && !f.op(i.va()).is_const() || parts.is_some_and(|p| p.get(i.a as usize).is_some_and(|p| *p != UNSET))
         }
         Intrin => intrinsic(f, c, v),
         _ => false,

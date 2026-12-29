@@ -33,8 +33,13 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. `run` drops `counts` never, 
   `X86Subborrow64` `(i8 carry in, a, b) -> {i8 carry out, i64}`; the carry in is the previous one's result, or 0.
 - **Aggregates**: only results of Call/Invoke/Asm, overflow and wide intrinsics, CmpXchg, LandingPad, read by ExtractValue (one level: call results are flat),
   and the operand of Ret, a chain of InsertValue on Poison (or constant) in the same block.
-- **Signatures**: `SigId`s in calls, and `f.sig`, are the legal ones: flat parameters, one register each. An i128 is two i64, the first with
-  `Param::align == 4`: both in registers or both on the stack at a multiple of 16. half and bfloat are the low bits of an f32. Return: each field takes the next free
-  register of its class (rax, rdx, rcx; xmm0..xmm3; st0, st1). What does not fit becomes a hidden first pointer (SRET).
+- **Signatures**: `SigId`s in calls, and `f.sig`, are the legal ones: flat parameters, one register each, placed by the usual rules with
+  **no special case for i128**: legal orders the arguments, with undefined i64 fillers, so that they end where the ABI wants. half and bfloat are
+  the low bits of an f32. Return: each field takes the next free register of its class (rax, rdx, rcx; xmm0..xmm3; st0, st1). What does not fit
+  becomes a hidden first pointer (SRET). (More than two float or double results: LLVM uses x87, legal the pointer. No language does it.)
 - **Runtime calls** are plain `Call`s of `Ctx::runtime` symbols, NOUNWIND.
 - 128-bit atomics are inline assembly (`lock cmpxchg16b`).
+
+## Errors seen while testing, not legal's (for x64)
+- `unwind destination without a landing pad` (all C++ with exceptions at -O0): the IR has the LandingPad first in the block after legal.
+- built-in-setjmp.c, pr84521.c: killed by signal 11.

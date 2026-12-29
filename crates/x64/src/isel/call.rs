@@ -728,11 +728,4 @@ impl Isel<'_> {
         self.pcopy(&pairs);
         Ok(())
     }
-
-    // ---- inline assembly ----
-
-    pub(super) fn inline_asm(&mut self, v: Val) -> Res {
-        let _ = v;
-        Err("x64: inline assembly".into())
-    }
 }

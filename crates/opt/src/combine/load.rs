@@ -48,7 +48,7 @@ impl Cx<'_> {
     }
 
     /// Runs `g` as if the instruction before which things go was the terminator of `b`.
-    fn at_end<T>(&mut self, b: Block, g: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn at_end<T>(&mut self, b: Block, g: impl FnOnce(&mut Self) -> T) -> T {
         let old = (self.at, self.block);
         (self.at, self.block) = (self.f.term(b), b);
         let r = g(self);
@@ -104,7 +104,7 @@ impl Cx<'_> {
 
     /// The content of `l` (as a `ty`) at version `from`, seen from the end of `b` or from the current instruction.
     /// `make`: new instructions are allowed.
-    fn content(&mut self, l: &Loc, ty: Ty, from: Version, b: Block, make: bool, depth: u32) -> Result<Val, Version> {
+    pub(super) fn content(&mut self, l: &Loc, ty: Ty, from: Version, b: Block, make: bool, depth: u32) -> Result<Val, Version> {
         let mut steps = STEPS >> depth.min(3);
         let v = self.clobber(l, from, &mut steps);
         if let Some(w) = self.find_load(l, v, b) {
@@ -211,14 +211,9 @@ impl Cx<'_> {
             if !self.s.live.has(p.ix()) {
                 continue;
             }
-            if let Some(q) = pairs.iter().find(|q| q.1 == p) {
-                pairs.push(*q);
-                continue;
-            }
             // The branch may be gone since.
-            let mut edge = false;
-            self.f.each_succ(self.f.term(p), |s| edge |= s == m);
-            if !edge {
+            let edges = self.edges(p, m);
+            if edges == 0 || pairs.iter().any(|q| q.1 == p) {
                 continue;
             }
             let mut l2 = *l;
@@ -237,7 +232,7 @@ impl Cx<'_> {
             }
             let from = self.s.mem.block_out[p.ix()];
             let x = self.at_end(p, |s| s.content(&l2, ty, from, p, true, depth + 1)).ok()?;
-            pairs.push((x, p));
+            pairs.extend(std::iter::repeat_n((x, p), edges));
         }
         self.phi_of(ty, m, &pairs)
     }
@@ -308,6 +303,9 @@ impl Cx<'_> {
         self.s.bits[v.ix()] = UNSET;
         let h = self.hash_load(&l, ver);
         self.remember_as(v, h);
+        if ver.as_meet().is_some() {
+            self.s.loads.push(v);
+        }
     }
 
     /// A load anywhere in a constant variable whose bytes are all the same.

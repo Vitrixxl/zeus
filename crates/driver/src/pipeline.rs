@@ -316,23 +316,24 @@ fn optimize(
         }
         let mut tables = Vec::new();
         guard.pass(ctx, f, "opt late", |f| tables = s.opt.run(ctx, f, opt::Phase::Late));
-        guard.pass(ctx, f, "loops final", |f| {
-            s.loops.run(ctx, f, target, loops::Phase::Final);
-        });
         tables
     });
     guard.check()?;
     for (i, tables) in pending.into_iter().enumerate() {
         opt::add_pending(m, i, tables);
     }
+    // Once the tables are real symbols: the loop passes look them up.
+    zeus_ipo::for_each_func(m, threads, |ctx, f, s: &mut Scratch| {
+        guard.pass(ctx, f, "loops final", |f| {
+            s.loops.run(ctx, f, target, loops::Phase::Final);
+        });
+    });
+    guard.check()?;
     clock.step("late optimizations");
     Ok(())
 }
 
 fn emit(m: &mut Module, o: &Options, target: &Target, threads: usize, clock: &mut Clock) -> Result<Vec<u8>, String> {
-    if !m.ctx.module_asm.is_empty() {
-        return Err("module-level assembly is not supported yet".into());
-    }
     zeus_legal::libcalls(&mut m.ctx);
     let codes = zeus_ipo::map_funcs(m, threads, |ctx, f, s: &mut Scratch| {
         zeus_legal::run(ctx, f, target)

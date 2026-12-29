@@ -80,6 +80,8 @@ pub struct Rec {
     pub init: R,
     pub next: R,
     pub node: u32,
+    /// Not a recurrence: just a value of which the last one is used after the loop. No phi, no first value.
+    pub last: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +179,7 @@ pub fn lift<'a>(
     l.lift_loop(root, u32::MAX, NOR)?;
     l.live_out(root)?;
     l.edges_of_loops();
+    l.same_place();
     let mut nest = l.nest;
     nest.poly_nodes = nest.polys.iter().map(|p| crate::leaf::atom_nodes(&nest, l.polys, p)).collect();
     Some(nest)
@@ -364,7 +367,7 @@ impl Lifter<'_> {
             let init = self.operand(self.f.phi_from(p, from)?)?;
             let vary = self.around(id);
             let node = self.push(Node { args: [k, id, NOR], vary, src: p, ..blank(Kind::Rec, self.f.ty(p), id) });
-            self.nest.loops[id as usize].recs.push(Rec { phi: p, init, next: NOR, node });
+            self.nest.loops[id as usize].recs.push(Rec { phi: p, init, next: NOR, node, last: false });
             self.nest.node_of.insert(p, node);
         }
 
@@ -778,6 +781,70 @@ impl Lifter<'_> {
         (n.op, n.sub, n.flags, n.args) = (Op::Intrin, i as u16, Fl::NONE, [n.args[1], n.args[2], NOR]);
     }
 
+    /// `runs ? what the loop ends with : read a[0]`, where the loop starts from `a[n]` and does not run when n is 0: that is what the
+    /// loop ends with when it starts from `a[n]` in all cases.
+    fn same_place(&mut self) {
+        for s in 0..self.nest.nodes.len() {
+            let n = self.nest.nodes[s];
+            if n.op != Op::Select || n.kind != Kind::Op {
+                continue;
+            }
+            let (Some(o), Some(x)) = (self.nest.node(n.args[1]).copied(), self.nest.node(n.args[2]).copied()) else { continue };
+            if o.kind != Kind::Out || x.kind != Kind::Load || self.guards.get(&n.args[0]) != Some(&o.args[1]) {
+                continue;
+            }
+            let c = o.args[1] as usize;
+            let lp = &self.nest.loops[c];
+            let first = lp.recs[o.args[0] as usize].init;
+            let Some(y) = self.nest.node(first).copied() else { continue };
+            // Each read on its side of the test, and nothing else.
+            if y.kind != Kind::Load || !lp.before.contains(&first) || y.ty != x.ty || x.home != lp.parent || self.negated(x.pred).map(|p| p.1) != Some(n.args[0]) {
+                continue;
+            }
+            // Zero iterations: num is not positive, and it is a counter, so it is zero.
+            let num = &lp.trip.num;
+            let [(m, k)] = num.terms[..] else { continue };
+            if num.k != 0 || k <= 0 || m[1] != 0 || !matches!(self.polys.kind(m[0]), Atom::Iv(_)) {
+                continue;
+            }
+            let (p, q) = (self.nest.poly(&y), self.nest.poly(&x));
+            let (Some(p), Some(q)) = (p.subst(m[0], &Poly::default()), q.subst(m[0], &Poly::default())) else { continue };
+            if p != q {
+                continue;
+            }
+            let parent = lp.parent as usize;
+            self.nest.loops[c].before.retain(|&b| b != first);
+            let items = &mut self.nest.loops[parent].items;
+            items.retain(|i| *i != Item::Node(n.args[2]));
+            let at = items.iter().position(|i| *i == Item::Loop(c as u32)).unwrap();
+            items.insert(at, Item::Node(first));
+            // The one that is gone: nobody reads it any more.
+            self.nest.nodes[n.args[2] as usize] = Node { kind: Kind::Affine, poly: 0, ..blank(Kind::Affine, x.ty, x.home) };
+            let out = n.args[1];
+            for m in &mut self.nest.nodes {
+                for a in &mut m.args {
+                    if *a == s as u32 && matches!(m.kind, Kind::Op | Kind::Store) {
+                        *a = out;
+                    }
+                }
+            }
+            for l in &mut self.nest.loops {
+                for r in &mut l.recs {
+                    for v in [&mut r.init, &mut r.next] {
+                        if *v == s as u32 {
+                            *v = out;
+                        }
+                    }
+                }
+            }
+            for v in &mut self.nest.lives {
+                if v.node == s as u32 {
+                    v.node = out;
+                }
+            }
+        }
+    }
+
     /// What a front end or a loop pass left between the test "does this loop run?" and the loop belongs to the loop.
     fn edges_of_loops(&mut self) {
         let guards: Vec<(R, u32)> = self.guards.iter().map(|(&r, &c)| (r, c)).collect();
@@ -893,7 +960,10 @@ impl Lifter<'_> {
         }
         for l in 0..self.nest.loops.len() {
             for k in 0..self.nest.loops[l].recs.len() {
-                let Rec { init, next, .. } = self.nest.loops[l].recs[k];
+                let Rec { init, next, last, .. } = self.nest.loops[l].recs[k];
+                if last {
+                    continue;
+                }
                 if let Some(x) = self.crossing(init, self.nest.loops[l].parent, &inside)? {
                     self.nest.loops[l].recs[k].init = x;
                 }
@@ -952,7 +1022,18 @@ impl Lifter<'_> {
             // One loop out.
             let l = n.home;
             let lp = &self.nest.loops[l as usize];
-            let k = lp.recs.iter().position(|x| if lp.top_test { x.node == r } else { x.next == r })?;
+            let k = match lp.recs.iter().position(|x| if lp.top_test { x.node == r } else { x.next == r }) {
+                Some(k) => k,
+                None if lp.top_test || !matches!(n.kind, Kind::Op | Kind::Load) => return None,
+                None => {
+                    // What the last iteration made. The loop has run, or nobody could use it.
+                    let vary = self.around(l);
+                    let k = lp.recs.len();
+                    let node = self.push(Node { args: [k as u32, l, NOR], vary, ..blank(Kind::Rec, n.ty, l) });
+                    self.nest.loops[l as usize].recs.push(Rec { phi: Val::NONE, init: NOR, next: r, node, last: true });
+                    k
+                }
+            };
             r = self.out(l, k as u32);
             changed = true;
         }

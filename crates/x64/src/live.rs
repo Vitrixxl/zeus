@@ -47,6 +47,8 @@ pub struct Live {
     pub weight: Vec<f32>,
     /// Registers never used by values.
     pub reserved: Mask,
+    /// Blocks that run without the frame: no callee-saved register there.
+    bare: Vec<u32>,
     stack: Vec<(u32, u32)>,
     outs: Vec<u32>,
     seen: Vec<u32>,
@@ -229,6 +231,12 @@ impl Live {
         self.ranges.clear();
         self.fixed.clear();
         self.fixed.resize(2 * m.insts.len(), reserved);
+        if spill.is_some() {
+            for &b in &self.bare {
+                let bl = &m.blocks[b as usize];
+                self.fixed[2 * bl.first as usize..2 * bl.end as usize].iter_mut().for_each(|f| *f |= CALLEE_SAVED);
+            }
+        }
         self.room.clear();
         self.room.resize(m.blocks.len(), [16; 2]);
         self.min_room = [16; 2];
@@ -348,33 +356,45 @@ impl Live {
         self.outs = outs;
     }
 
-    /// Decides how many callee-saved registers this function deserves: each one costs a push and a pop, not having it costs a store
-    /// and reloads around calls. Forbids the others.
-    pub fn budget(&mut self, m: &MFunc, reserved: Mask) {
+    /// Decides how many callee-saved registers this function deserves: each one costs a push and a pop (`cost`, by call of the
+    /// function), not having it costs a store and reloads around calls. Forbids the others, and all of them in the blocks that run
+    /// without the frame.
+    pub fn budget(&mut self, m: &MFunc, reserved: Mask, cost: f32, framed: Option<&[bool]>) {
         const ORDER: [Mask; 6] = [1 << 3, 1 << 14, 1 << 15, 1 << 12, 1 << 13, 1 << 5];
-        let entry = m.blocks[0].freq;
         let most = self.calls.iter().map(|c| c.1).max().unwrap_or(0);
-        if most == 0 {
-            return;
-        }
-        let mut n = 0;
-        for j in 1..=6 {
-            let calls: f32 = self.calls.iter().filter(|c| c.1 >= j).map(|c| c.0).sum();
-            let tight: f32 = m.blocks.iter().zip(&self.press).filter(|p| *p.1 >= 9 + j).map(|p| p.0.freq).sum();
-            if calls + tight < 1.5 * entry {
-                break;
+        let mut n = 6;
+        if most > 0 {
+            n = 0;
+            for j in 1..=6 {
+                let calls: f32 = self.calls.iter().filter(|c| c.1 >= j).map(|c| c.0).sum();
+                let tight: f32 = m.blocks.iter().zip(&self.press).filter(|p| *p.1 >= 9 + j).map(|p| p.0.freq).sum();
+                if calls + tight < 0.75 * cost {
+                    break;
+                }
+                n = j;
             }
-            n = j;
-        }
-        if n >= most {
-            return;
+            if n >= most {
+                n = 6;
+            }
         }
         let extra = ORDER[n as usize..].iter().fold(0, |a, b| a | b) & !reserved;
-        self.fixed.iter_mut().for_each(|f| *f |= extra);
-        let k = extra.count_ones() as i32;
-        self.room.iter_mut().for_each(|r| r[0] -= k);
-        self.min_room[0] -= k;
+        if extra != 0 {
+            self.fixed.iter_mut().for_each(|f| *f |= extra);
+            self.room.iter_mut().for_each(|r| r[0] -= extra.count_ones() as i32);
+        }
         self.reserved = reserved | extra;
+        self.bare.clear();
+        if let Some(on) = framed {
+            let left = CALLEE_SAVED & !self.reserved;
+            for (b, bl) in m.blocks.iter().enumerate() {
+                if !on[b] {
+                    self.bare.push(b as u32);
+                    self.fixed[2 * bl.first as usize..2 * bl.end as usize].iter_mut().for_each(|f| *f |= left);
+                    self.room[b][0] -= left.count_ones() as i32;
+                }
+            }
+        }
+        self.min_room[0] = self.room.iter().map(|r| r[0]).min().unwrap_or(16);
     }
 
     /// Virtual registers whose value is needed at the end of a block: live into a successor, or input of its phis.

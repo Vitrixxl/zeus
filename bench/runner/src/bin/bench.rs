@@ -32,6 +32,9 @@ const GOOD: f64 = 0.004;
 struct Cell {
     built: Built,
     error: String,
+    /// Accepted though not equal to clang -O0's output: why.
+    note: &'static str,
+    seen: Vec<u128>,
     cycles: Vec<f64>,
     instrs: Vec<f64>,
     wall: Vec<f64>,
@@ -137,7 +140,7 @@ fn main() {
     par_map(&slots, o.jobs.min(cores::fast().len()), |i, slot| {
         let mut row = slot.lock().unwrap();
         match &refs[i] {
-            Ok(r) => time(&mut row, r, &o),
+            Ok(r) => time(&mut row, bcs[i].as_ref().ok(), &configs, r, &o),
             Err(e) => row.error = e.clone(),
         }
     });
@@ -187,7 +190,7 @@ fn split_configs(s: &str) -> Vec<String> {
 }
 
 /// Runs every configuration in turn on one core until the medians are steady.
-fn time(row: &mut Row, reference: &[u8], o: &Opts) {
+fn time(row: &mut Row, bc: Option<&Bitcode>, configs: &[Config], reference: &[u8], o: &Opts) {
     let core = cores::borrow();
     let dir = work().join("run").join(format!("{}-{}", std::process::id(), row.p.name));
     let cwd = build::scratch(row.p, &dir);
@@ -206,11 +209,18 @@ fn time(row: &mut Row, reference: &[u8], o: &Opts) {
             r.core = Some(core.id);
             let out = r.go();
             spent += out.wall;
+            let got = build::output(row.p, &out);
+            // An output already accepted is not examined again.
+            let fresh = !cell.seen.contains(&runner::hash(&got));
             if out.timed_out() {
                 cell.error = "too slow (time limit)".into();
-            } else if !runner::same_output(reference, &build::output(row.p, &out), row.p.tol) {
+            } else if !fresh {
+            } else if let Some(note) = build::accept(&configs[c], reference, &got, row.p.tol, || bc.map_or(Vec::new(), |b| build::fused_references(row.p, b))) {
+                cell.seen.push(runner::hash(&got));
+                cell.note = note;
+            } else {
                 cell.error = if out.code < 0 { format!("WRONG: killed by signal {}", -out.code) } else { "WRONG output".into() };
-                let _ = std::fs::write(cell.built.exe.with_file_name("wrong.out"), build::output(row.p, &out));
+                let _ = std::fs::write(cell.built.exe.with_file_name("wrong.out"), got);
             }
             // The first round only warms the caches up.
             if round > 0 {
@@ -312,6 +322,11 @@ fn report(rows: &[Row], configs: &[Config], o: &Opts) {
             println!();
         }
     }
+    let notes: Vec<String> = rows.iter().flat_map(|r| configs.iter().zip(&r.cells).filter(|(_, k)| !k.note.is_empty()).map(|(c, k)| format!("{} with {}: {}", r.p.name, c.name, k.note))).collect();
+    if !notes.is_empty() {
+        println!("\naccepted, though not equal to clang -O0:");
+        notes.iter().for_each(|n| println!("  {n}"));
+    }
     if !failures.is_empty() {
         println!("\n{} failures:", failures.len());
         for f in failures.iter().take(30) {
@@ -351,6 +366,7 @@ fn to_json(rows: &[Row], configs: &[Config]) -> Json {
                 ("family", r.p.family.as_str().into()),
                 ("config", c.name.as_str().into()),
                 ("error", if r.error.is_empty() { k.error.as_str() } else { &r.error }.into()),
+                ("note", k.note.into()),
                 ("cycles", stats::median(&k.cycles).into()),
                 ("spread", stats::spread(&k.cycles).into()),
                 ("instructions", stats::median(&k.instrs).into()),

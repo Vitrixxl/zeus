@@ -86,6 +86,8 @@ for a in args:
     if os.path.isdir(a):
         for b, _, n in os.walk(a): files += [os.path.join(b, x) for x in n if x.endswith((".c", ".ll"))]
     else: files.append(a)
+# Signed overflow in what it prints: any output is right.
+files = [f for f in files if not f.endswith("2003-07-09-LoadShorts.c")]
 seen, uniq = set(), []
 for x in sorted(files):
     h = hashlib.md5(open(x, "rb").read()).digest()

@@ -352,7 +352,7 @@ fn links_and_runs() {
     for sections in [false, true] {
         let opt = Options { function_sections: sections, data_sections: sections };
         // Twice, to have the comdat twice.
-        let bytes = write_object(&b.m.ctx, &target, &opt, &b.codes).unwrap();
+        let bytes = write_object(&b.m.ctx, &target, &opt, &b.codes, &[]).unwrap();
         let obj = format!("zeus{}.o", sections as u8);
         std::fs::write(dir.join(&obj), bytes).unwrap();
         if let Some(text) = run(Command::new("llvm-readelf").current_dir(&dir).args(["-a", "-W", &obj])) {

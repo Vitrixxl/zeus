@@ -252,6 +252,9 @@ impl Color {
         self.piece_at.resize(nv, (0, 0));
         self.split.clear();
         self.saved = if m.sjlj { CALLEE_SAVED } else { 0 };
+        for a in &m.asms {
+            self.saved |= (a.uses | a.defs | a.clobbers) & CALLEE_SAVED;
+        }
         self.saved_cost = saved_cost;
         for k in (0..self.urgent.len()).rev() {
             let v = self.urgent[k] as usize;

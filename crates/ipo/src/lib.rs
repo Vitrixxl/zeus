@@ -88,7 +88,10 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     // Gives the functions whose code changed, by symbol; the graph is up to date in any case.
     let between = |m: &mut Module, cg: &mut CallGraph| -> Vec<Sym> {
         attrs::infer_with(m, opts, cg);
-        let mut touched = vec![false; m.funcs.len()];
+        let mut touched = map_funcs(m, opts.threads, |_, f, _: &mut ()| attrs::cut_dead_ends(f));
+        if touched.contains(&true) {
+            *cg = CallGraph::new(m, opts.threads);
+        }
         let a = globals::run_with(m, opts, &mut touched);
         if a {
             *cg = CallGraph::new(m, opts.threads);

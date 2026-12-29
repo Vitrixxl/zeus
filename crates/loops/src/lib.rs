@@ -1,6 +1,7 @@
 //! Loop analysis and optimizations. API: `docs/notes/loops.md`.
 mod an;
 mod brute;
+mod carry;
 mod copy;
 mod expand;
 mod expr;
@@ -39,11 +40,13 @@ pub enum Phase {
 /// The loop passes, with the memory they reuse from one function to the next.
 #[derive(Default)]
 pub struct LoopOpt {
+    an: Analyses,
     se: Scev,
     fwd: Fwd,
     copier: copy::Copier,
     licm: licm::Licm,
     idiom: idiom::Idiom,
+    alias: zeus_opt::alias::Alias,
     uses: Vec<u32>,
     stack: Vec<zeus_ir::Val>,
     /// Passes left to run, to find the one that breaks something. `None`: all.
@@ -82,15 +85,15 @@ impl LoopOpt {
         if f.layout.len() < 2 {
             return false;
         }
-        let mut an = Analyses::new(f);
-        if an.loops.loops.is_empty() {
-            return false;
-        }
-        match phase {
-            Phase::Canon => self.canon(ctx, f, &mut an, target),
-            Phase::Unroll => self.unroll(ctx, f, &mut an),
-            Phase::Final => self.last(ctx, f, &mut an),
-        }
+        let mut an = std::mem::take(&mut self.an);
+        let c = an.find_loops(f)
+            && match phase {
+                Phase::Canon => self.canon(ctx, f, &mut an, target),
+                Phase::Unroll => self.unroll(ctx, f, &mut an),
+                Phase::Final => self.last(ctx, f, &mut an),
+            };
+        self.an = an;
+        c
     }
     fn canon(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses, target: &Target) -> bool {
         let mut c = self.timed("form", |_| form::run(f, an));
@@ -146,6 +149,7 @@ impl LoopOpt {
             form::run(f, an);
         }
         c |= self.small_loops(ctx, f, an, unroll::Limits::LATE);
+        c |= self.go() && self.timed("carry", |s| carry::run(ctx, f, an, &mut s.se, &mut s.alias, &mut s.fwd));
         if self.go() && self.timed("runtime", |s| unroll::runtime(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
             c = true;
             form::run(f, an);

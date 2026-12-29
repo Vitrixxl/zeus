@@ -613,29 +613,36 @@ impl Lg<'_> {
             Kind::BF16 => return Ok(self.class_bits(x, 0x7f80, 0x0080, 0x8000, mask)),
             _ => {}
         }
-        // Only what comparisons tell: enough for isnan, isinf, isfinite, signbit and their contraries.
-        let a = self.fabs(ty, x);
-        let inf = if ty == Ty::F80 {
-            self.f.wconst(ty, &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x7f])
-        } else {
-            self.f.wconst(ty, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x7f])
-        };
-        let mask = mask & 0x3ff;
-        let (p, y, z) = match mask {
-            0x003 => (FPred::Uno, x, x),
-            0x3fc => (FPred::Ord, x, x),
-            0x204 => (FPred::Oeq, a, inf),
-            0x1f8 => (FPred::One, a, inf),
-            0x200 => (FPred::Oeq, x, inf),
-            0x207 => (FPred::Ueq, a, inf),
-            0x1fb => (FPred::Une, a, inf),
-            0x060 => {
-                let z = self.f.zero(ty);
-                (FPred::Oeq, x, z)
+        let x = self.to_bits(x)?;
+        // The top bit of the mantissa of x86_fp80 is always 1 but for denormal numbers.
+        let (inf, least, quiet, sign) =
+            if ty == Ty::F80 { (0x7fff << 64 | 1 << 63, 1 << 64 | 1 << 63, 1 << 62, 1u128 << 79) } else { (0x7fff << 112, 1 << 112, 1 << 111, 1 << 127) };
+        let limbs = |l: &mut Self, v: u128| [l.int(Ty::I64, v as u64), l.int(Ty::I64, (v >> 64) as u64)];
+        // Is the number between two others?
+        let within = |l: &mut Self, x: &[Val], first: u128, last: u128| {
+            let (a, b) = (limbs(l, first), limbs(l, last - first));
+            if first == last {
+                return l.wide_icmp(IPred::Eq, x, &a);
             }
-            _ => return Err(format!("is.fpclass of {ty:?} with the test {mask:#x}")),
+            let d = l.add_limbs(true, x, &a).0;
+            l.wide_icmp(IPred::Ule, &d, &b)
         };
-        self.fcmp_any(p, y, z)
+        let m = limbs(self, sign - 1);
+        let abs = [self.bin(Op::And, x[0], m[0]), self.bin(Op::And, x[1], m[1])];
+        let mut out = self.int(Ty::I1, 0);
+        // (negative, positive, first, last); NaNs have no sign here.
+        let classes = [(0, 0, inf + 1, inf + quiet - 1), (1, 1, inf + quiet, sign - 1), (2, 9, inf, inf), (3, 8, least, inf - 1), (4, 7, 1, least - 1), (5, 6, 0, 0)];
+        for (neg, pos, first, last) in classes {
+            let (n, p) = (mask >> neg & 1 != 0, mask >> pos & 1 != 0);
+            let c = match (n, p) {
+                (false, false) => continue,
+                (true, true) => within(self, &abs, first, last),
+                (true, false) => within(self, &x, sign | first, sign | last),
+                (false, true) => within(self, &x, first, last),
+            };
+            out = self.bin(Op::Or, out, c);
+        }
+        Ok(out)
     }
     fn to_int_sat(&mut self, signed: bool, from: Ty, to: Ty, x: &[Val]) -> Res<Vec<Val>> {
         if matches!(from.kind(), Kind::F16 | Kind::BF16) {

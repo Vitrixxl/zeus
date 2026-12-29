@@ -87,6 +87,7 @@ impl Lg<'_> {
         let params = self.params(sig);
         self.parts = vec![UNSET; self.f.insts.len()];
         self.fwd = vec![Val::NONE; self.f.insts.len()];
+        let count = self.f.insts.len() as u32;
         self.at = self.f.first(self.f.entry());
         self.bind_params(params);
         let cfg = Cfg::new(self.f);
@@ -96,8 +97,11 @@ impl Lg<'_> {
             let mut v = self.f.first(b);
             while v.is_some() {
                 let next = self.f.next(v);
-                self.at = v;
-                self.inst(v)?;
+                // What was made here, parameters put together, is legal already.
+                if v.0 < count {
+                    self.at = v;
+                    self.inst(v)?;
+                }
                 v = next;
             }
         }
@@ -157,7 +161,7 @@ impl Lg<'_> {
         if self.is_mask_ty(ty) {
             return self.mask_lanes(v, shape::mask_lane(ty.lanes()));
         }
-        Ok(self.get(v))
+        if ty.is_agg() { self.canon_agg(v) } else { Ok(self.get(v)) }
     }
     /// Gives a value its pieces, and removes the instruction it came from.
     fn set(&mut self, v: Val, pieces: &[Val]) {
@@ -285,6 +289,11 @@ impl Lg<'_> {
             let inputs: Vec<(Val, Block)> = self.f.phi_pairs(v).collect();
             for (n, (x, from)) in inputs.into_iter().enumerate() {
                 self.at = self.f.term(from);
+                let r = self.res(x);
+                if r == self.at && self.f.op(r) == Op::Invoke {
+                    // Its result only exists on the way to the normal destination.
+                    self.edge(r);
+                }
                 let x = self.canon(x)?;
                 for (p, x) in pieces.iter().zip(x) {
                     let a = self.f.inst(*p).a as usize + 2 * n;
@@ -359,6 +368,15 @@ impl Lg<'_> {
     fn canon_agg(&mut self, v: Val) -> Res<Vec<Val>> {
         let v = self.res(v);
         let i = *self.f.inst(v);
+        let unset = self.parts.get(v.ix()).is_none_or(|p| p.0 == u32::MAX);
+        if i.op == Op::InsertValue && unset {
+            // A chain left alone because it only made the result of the function.
+            let mut p = self.canon_agg(i.va())?;
+            let (at, n) = self.field_pieces(i.ty, i.c);
+            let x = self.canon(i.vb())?;
+            p.splice(at..at + n, x);
+            return Ok(p);
+        }
         let known = i.op.is_const() || self.parts.get(v.ix()).is_some_and(|p| p.0 != u32::MAX);
         if known || !matches!(i.op, Op::Call | Op::Invoke | Op::Asm | Op::Intrin | Op::CmpXchg | Op::LandingPad) {
             return Ok(self.get(v));

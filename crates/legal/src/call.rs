@@ -16,6 +16,19 @@ impl Lg<'_> {
         !rt::fits(&self.abi_types(ret))
     }
 
+    /// The arguments of a signature in pieces, the hidden pointer first.
+    fn pieces_of(&self, sig: SigId, demoted: bool) -> Vec<rt::Piece> {
+        let s = self.ctx.get_sig(sig);
+        let mut list = Vec::new();
+        if demoted {
+            rt::add_pieces(&self.ctx.types, self.c, Ty::PTR, Param::default(), &mut list);
+        }
+        for (k, &t) in s.params.iter().enumerate() {
+            rt::add_pieces(&self.ctx.types, self.c, t, s.attr(k), &mut list);
+        }
+        list
+    }
+
     /// Gives the function its legal signature, renumbering values if it has more or fewer parameters.
     pub fn params(&mut self, sig: SigId) -> Bound {
         if sig == self.f.sig {
@@ -31,17 +44,26 @@ impl Lg<'_> {
         let mut links = vec![nowhere; new.len()];
         let mut map = Vec::with_capacity(old.len());
         let mut bound = Vec::new();
-        let mut at = demoted as u32;
+        let list = self.pieces_of(self.f.sig, demoted);
+        // Where each piece went.
+        let mut place: Vec<Val> = (0..list.len() as u32).map(Val).collect();
+        for (i, k) in rt::arrange(&list).into_iter().flatten().enumerate() {
+            if let Some(k) = k {
+                place[k] = Val(i as u32);
+            }
+        }
+        let mut at = demoted as usize;
         for &t in &old {
             let types = self.abi_types(t);
+            let mine = &place[at..at + types.len()];
             if types == [t] {
-                map.push(Val(at));
+                map.push(mine[0]);
             } else {
                 let stand_in = Val(total + bound.len() as u32);
                 map.push(stand_in);
-                bound.push((stand_in, t, (at..at + types.len() as u32).map(Val).collect()));
+                bound.push((stand_in, t, mine.to_vec()));
             }
-            at += types.len() as u32;
+            at += types.len();
         }
         let n = old.len();
         let to = |v: Val| if v.is_none() { v } else if v.ix() < n { map[v.ix()] } else { Val(v.0 - n as u32 + shift) };
@@ -89,28 +111,35 @@ impl Lg<'_> {
                 (0..self.ctx.types.fields(ty)).flat_map(|i| self.from_abi(self.ctx.types.field(ty, i).0, vals)).collect()
             }
             Kind::Vec { lanes: 1, elt } => self.from_abi(elt, vals),
+            Kind::Vec { elt: Ty::I1, .. } => {
+                // Only the low bit of each lane is promised.
+                let abi = take(self.abi_types(ty).len());
+                let p = self.from_ymm(abi, ty);
+                p.into_iter()
+                    .map(|x| {
+                        let b = self.and_imm(x, 1);
+                        self.neg(b)
+                    })
+                    .collect()
+            }
             _ => {
                 let abi = take(self.abi_types(ty).len());
-                let types = self.piece_types(ty);
-                if abi.len() == types.len() {
-                    return abi;
-                }
-                // AVX without AVX2: integers come in ymm registers.
-                let mut out = Vec::new();
-                for v in abi {
-                    if self.ty(v).bits() == 256 {
-                        for half in 0..2 {
-                            let h = self.half(v, half);
-                            out.push(self.bitcast(h, types[0]));
-                        }
-                    } else {
-                        out.push(v);
-                    }
-                }
-                out.truncate(types.len());
-                out
+                self.from_ymm(abi, ty)
             }
         }
+    }
+    /// AVX without AVX2: integers come in ymm registers.
+    fn from_ymm(&mut self, abi: Vec<Val>, ty: Ty) -> Vec<Val> {
+        let types = self.piece_types(ty);
+        if abi.len() == types.len() {
+            return abi;
+        }
+        let mut out = Vec::new();
+        for v in self.halves(&abi) {
+            out.push(self.bitcast(v, types[0]));
+        }
+        out.truncate(types.len());
+        out
     }
     /// From pieces to registers.
     fn to_abi(&mut self, ty: Ty, p: &mut &[Val], out: &mut Vec<Val>) {
@@ -168,9 +197,21 @@ impl Lg<'_> {
             }
             let at = vals.len();
             self.to_abi(ty, &mut &p[..], &mut vals);
-            if k >= fixed && vals.len() != at + 1 {
+            if k >= fixed && vals.len() != at + 1 && ty != Ty::I128 {
                 return self.unsupported(v, &format!("variable argument of type {ty:?}"));
             }
+        }
+        let mut list = self.pieces_of(old, slot.is_some());
+        let first_variable = list.len();
+        for (k, &a) in args.iter().enumerate().skip(fixed) {
+            rt::add_pieces(&self.ctx.types, self.c, self.ty(a), self.ctx.get_sig(old).attr(k), &mut list);
+        }
+        if let Some(order) = rt::arrange(&list) {
+            let s = self.ctx.get_sig(old);
+            if s.vararg && (order.iter().take(first_variable).enumerate().any(|(i, k)| *k != Some(i)) || s.param_attrs.iter().skip(fixed).any(|a| a.attrs.has(ParamAttr::BYVAL))) {
+                return self.unsupported(v, "variable arguments around an i128");
+            }
+            vals = order.into_iter().map(|k| k.map_or_else(|| self.f.undef(Ty::I64), |k| vals[k])).collect();
         }
         let n = vals.len() as u32;
         let a = self.f.add_extra_vals(&[callee]);
@@ -204,9 +245,13 @@ impl Lg<'_> {
             self.at = self.f.next(v);
             return;
         }
+        self.drop_inst(v);
+        self.edge(c);
+    }
+    /// Puts a block on the normal edge of an Invoke, and continues there.
+    pub fn edge(&mut self, c: Val) {
         let from = self.f.block_of(c);
         let [to, _] = self.f.invoke_targets(c);
-        self.drop_inst(v);
         let edge = self.block_after(from);
         let at = (self.f.inst(c).a + 1 + self.f.inst(c).b) as usize;
         self.f.extra[at] = edge.0;
@@ -224,6 +269,7 @@ impl Lg<'_> {
         for &t in s.params.iter() {
             self.to_abi(t, &mut rest, &mut vals);
         }
+        debug_assert!(rt::arrange(&self.pieces_of(sig, false)).is_none(), "a runtime function with too many arguments");
         let callee = self.f.sym_addr(sym, 0);
         let a = self.f.add_extra_vals(&[callee]);
         self.f.add_extra_vals(&vals);

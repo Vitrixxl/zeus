@@ -189,6 +189,17 @@ fn attributes_from_the_body() {
 }
 
 #[test]
+fn byval_reads_the_caller() {
+    let mut m = read(
+        "define internal void @g(ptr %out, ptr byval([16 x i8]) %p) { %v = load i64, ptr %p  store i64 %v, ptr %out  ret void }
+         define void @f(ptr %out, ptr byval([16 x i8]) %p) { call void @g(ptr %out, ptr byval([16 x i8]) %p)  ret void }",
+    );
+    attrs::infer(&mut m, &opts());
+    show(&m, "");
+    assert!(m.funcs.iter().all(|f| !f.attrs.any(FnAttr::WRITEONLY | FnAttr::READNONE) && f.attrs.has(FnAttr::ARGMEMONLY)));
+}
+
+#[test]
 fn variables() {
     let mut m = read(
         "@never = internal global i32 7  @only = internal global i32 0  @pair = internal global { i32, i32 } zeroinitializer
@@ -416,4 +427,21 @@ fn profile_round_trip() {
     assert!(profile::Profile::read(&data[..60]).is_err());
     let mut m = read(&text.replace("br label %e\n         b:", "ret i32 0\n         b:").replace("[ 1, %a ], ", ""));
     assert_eq!(profile::apply(&mut m, &p).stale, 1);
+}
+
+#[test]
+fn never_returning_is_contagious() {
+    let mut m = read(
+        "declare void @exit(i32) noreturn nounwind
+         define i32 @a(i32 %x) { call void @exit(i32 %x) ret i32 0 }
+         define i32 @b(i32 %x) { %c = icmp eq i32 %x, 0  br i1 %c, label %y, label %n
+         y: %r = call i32 @a(i32 1) ret i32 %r
+         n: %s = call i32 @a(i32 2) br label %e
+         e: %t = phi i32 [ %s, %n ] ret i32 %t }",
+    );
+    attrs::infer(&mut m, &opts());
+    assert!(m.funcs.iter().all(|f| f.attrs.has(FnAttr::NORETURN)));
+    let cut = map_funcs(&mut m, 1, |_, f, _: &mut ()| attrs::cut_dead_ends(f));
+    assert_eq!(cut, [true, true]);
+    hasnt(&show(&m, "b"), &["ret i32", "phi"]);
 }

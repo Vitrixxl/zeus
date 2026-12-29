@@ -169,22 +169,33 @@ fn heats(ctx: &Ctx, f: &Func, cfg: &Cfg) -> Vec<Heat> {
         if h == Heat::Warm && f.first(b).is_some() && f.op(f.first(b)) == Op::LandingPad {
             h = Heat::Cold;
         }
-        if h == Heat::Warm && calls_cold(ctx, f, b) {
-            h = Heat::Cold;
+        if h != Heat::Dead {
+            h = h.min(calls_heat(ctx, f, b));
         }
         heat[b.ix()] = h;
     }
     heat
 }
 
-fn calls_cold(ctx: &Ctx, f: &Func, b: Block) -> bool {
-    f.block_insts(b).any(|v| {
-        matches!(f.op(v), Op::Call | Op::Invoke)
-            && (f.inst(v).call_attrs().has(FnAttr::COLD)
-                || f.callee_sym(v).is_some_and(
-                    |s| matches!(ctx.sym(s).kind, SymKind::Func { attrs, .. } if attrs.has(FnAttr::COLD)),
-                ))
-    })
+/// Cold if it calls something cold, dead if it calls what never returns.
+fn calls_heat(ctx: &Ctx, f: &Func, b: Block) -> Heat {
+    let mut h = Heat::Warm;
+    for v in f.block_insts(b) {
+        if matches!(f.op(v), Op::Call | Op::Invoke) {
+            let known = match f.callee_sym(v).map(|s| ctx.sym(s).kind) {
+                Some(SymKind::Func { attrs, .. }) => attrs,
+                _ => FnAttr::NONE,
+            };
+            let a = f.inst(v).call_attrs() | known;
+            if a.has(FnAttr::NORETURN) {
+                return Heat::Dead;
+            }
+            if a.has(FnAttr::COLD) {
+                h = Heat::Cold;
+            }
+        }
+    }
+    h
 }
 
 fn edge_probs(f: &Func, loops: &Loops, heat: &[Heat], b: Block, succs: &[Block], out: &mut [f32]) {

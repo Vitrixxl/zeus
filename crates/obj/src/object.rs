@@ -261,9 +261,13 @@ fn intern(tab: &mut Vec<u8>, name: &[u8]) -> u32 {
     at
 }
 
-/// Writes the object file, module-level assembly included. `codes`: the compiled functions, in the order they get in memory.
-pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code]) -> Result<Vec<u8>, String> {
-    let units = if ctx.module_asm.is_empty() { Vec::new() } else { vec![crate::inline::module(ctx, &ctx.module_asm)?] };
+/// Writes the object file. `codes`: the compiled functions, in the order they get in memory. [`Ctx::module_asm`] is assembled
+/// here; `units`: other assembly, already parsed by [`crate::inline::module`].
+pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code], units: &[AsmUnit]) -> Result<Vec<u8>, String> {
+    let mut units = units.to_vec();
+    if !ctx.module_asm.is_empty() {
+        units.push(crate::inline::module(ctx, &ctx.module_asm)?);
+    }
     let n = ctx.syms.len();
     let mut o = Obj {
         ctx,

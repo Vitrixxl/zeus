@@ -7,7 +7,7 @@ p=${1:?"$(sed -n 2,3p "$0")"} c=${2:-zeus} n=${3:-40}
 cmd=$("$root/bench/zeus-bench" --only "$p" --config "$c" --build | head -1 | cut -f3)
 [ -n "$cmd" ] || exit 1
 d=$(mktemp -d "$root/target/bench/hot.XXXXXX"); trap 'rm -rf "$d"' EXIT
-core=5
+core=${CORE:-5}
 (eval "${cmd%% && *}" && eval "taskset -c $core perf stat -e cpu_core/cycles/u,cpu_core/instructions/u,cpu_core/branch-misses/u,cpu_core/cache-misses/u -o $d/stat -- ${cmd#* && }" > /dev/null 2>&1
  eval "taskset -c $core perf record -q -F 5000 -e cpu_core/cycles/u -o $d/data -- ${cmd#* && }" > /dev/null 2>&1)
 grep cpu_core "$d/stat" | sed 's/ *(.*//'

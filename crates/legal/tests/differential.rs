@@ -59,8 +59,18 @@ const LEVELS: [(&str, &str, &str); 4] = [
 fn group(dir: &Path, g: &str, text: &str, names: &[String], march: &str, target: &Target) -> Result<Vec<String>, String> {
     let mut errors = Vec::new();
     let z = legalize(g, text, names, target, &mut errors);
+    if !errors.is_empty() {
+        return Ok(errors);
+    }
+    compile(dir, &format!("{g}o"), &text.replace("@F_", "@o_"), march)?;
+    compile(dir, &format!("{g}z"), &z.replace("@F_", "@z_"), march)?;
+    compare(dir, g, names, ["o", "z"], &[format!("{g}o.o"), format!("{g}z.o")])
+}
+
+/// Links the driver with two sets of functions, `<prefix>_<number>`, and runs it.
+fn compare(dir: &Path, g: &str, names: &[String], sets: [&str; 2], objects: &[String]) -> Result<Vec<String>, String> {
     let mut table = String::new();
-    for (p, a) in [("o", "orig"), ("z", "zeus")] {
+    for (p, a) in [(sets[0], "orig"), (sets[1], "zeus")] {
         for i in 0..names.len() {
             _ = writeln!(table, "void {p}_{i}(void*, const void*);");
         }
@@ -76,30 +86,86 @@ fn group(dir: &Path, g: &str, text: &str, names: &[String], march: &str, target:
     }
     table += "};\n";
     std::fs::write(dir.join(format!("{g}t.c")), table).unwrap();
-    if !errors.is_empty() {
-        return Ok(errors);
-    }
-    compile(dir, &format!("{g}o"), &text.replace("@F_", "@o_"), march)?;
-    compile(dir, &format!("{g}z"), &z.replace("@F_", "@z_"), march)?;
-    let files = [format!("{g}t.c"), format!("{g}o.o"), format!("{g}z.o")];
-    let l = Command::new("clang").current_dir(dir).arg("driver.o").args(files).args(["-lm", "-o", g]).output().unwrap();
+    let l = Command::new("clang").current_dir(dir).args(["driver.o", &format!("{g}t.c")]).args(objects).args(["-lm", "-lstdc++", "-o", g]).output().unwrap();
     if !l.status.success() {
         return Err(String::from_utf8_lossy(&l.stderr).to_string());
     }
     let r = Command::new(dir.join(g)).output().unwrap();
     let out = String::from_utf8_lossy(&r.stdout).to_string();
-    if r.status.success() { Ok(errors) } else { Err(format!("{:?}\n{out}", r.status)) }
+    if r.status.success() { Ok(Vec::new()) } else { Err(format!("{:?}\n{out}", r.status)) }
+}
+
+/// Calls between code compiled by LLVM and code that went through legal, both ways.
+fn calls(level: usize) {
+    let (name, march, feat) = LEVELS[level];
+    let Some(dir) = prepare(name) else { return };
+    let target = Target { feat: Feat::NONE.parse(feat), ..Default::default() };
+    let (list, names) = r#gen::calls(700, 77);
+    let join = |f: fn(&r#gen::Call) -> &str| {
+        let mut lines: Vec<&str> = list.iter().flat_map(|c| f(c).lines()).collect();
+        // One declaration of each intrinsic.
+        let mut seen = std::collections::HashSet::new();
+        lines.retain(|l| !l.starts_with("declare") || seen.insert(*l));
+        lines.join("\n") + "\n"
+    };
+    let callers = join(|c| &c.caller) + "declare i32 @__gxx_personality_v0(...)\n";
+    let callees = join(|c| &c.callee);
+    let mut errors = Vec::new();
+    let legal_callers = legalize("callers", &callers, &names, &target, &mut errors);
+    let legal_callees = legalize("callees", &callees, &names, &target, &mut errors);
+    assert!(errors.is_empty(), "{name}: {}", errors.join("\n"));
+    let named = |t: &str, f: &str, c: &str| t.replace("@F_", &format!("@{f}_")).replace("@C_", &format!("@{c}_"));
+    let files = [
+        ("callers-o", named(&callers, "o", "co")),
+        ("callees-o", named(&callees, "", "co")),
+        ("callers-z", named(&legal_callers, "z", "co")),
+        ("callers-y", named(&callers, "y", "cz")),
+        ("callees-z", named(&legal_callees, "", "cz")),
+    ];
+    std::thread::scope(|s| {
+        let all: Vec<_> = files.iter().map(|(n, t)| s.spawn(|| compile(&dir, n, t, march))).collect();
+        all.into_iter().for_each(|t| t.join().unwrap().unwrap());
+    });
+    let objects = files.map(|f| format!("{}.o", f.0));
+    let mut bad = String::new();
+    for (g, sets) in [("calls-legal-to-llvm", ["o", "z"]), ("calls-llvm-to-legal", ["o", "y"])] {
+        if let Err(e) = compare(&dir, g, &names, sets, &objects) {
+            bad += &format!("{g}: {e}\n");
+        }
+    }
+    std::fs::write(dir.join("va.c"), include_str!("va.c")).unwrap();
+    let c = Command::new("clang").current_dir(&dir).args(["-c", "-O1", "va.c"]).status().unwrap();
+    assert!(c.success());
+    let (text, names) = r#gen::variadic(400);
+    let z = legalize("variadic", &text, &names, &target, &mut errors);
+    assert!(errors.is_empty(), "{name}: {}", errors.join("\n"));
+    compile(&dir, "va-o", &text.replace("@F_", "@o_"), march).unwrap();
+    compile(&dir, "va-z", &z.replace("@F_", "@z_"), march).unwrap();
+    if let Err(e) = compare(&dir, "variadic", &names, ["o", "z"], &["va.o".into(), "va-o.o".into(), "va-z.o".into()]) {
+        bad += &e;
+    }
+    assert!(bad.is_empty(), "{name}: {}", bad.chars().take(20000).collect::<String>());
+}
+
+/// A place for the files of a level, with the driver compiled. `None` without clang.
+fn prepare(name: &str) -> Option<std::path::PathBuf> {
+    if Command::new("clang").arg("--version").output().is_err() {
+        eprintln!("clang not found: skipped");
+        return None;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("legal-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two tests can come here at once.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _guard = ONE.lock();
+    std::fs::write(dir.join("driver.c"), include_str!("driver.c")).unwrap();
+    assert!(Command::new("clang").current_dir(&dir).args(["-c", "-O1", "driver.c"]).status().unwrap().success());
+    Some(dir)
 }
 
 fn run_level(level: usize) {
     let (name, march, feat) = LEVELS[level];
-    if Command::new("clang").arg("--version").output().is_err() {
-        return eprintln!("clang not found: skipped");
-    }
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("legal-{name}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("driver.c"), include_str!("driver.c")).unwrap();
-    assert!(Command::new("clang").current_dir(&dir).args(["-c", "-O1", "driver.c"]).status().unwrap().success());
+    let Some(dir) = prepare(name) else { return };
     let target = Target { feat: Feat::NONE.parse(feat), ..Default::default() };
     let groups = r#gen::all();
     let next = AtomicUsize::new(0);
@@ -138,4 +204,20 @@ fn avx() {
 #[test]
 fn avx2() {
     run_level(3);
+}
+#[test]
+fn calls_sse2() {
+    calls(0);
+}
+#[test]
+fn calls_sse42() {
+    calls(1);
+}
+#[test]
+fn calls_avx() {
+    calls(2);
+}
+#[test]
+fn calls_avx2() {
+    calls(3);
 }

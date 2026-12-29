@@ -102,7 +102,7 @@ impl Isel<'_> {
             if self.s.vmap[v.ix()].is_some() || i.ty.bits() != 64 {
                 break;
             }
-            let c = self.f.as_sconst(i.vb());
+            let c = self.rhs_signed(&i);
             match (i.op, c) {
                 (Op::Add, Some(c)) | (Op::Or, Some(c)) if i.op == Op::Add || i.flags.has(Fl::DISJOINT) => {
                     let Some(d) = c.checked_mul(1 << scale).and_then(|c| c.checked_add(a.disp as i64)) else { break };

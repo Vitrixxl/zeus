@@ -423,6 +423,14 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
             }
         });
     }
+    // Branches that do not leave: what the predictor makes of them is what counts, and copies do not help it.
+    let inner = |b: Block| {
+        let t = f.inst(f.term(b));
+        t.op == Op::CondBr && an.loops.contains(l, Block(t.b)) && an.loops.contains(l, Block(t.c)) && b != latch
+    };
+    if blocks.iter().any(|&b| inner(b)) {
+        return None;
+    }
     let mut ops = 0;
     for (k, &v) in all.iter().enumerate() {
         let i = f.inst(v);
@@ -432,7 +440,7 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
             Op::Gep | Op::ICmp if plain == 0 && folded > 0 => 0,
             Op::ZExt | Op::SExt if at(i.va()).is_some_and(|k| f.op(all[k]) == Op::Load && readers[k].0 == 1) => 0,
             // Folds into the operation that reads it.
-            Op::Load if plain == 1 => 0,
+            Op::Load if plain == 1 && !loads_address(f, &all, v) => 0,
             Op::Call | Op::Asm | Op::Invoke | Op::MemCpy | Op::MemMove | Op::MemSet => return None,
             Op::Switch | Op::IndirectBr => return None,
             op if op.is_div() || matches!(op, Op::FDiv | Op::FRem) => return None,
@@ -446,13 +454,17 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
             _ => 1,
         };
     }
-    // For each phi, how long after it its next value is ready.
-    let mut chain = 1;
+    // For each phi, how long after it its next value is ready. Copies share the counters: those do not count.
+    let mut chain = 0;
     for &p in all.iter().take_while(|&&v| f.op(v) == Op::Phi) {
         if f.block_of(p) != h {
             break;
         }
         let Some(n) = f.phi_from(p, latch).and_then(at) else { continue };
+        let i = f.inst(all[n]);
+        if matches!(i.op, Op::Add | Op::Gep) && i.va() == p && (i.vb().is_none() || f.op(i.vb()).is_const()) {
+            continue;
+        }
         let mut when = vec![None::<u32>; all.len()];
         when[at(p)?] = Some(0);
         for (k, &v) in all.iter().enumerate() {
@@ -473,18 +485,28 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
     Some(Cost { ops, chain })
 }
 
+/// Is it a pointer or an index read by an address?
+fn loads_address(f: &Func, all: &[Val], v: Val) -> bool {
+    all.iter().any(|&u| matches!(f.op(u), Op::Gep | Op::Load) && {
+        let mut reads = false;
+        f.each_operand(u, |o| reads |= o == v);
+        reads
+    })
+}
+
 /// Iterations per turn worth having, 1 for none. The counter and its test cost two operations per turn, and at most one jump is taken
 /// per cycle.
-fn factor(c: &Cost, tests: u32) -> u32 {
-    // Hundredths of a cycle per iteration, five operations per cycle.
-    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 20 + (2 + tests) * 20 / u).max(c.chain * 100).max(100 / u);
+fn factor(c: &Cost, tests: u32, long: bool) -> u32 {
+    // Hundredths of a cycle per iteration, six operations per cycle.
+    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 17 + (2 + tests) * 17 / u).max(c.chain * 100).max(100 / u);
     let mut best = (1, time(1));
     for u in [2, 4, 8] {
         if c.ops * u > 40 {
             break;
         }
         let t = time(u);
-        if t * 100 <= best.1 * 88 {
+        // A count nobody knows is often small: the iterations left over and the work before the loop must be paid for.
+        if t * 100 <= best.1 * if long { 88 } else { 78 } {
             best = (u, t);
         }
     }
@@ -515,7 +537,7 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         if counted.is_empty() {
             continue;
         }
-        let by = factor(&c, counted.len() as u32 - 1);
+        let by = factor(&c, counted.len() as u32 - 1, max.is_some_and(|m| m >= 64 && m < 1 << 20));
         if by > 1 {
             plans.push(Plan { l, by, counted });
         }

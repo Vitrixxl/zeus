@@ -28,7 +28,7 @@ const COLD: f32 = 0.03;
 /// What a call that a profile says is hot may cost.
 const HOT_CALL: u32 = 3000;
 /// A caller stops growing there, but for tiny callees.
-const MAX_CALLER: u32 = 60_000;
+const MAX_CALLER: u32 = 250_000;
 /// A body so small that it is hardly more than the call.
 const SMALL: u32 = 100;
 /// Stack a callee may bring into a function that recurses.
@@ -426,7 +426,9 @@ impl<S: Default> Worker<S> {
         let freq = self.inl.freq[home.ix()];
         // Runs of this very call, when a profile tells.
         let runs = if sh.hot > 0 { f.counts.get(home.ix()).copied() } else { None };
-        let cold = freq < COLD || runs == Some(0) || i.call_attrs().has(FnAttr::COLD) || g.attrs.has(FnAttr::COLD) || f.attrs.has(FnAttr::COLD);
+        let cold = freq < COLD
+            || runs == Some(0)
+            || (i.call_attrs() | g.attrs).any(FnAttr::COLD | FnAttr::NORETURN) || f.attrs.has(FnAttr::COLD);
         let overhead = cost::call_overhead(ctx, f, p.call);
         let mut limit = sh.opts.inline_limit;
         if g.attrs.any(FnAttr::INLINEHINT | FnAttr::HOT) {
@@ -486,7 +488,7 @@ impl<S: Default> Worker<S> {
         };
         // A short function that seldom needs a long one is better off without it: it can then go into its own callers.
         let small = sh.opts.inline_limit;
-        let wanted = sh.cg.ncalls[me as usize] >= 2 && !sh.recursive[me as usize] && !f.attrs.any(FnAttr::NOINLINE | FnAttr::COLD);
+        let wanted = sh.cg.ncalls[me as usize] >= 2 && !f.attrs.any(FnAttr::NOINLINE | FnAttr::COLD);
         let defers = |left: u32| wanted && freq <= 0.6 && left > SMALL && size <= small && size + left > small;
         if s.size <= bound(s.size, s.blocks == 1) && !defers(s.size) {
             return Some(s.size);

@@ -115,6 +115,8 @@ fn add(p: &mut Param, q: &Param) {
 struct Work {
     origins: Origins,
     cfg: Cfg,
+    /// Blocks that can run, in reverse postorder: a call that never returns ends its path.
+    rpo: Vec<Block>,
     guess: Vec<Facts>,
 }
 
@@ -177,6 +179,13 @@ impl Work {
             // SAFETY: a task we waited for wrote them.
             Some(unsafe { done.get(k as usize) })
         };
+        let ends = |v: Val| {
+            matches!(f.op(v), Op::Call | Op::Invoke)
+                && (f.inst(v).call_attrs().has(FnAttr::NORETURN)
+                    || of(v).is_some_and(|k| k.attrs.has(FnAttr::NORETURN))
+                    || f.callee_sym(v).and_then(|s| func_kind(ctx, s)).is_some_and(|k| k.2.has(FnAttr::NORETURN)))
+        };
+        reach(f, &self.cfg, &ends, &mut self.rpo);
         let mut last: (Val, Option<&Facts>) = (Val::NONE, None);
         let mut param = |v: Val, k: usize| {
             if last.0 != v {
@@ -185,15 +194,25 @@ impl Work {
             let own = ctx.get_sig(SigId(f.inst(v).c)).attr(k).attrs;
             own | last.1.and_then(|x| x.params.get(k)).map_or(ParamAttr::NONE, |p| p.attrs)
         };
-        self.origins.run_with(ctx, f, &self.cfg.rpo, &mut param);
+        self.origins.run_with(ctx, f, &self.rpo, &mut param);
         let o = &self.origins;
 
         let mut e = Effects::default();
+        // The copy of a byval argument belongs to the callee, but making it reads the caller's memory.
+        for k in 0..sig.param_attrs.len() {
+            if sig.attr(k).attrs.has(ParamAttr::BYVAL) {
+                e.read |= if k < TRACKED as usize { 1 << k } else { UNKNOWN };
+            }
+        }
         let (mut nounwind, mut willreturn, mut norecurse, mut returns) = (true, !cycle, !cycle, false);
         let mut result: Option<Val> = None;
         let mut same_result = true;
-        for &b in &self.cfg.rpo {
+        for &b in &self.rpo {
+            let mut over = false;
             for v in f.block_insts(b) {
+                if over {
+                    break;
+                }
                 let i = f.inst(v);
                 let at = |x: Val| o.of[x.ix()] | if o.of[x.ix()] == 0 { UNKNOWN } else { 0 };
                 match i.op {
@@ -275,6 +294,8 @@ impl Work {
                         let known = of(v);
                         let sym = f.callee_sym(v).and_then(|s| func_kind(ctx, s));
                         let a = i.call_attrs() | known.map_or(FnAttr::NONE, |k| k.attrs) | sym.map_or(FnAttr::NONE, |s| s.2);
+                        // The exception of an invoke still goes on.
+                        over = a.has(FnAttr::NORETURN) && i.op == Op::Call;
                         nounwind &= i.op == Op::Invoke || a.has(FnAttr::NOUNWIND);
                         willreturn &= a.has(FnAttr::WILLRETURN);
                         norecurse &= a.has(FnAttr::NORECURSE);
@@ -285,10 +306,10 @@ impl Work {
                         for (k, &x) in f.args(v).iter().enumerate() {
                             let p = o.of[x.ix()];
                             let q = call.attr(k).attrs | known.and_then(|n| n.params.get(k)).map_or(ParamAttr::NONE, |p| p.attrs);
-                            if p == 0 || q.has(ParamAttr::READNONE) {
+                            if p == 0 || q.has(ParamAttr::READNONE) && !q.has(ParamAttr::BYVAL) {
                                 continue;
                             }
-                            if !q.any(ParamAttr::WRITEONLY) && !a.has(FnAttr::WRITEONLY) {
+                            if q.has(ParamAttr::BYVAL) || !q.has(ParamAttr::WRITEONLY) && !a.has(FnAttr::WRITEONLY) {
                                 e.read |= p;
                             }
                             if !q.any(ParamAttr::READONLY | ParamAttr::BYVAL) && !a.has(FnAttr::READONLY) {
@@ -322,16 +343,16 @@ impl Work {
         set(FnAttr::WRITEONLY, r == 0 && w != 0);
         set(FnAttr::ARGMEMONLY, (r | w) & !PARAMS == 0 && r | w != 0);
         // Allocating is an effect of its own: two calls give two results.
-        if new.attrs.has(FnAttr::READNONE) && (calls_effect(ctx, f, &self.cfg, &of)) {
+        if new.attrs.has(FnAttr::READNONE) && (calls_effect(ctx, f, &self.rpo, &of)) {
             new.attrs = new.attrs.without(FnAttr::READNONE).with(FnAttr::ARGMEMONLY);
-        } else if new.attrs.has(FnAttr::READONLY) && calls_effect(ctx, f, &self.cfg, &of) {
+        } else if new.attrs.has(FnAttr::READONLY) && calls_effect(ctx, f, &self.rpo, &of) {
             new.attrs = new.attrs.without(FnAttr::READONLY);
         }
         let mut set = |a: FnAttr, yes: bool| if yes { new.attrs |= a };
         set(FnAttr::NOUNWIND, nounwind);
         set(FnAttr::NORETURN, !returns);
         set(FnAttr::NORECURSE, norecurse);
-        set(FnAttr::COLD, all_cold(ctx, f, &self.cfg));
+        set(FnAttr::COLD, all_cold(ctx, f, &self.cfg, &self.rpo, &ends));
         if willreturn {
             let loops = Loops::new(&self.cfg, &Dom::new(&self.cfg));
             let ends = |l: usize| constant_trips(f, &loops, l as u32).is_some_and(|t| t.0 < 4096);
@@ -340,7 +361,7 @@ impl Work {
         }
 
         new.params = self.entry_facts(ctx, f, sig, &of);
-        if calls_effect(ctx, f, &self.cfg, &of) {
+        if calls_effect(ctx, f, &self.rpo, &of) {
             // The memory may be freed before the end: it is not safe to read at any time.
             new.params.iter_mut().for_each(|p| p.size = 0);
         }
@@ -373,7 +394,7 @@ impl Work {
             if fresh {
                 new.ret.attrs |= ParamAttr::NOALIAS;
             }
-            let all = self.cfg.rpo.iter().all(|&b| {
+            let all = self.rpo.iter().all(|&b| {
                 let t = f.inst(f.term(b));
                 t.op != Op::Ret || nonnull(ctx, f, sig, t.va(), 6)
             });
@@ -461,14 +482,73 @@ impl Work {
     }
 }
 
+/// Blocks reached from the entry without going past what `ends` a path, in reverse postorder.
+fn reach(f: &Func, cfg: &Cfg, ends: &impl Fn(Val) -> bool, out: &mut Vec<Block>) {
+    out.clear();
+    out.extend_from_slice(&cfg.rpo);
+    let mut cut = false;
+    let mut stops: Vec<bool> = Vec::new();
+    for &b in &cfg.rpo {
+        let stop = f.block_insts(b).any(|v| f.op(v) == Op::Call && ends(v));
+        cut |= stop && !cfg.succs(b).is_empty();
+        stops.push(stop);
+    }
+    if !cut {
+        return;
+    }
+    let mut live = vec![false; cfg.rpo.len()];
+    let mut work = vec![0u32];
+    live[0] = true;
+    while let Some(i) = work.pop() {
+        if stops[i as usize] {
+            continue;
+        }
+        for s in cfg.succs(cfg.rpo[i as usize]) {
+            let j = cfg.order[s.ix()];
+            if !std::mem::replace(&mut live[j as usize], true) {
+                work.push(j);
+            }
+        }
+    }
+    out.retain(|b| live[cfg.order[b.ix()] as usize]);
+}
+
+/// Cuts what follows the calls that never return. True if something went away.
+pub(crate) fn cut_dead_ends(f: &mut Func) -> bool {
+    let mut any = false;
+    for n in 0..f.layout.len() {
+        let b = f.layout[n];
+        let ends = |f: &Func, v: Val| f.op(v) == Op::Call && f.inst(v).call_attrs().has(FnAttr::NORETURN) && !f.inst(v).flags.has(Fl::MUSTTAIL);
+        let Some(call) = f.block_insts(b).find(|&v| ends(f, v)) else { continue };
+        if f.op(f.next(call)) == Op::Unreachable {
+            continue;
+        }
+        any = true;
+        let mut succs: Vec<Block> = Vec::new();
+        f.each_succ(f.term(b), |s| succs.push(s));
+        succs.into_iter().for_each(|s| f.remove_phi_pred(s, b, true));
+        let mut v = f.next(call);
+        while v.is_some() {
+            let next = f.next(v);
+            f.remove(v);
+            v = next;
+        }
+        f.push(b, Inst::new(Op::Unreachable, Ty::VOID, 0, 0, 0));
+    }
+    if any {
+        crate::inline::prune(f);
+    }
+    any
+}
+
 fn self_calls(funcs: &[Func], f: u32) -> bool {
     let f = &funcs[f as usize];
     f.layout.iter().any(|&b| f.block_insts(b).any(|v| matches!(f.op(v), Op::Call | Op::Invoke) && f.callee_sym(v) == Some(f.sym)))
 }
 
 /// Is there a call that must run each time although it touches nothing we can see (malloc, a clock...)?
-fn calls_effect<'a>(ctx: &Ctx, f: &Func, cfg: &Cfg, of: &impl Fn(Val) -> Option<&'a Facts>) -> bool {
-    cfg.rpo.iter().any(|&b| {
+fn calls_effect<'a>(ctx: &Ctx, f: &Func, rpo: &[Block], of: &impl Fn(Val) -> Option<&'a Facts>) -> bool {
+    rpo.iter().any(|&b| {
         f.block_insts(b).any(|v| {
             if !matches!(f.op(v), Op::Call | Op::Invoke) {
                 return false;
@@ -489,7 +569,7 @@ fn constant_memory(ctx: &Ctx, f: &Func, mut p: Val) -> bool {
 }
 
 /// Does every path from the start go through a call marked cold?
-fn all_cold(ctx: &Ctx, f: &Func, cfg: &Cfg) -> bool {
+fn all_cold(ctx: &Ctx, f: &Func, cfg: &Cfg, rpo: &[Block], ends: &impl Fn(Val) -> bool) -> bool {
     let mut cold = vec![false; f.blocks.len()];
     let calls_cold = |b: Block| {
         f.block_insts(b).any(|v| {
@@ -498,8 +578,9 @@ fn all_cold(ctx: &Ctx, f: &Func, cfg: &Cfg) -> bool {
                     || f.callee_sym(v).and_then(|s| func_kind(ctx, s)).is_some_and(|k| k.2.has(FnAttr::COLD)))
         })
     };
-    for &b in cfg.rpo.iter().rev() {
-        let s = cfg.succs(b);
+    for &b in rpo.iter().rev() {
+        // Leaving the program is not a sign of coldness by itself.
+        let s = if f.block_insts(b).any(ends) { &[] } else { cfg.succs(b) };
         cold[b.ix()] = !s.is_empty() && s.iter().all(|s| cold[s.ix()]) || calls_cold(b);
     }
     cold[f.entry().ix()]

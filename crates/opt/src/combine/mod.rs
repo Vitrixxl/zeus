@@ -11,9 +11,11 @@ mod int;
 mod load;
 mod logic;
 mod phi;
+mod pre;
 mod select;
 mod vector;
 
+pub(crate) use pre::goes_on;
 pub(crate) use select::implied_by;
 
 use crate::{
@@ -59,6 +61,8 @@ enum What {
 pub struct Options {
     /// Last run: assumptions are dropped, `is.constant` is answered.
     pub last: bool,
+    /// Loads may be added on some paths to remove others.
+    pub partial: bool,
 }
 
 #[derive(Default)]
@@ -81,6 +85,8 @@ pub struct Combine {
     facts: Vec<Fact>,
     /// Facts computed by the previous walk of the same function can be used for values not visited yet.
     warm: bool,
+    /// Loads that stayed, in the order of the walk.
+    loads: Vec<Val>,
     pub changes: u32,
 }
 
@@ -170,6 +176,7 @@ impl Combine {
         self.fact_of.clear();
         self.fact_of.resize(n, NONE);
         self.facts.clear();
+        self.loads.clear();
         let entry = f.entry();
         let mut cx = Cx { ctx, f, s: self, opt, at: Val::NONE, block: entry, version: Version::ENTRY, depth: 0 };
         let mut dead = false;
@@ -198,6 +205,9 @@ impl Combine {
             }
             let (s, f) = (&mut *cx.s, &*cx.f);
             f.each_succ(f.term(b), |t| _ = s.live.add(t.ix()));
+        }
+        if opt.partial && !dead {
+            cx.partial_loads();
         }
         let changes = self.changes;
         if dead {

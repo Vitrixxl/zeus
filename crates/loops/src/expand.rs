@@ -36,7 +36,7 @@ impl Scev {
     /// Can [`Scev::expand`] compute it right before `at`, without a trap?
     pub fn can_expand(&mut self, cx: Cx, e: Ex, at: Val) -> bool {
         let mut divisors = Vec::new();
-        let mut ok = true;
+        let mut ok = !self.node(e).ptr || self.from_one_pointer(e);
         self.walk(e, &mut |e, n| {
             match n.kind {
                 Ek::Unknown => ok &= available(cx, Val(n.a), at),
@@ -56,6 +56,19 @@ impl Scev {
             let b = cx.f.block_of(at);
             self.range_at(cx, d, b).umin() > 0
         })
+    }
+    /// Is it one pointer plus an offset, so that what is made still says which object it is in?
+    fn from_one_pointer(&self, e: Ex) -> bool {
+        let n = self.node(e);
+        match n.kind {
+            Ek::Unknown | Ek::Sym => true,
+            Ek::Sum => {
+                let mut it = self.terms(e).iter().filter(|t| self.node(t.1).ptr);
+                it.next().is_some_and(|t| t.0 == 1 && self.from_one_pointer(t.1)) && it.next().is_none()
+            }
+            Ek::Rec => self.from_one_pointer(Ex(n.a)),
+            _ => false,
+        }
     }
     /// About how many instructions it takes, with nothing reused. A multiplication counts for 2, a division by a variable for 20.
     pub fn cost(&self, e: Ex) -> u32 {

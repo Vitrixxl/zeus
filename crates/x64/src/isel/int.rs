@@ -286,7 +286,7 @@ impl Isel<'_> {
         let shifted = |this: &Self, v: Val| -> Option<(Val, u8)> {
             let o = this.origin(v);
             let k = this.f.inst(o);
-            let c = this.f.as_iconst(k.vb());
+            let c = this.rhs(k);
             // The register must hold at least the bits of this addition.
             if this.f.ty(o).bits() < i.ty.bits() || this.s.vmap[o.ix()].is_some() || this.s.uses[o.ix()] > 2 {
                 return None;

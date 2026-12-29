@@ -95,9 +95,9 @@ macro_rules! rt {
 
 rt! {
     UDivTi "__udivti3" "qqq", SDivTi "__divti3" "qqq", URemTi "__umodti3" "qqq", SRemTi "__modti3" "qqq",
-    HalfToF32 "__extendhfsf2" "fh", F32ToHalf "__truncsfhf2" "hf", F64ToHalf "__truncdfhf2" "hd", F80ToHalf "__truncxfhf2" "hx",
+    F64ToHalf "__truncdfhf2" "hd", F80ToHalf "__truncxfhf2" "hx",
     F128ToHalf "__trunctfhf2" "ht",
-    F32ToBf "__truncsfbf2" "hf", F64ToBf "__truncdfbf2" "hd", F80ToBf "__truncxfbf2" "hx", F128ToBf "__trunctfbf2" "ht",
+    F64ToBf "__truncdfbf2" "hd", F80ToBf "__truncxfbf2" "hx", F128ToBf "__trunctfbf2" "ht",
     F32ToTi "__fixsfti" "qf", F64ToTi "__fixdfti" "qd", F80ToTi "__fixxfti" "qx", F128ToTi "__fixtfti" "qt",
     F32ToUTi "__fixunssfti" "qf", F64ToUTi "__fixunsdfti" "qd", F80ToUTi "__fixunsxfti" "qx", F128ToUTi "__fixunstfti" "qt",
     TiToF32 "__floattisf" "fq", TiToF64 "__floattidf" "dq", TiToF80 "__floattixf" "xq", TiToF128 "__floattitf" "tq",
@@ -251,28 +251,20 @@ fn legal_sig(ctx: &mut Ctx, i: usize, caps: Caps) -> Option<Sig> {
         return None;
     }
     let s = s.clone();
-    let mut attrs = Vec::with_capacity(params.len() + 1);
-    let mut params = Vec::with_capacity(params.len() + 1);
+    let mut list = Vec::with_capacity(params.len() + 1);
     if demoted {
-        params.push(Ty::PTR);
         let align = ctx.types.align(s.ret).trailing_zeros() as u8;
-        attrs.push(Param { attrs: ParamAttr::SRET | ParamAttr::NOALIAS, align, size: 0 });
+        list.push(Piece { ty: Ty::PTR, attr: Param { attrs: ParamAttr::SRET | ParamAttr::NOALIAS, align, size: 0 }, pair: false });
     }
     for (k, &t) in s.params.iter().enumerate() {
-        let at = params.len();
-        abi_pieces(&ctx.types, caps, t, &mut params);
-        for (j, p) in params[at..].iter().enumerate() {
-            attrs.push(if j == 0 && params.len() == at + 1 {
-                let a = s.attr(k);
-                if *p == t { a } else { Param { attrs: a.attrs.without(ParamAttr::ZEXT | ParamAttr::SEXT), ..a } }
-            } else {
-                Param { attrs: s.attr(k).attrs.without(ParamAttr::ZEXT | ParamAttr::SEXT), ..Param::default() }
-            });
-        }
-        // The halves of an i128 stay together.
-        let mut at = at;
-        i128_starts(&ctx.types, caps, t, &mut at, &mut |j| attrs[j].align = 4);
+        add_pieces(&ctx.types, caps, t, s.attr(k), &mut list);
     }
+    let list: Vec<Piece> = match arrange(&list) {
+        Some(order) => order.into_iter().map(|k| k.map_or(FILLER, |k| list[k])).collect(),
+        None => list,
+    };
+    let params: Vec<Ty> = list.iter().map(|p| p.ty).collect();
+    let mut attrs: Vec<Param> = list.iter().map(|p| p.attr).collect();
     // Attributes of variable arguments keep their distance from the fixed ones.
     attrs.extend(s.param_attrs.iter().skip(s.params.len()));
     let (ret, ret_attr) = match &ret[..] {
@@ -286,21 +278,91 @@ fn legal_sig(ctx: &mut Ctx, i: usize, caps: Caps) -> Option<Sig> {
     Some(Sig { ret, params: params.into(), vararg: s.vararg, cc: s.cc, ret_attr, param_attrs: attrs.into() })
 }
 
-/// Calls `f` with the position of the first half of each i128 in the pieces of a type, which start at `at`.
-fn i128_starts(types: &Types, caps: Caps, t: Ty, at: &mut usize, f: &mut dyn FnMut(usize)) {
-    if t.is_agg() {
-        for i in 0..types.fields(t) {
-            i128_starts(types, caps, types.field(t, i).0, at, f);
-        }
-        return;
-    }
+/// An argument, once legal: what one register holds.
+#[derive(Copy, Clone, Debug)]
+pub struct Piece {
+    pub ty: Ty,
+    pub attr: Param,
+    /// This one and the next are the halves of an i128.
+    pub pair: bool,
+}
+/// Only there to take a place.
+const FILLER: Piece = Piece { ty: Ty::I64, attr: Param { attrs: ParamAttr::NONE, align: 0, size: 0 }, pair: false };
+
+/// Appends the pieces of an argument.
+pub fn add_pieces(types: &Types, caps: Caps, t: Ty, attr: Param, out: &mut Vec<Piece>) {
     let mut p = Vec::new();
     abi_pieces(types, caps, t, &mut p);
-    let bits = t.scalar().bits();
-    if t.scalar().is_int() && bits > 64 && bits <= 128 {
-        for j in (0..p.len()).step_by(2) {
-            f(*at + j);
-        }
+    // Only an argument of exactly this type: LLVM treats i96, and those in aggregates or vectors, as separate i64.
+    let halves = t == Ty::I128;
+    // Extended by who made the pieces.
+    let changed = Param { attrs: attr.attrs.without(ParamAttr::ZEXT | ParamAttr::SEXT), ..attr };
+    out.extend(p.iter().enumerate().map(|(j, &ty)| Piece {
+        ty,
+        attr: if p[..] == [t] { attr } else if p.len() == 1 { changed } else { Param::default() },
+        pair: halves && j == 0,
+    }));
+}
+
+/// An i128 is either in two registers or on the stack at a multiple of 16, and then leaves the last register to who comes next.
+/// Nothing says so to the code generator: put the arguments in an order, with fillers (`None`), that ends there by the
+/// usual rules. `None` when they are fine as they are.
+pub fn arrange(list: &[Piece]) -> Option<Vec<Option<usize>>> {
+    if !list.iter().any(|p| p.pair) {
+        return None;
     }
-    *at += p.len();
+    let (mut gpr, mut sse, mut stack) = (0u32, 0u32, 0u64);
+    // In registers, on the stack: each in order.
+    let (mut regs, mut later): (Vec<Option<usize>>, Vec<usize>) = (Vec::new(), Vec::new());
+    let mut k = 0;
+    while k < list.len() {
+        let p = &list[k];
+        if p.pair {
+            if gpr + 2 <= 6 {
+                gpr += 2;
+                regs.extend([Some(k), Some(k + 1)]);
+            } else {
+                later.extend([k, k + 1]);
+            }
+            k += 2;
+            continue;
+        }
+        let class = match p.ty.kind() {
+            _ if p.attr.attrs.has(ParamAttr::BYVAL) => None,
+            Kind::F80 => None,
+            Kind::Int(_) | Kind::Ptr => Some((&mut gpr, 6)),
+            _ => Some((&mut sse, 8)),
+        };
+        match class {
+            Some((n, max)) if *n < max => {
+                *n += 1;
+                regs.push(Some(k));
+            }
+            _ => later.push(k),
+        }
+        k += 1;
+    }
+    // A pair on the stack while registers are left would go there.
+    if later.iter().any(|&k| list[k].pair) {
+        regs.extend((gpr..6).map(|_| None));
+    }
+    let mut out = regs;
+    for k in later {
+        let p = &list[k];
+        let (size, align) = match p.ty.kind() {
+            _ if p.attr.attrs.has(ParamAttr::BYVAL) => ((p.attr.size as u64).next_multiple_of(8), 1u64 << p.attr.align),
+            Kind::F80 => (16, 16),
+            _ if p.pair => (8, 16),
+            _ => ((p.ty.store_bytes() as u64).next_multiple_of(8), (p.ty.store_bytes() as u64).next_power_of_two()),
+        };
+        let align = align.max(8);
+        if p.pair && stack % 16 != 0 {
+            out.push(None);
+            stack += 8;
+        }
+        stack = stack.next_multiple_of(align) + size;
+        out.push(Some(k));
+    }
+    let same = out.len() == list.len() && out.iter().enumerate().all(|(i, k)| *k == Some(i));
+    (!same).then_some(out)
 }

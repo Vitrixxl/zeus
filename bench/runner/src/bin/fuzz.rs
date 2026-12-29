@@ -14,7 +14,7 @@ usage: zeus-fuzz [run] [options]      look for failures
   --time SECONDS     default 60
   --jobs N           default: half of the cores
   --gen G,G          csmith yarpgen ir stress (default: all; stress only looks for crashes of the compiler)
-  --config C,C       default zeus-O0,zeus-O1,zeus-O2,zeus (names of zeus-bench, or label=command {in} {out})
+  --config C,C       default zeus-O0,zeus-O1,zeus-O2,zeus,zeus-native (names of zeus-bench, or label=command {in} {out})
   --seed N           first seed (default: from the clock)
   --out DIR          default tests/fuzz
   --no-reduce        keep failures whole
@@ -231,7 +231,7 @@ fn main() {
     }
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
-    let (mut time, mut configs, mut gens) = (0, "zeus-O0,zeus-O1,zeus-O2,zeus".to_string(), "csmith,yarpgen,ir,ir,stress".to_string());
+    let (mut time, mut configs, mut gens) = (0, "zeus-O0,zeus-O1,zeus-O2,zeus,zeus-native".to_string(), "csmith,yarpgen,ir,ir,stress".to_string());
     let mut o = Opts { time: 60, jobs: cpus / 2, gens: vec![], configs: vec![], seed: clock >> 20 & 0xffff_ffff, out: runner::root().join("tests/fuzz"), reduce: true, max: 40 };
     let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);

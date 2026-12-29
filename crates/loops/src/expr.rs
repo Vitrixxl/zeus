@@ -302,7 +302,8 @@ impl Scev {
                 list.iter().for_each(|t| part(self, t.1));
                 n.tz = if n.kind == Ek::Sum {
                     let k = if n.k == 0 { bits } else { n.k.trailing_zeros() as u8 };
-                    n.ptr = list.iter().any(|t| t.0 == 1 && self.node(t.1).ptr);
+                    // One pointer in all: p - q is a number.
+                    n.ptr = bits == 64 && list.iter().filter(|t| self.node(t.1).ptr).fold(0u64, |n, t| n.wrapping_add(t.0)) == 1;
                     list.iter().fold(k, |z, t| z.min((t.0.trailing_zeros() as u8 + self.node(t.1).tz).min(bits)))
                 } else {
                     list.iter().fold(0u32, |z, t| z + (t.0 as u32).min(64) * self.node(t.1).tz as u32).min(bits as u32) as u8
