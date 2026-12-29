@@ -28,20 +28,28 @@ Shared parts:
 Rules for callers: a `Val` keeps its meaning over these passes only if it is still used; hold no `Val` across `run`.
 
 ## State
-- `run` = clean, SROA, combine (with load PRE), dead stores, threading, control flow, combine again. Tests: `crates/opt/tests/diff.py c ieee torture unit reg`
-  (2800 programs, all right on 2026-12-29 14:35), `crates/opt/tests/count.py [-g 0|2] program...` (dynamic instructions against `opt -O2`).
-- Being added: tail recursion, merging of stores and of byte loads, call results through copies; then compile time (too slow for now).
-- `Phase::Late` makes the lookup tables.
-- `Opt::trace = true` prints the function after each step; debug builds verify the IR after each step.
+- `run` = clean, SROA, compact (renumbers values and blocks), combine (with load PRE), tail recursion (Early) or dead stores, then threading, control
+  flow and combine again. `Phase::Late` makes the lookup tables.
+- `Opt::trace = true` prints the function after each step, `Opt::budget = Some(n)` stops after n steps; debug builds verify the IR after each step.
 - `run` never leaves unreachable blocks. Facts assume the function is well-formed: call `clean::cfg` first after a pass that is not.
+- Being added: merging of stores and of byte loads, call results through copies; then compile time (still too slow).
+
+## Tests (`crates/opt/tests`, all on `examples/opt.rs`, our passes alone)
+- `diff.py c ieee torture unit reg`: 2800 programs. `memfuzz.py`: random programs around memory (unknown indices, loops, pointers to locals), each
+  failure being checked with ASan/UBSan first. `locate.py FILE FUNCTION`: the step that breaks a function, before and after.
+- `cargo test -p zeus-opt combine::check`: random expressions through every algebraic rule, poison included; more with `ZEUS_CHECK=25 ZEUS_SEED=n`.
+- `count.py [-g 0|2] program...`: dynamic instructions against `opt -O2`.
 
 ## Reports
-- Ordered atomics in `Alias::mod_ref` (seq_cst `atomicrmw`, acquire load...): fixed at 13:56, own bytes included (`tests/ll/alias_ordered_own_bytes.ll`).
-  Workarounds can go.
-- sqlite3Malloc, md_analyze_inlines, unsafe_yyjson_mut_ptr_putx: not reproducible on the tree of 14:35 (`zeus -O3 --verify` is clean on all of
-  SQLite, md4c, yyjson, zlib, zstd, lz4, lua). The first was load PRE replacing values after the walk (fixed 14:28), the second a block that lost its
-  last predecessor inside `flow` (now removed at once). Tests: `opt_load_after_lifetime_end.ll`, `opt_flow_noreturn_phi.ll`.
-- `zeus -O3 --verify` on lua's ldo.c: *nest* breaks luaD_poscall (`shufflevector <2 x i64> .. to <16 x i32>`).
+- 15:05. Whetstone: a replaced value lost its type, so a store of it, seen around a loop, looked 0 bytes long and overlapped nothing
+  (`opt_rotate_cells_in_loop.ll`). ir30076: `fcmp oeq (uitofp x), -1.5` was true (`opt_fcmp_int_below_range.ll`). QuickJS and Rust's phis without entry: three
+  causes in `flow`, all in chains of tests made into switches (`opt_flow_chain_*.ll`, `opt_flow_forget_default.ll`).
+- Found by the new tests: `(p | z) ^ (q | z)` (`opt_xor_of_ors.ll`), a pointer through two phis in SROA (`opt_sroa_pointer_through_two_phis.ll`).
+- Ordered atomics in `Alias::mod_ref`: fixed at 13:56, own bytes included (`alias_ordered_own_bytes.ll`). Workarounds can go.
+- Shuffles made by `nest` are only merged when the result is one instruction for sure.
+- *nest*: `zeus -O3 --verify` on QuickJS and c-testsuite 00176.c panics in lift.rs:1297 (index u32::MAX: probably `Val::NONE`, a Gep without index).
+- *loops*: `trunc i64 to ptr` after "loops final" on monocypher's main (seen at 14:43).
+- torture 941014-2.c reads uninitialized `malloc` memory: its output changes from run to run, not a bug.
 - **SQLite, where the extra instructions come from** (speedtest1 --size 8 --testset main, 14:40, M instructions): clang -O3 991; Zeus's final IR through
   LLVM's code generator **925**; Zeus alone 1095. The IR is 7 % *below* clang; the code generator (legal + x64) adds 18 % on the same IR.
-  Script to redo it for any program: compile `zeus -O3 --exe --emit-ll` with `clang -O3 -Xclang -disable-llvm-passes`.
+  To redo it: compile `zeus -O3 --exe --emit-ll` with `clang -O3 -Xclang -disable-llvm-passes`.

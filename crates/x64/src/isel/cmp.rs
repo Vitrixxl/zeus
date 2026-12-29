@@ -22,7 +22,16 @@ impl Isel<'_> {
     pub(super) fn redo(&self, v: Val) -> bool {
         // Not when it would keep its operands alive in a loop it is out of.
         let b = self.f.block_of(v);
-        b == self.blk || self.loops.of[b.ix()] == self.loops.of[self.blk.ix()] && self.s.vmap[v.ix()].is_none()
+        if b == self.blk {
+            return true;
+        }
+        if self.s.vmap[v.ix()].is_some() {
+            return false;
+        }
+        let i = self.f.inst(v);
+        // One register either way when the other operand is a constant.
+        self.loops.of[b.ix()] == self.loops.of[self.blk.ix()]
+            || i.op == Op::ICmp && self.f.as_sconst(i.vb()).is_some_and(|c| c as i32 as i64 == c)
     }
 
     /// Emits what puts the condition `v` in the flags, and says how to read it. Nothing may touch the flags in between.
@@ -607,7 +616,17 @@ impl Isel<'_> {
         }
         self.at = v;
         let tail = self.cut();
-        let mid = self.new_block(self.s.blocks[self.cur as usize].freq * 0.5);
+        let freq = self.s.blocks[self.cur as usize].freq * 0.5;
+        // What only one side needs is computed there, in a block of its own. (One of them must exist: the edges differ.)
+        let mut arms = [Vec::new(), Vec::new()];
+        for &s in &all {
+            let i = *self.f.inst(s);
+            for (k, x) in [(0, i.vb()), (1, i.vc())] {
+                if self.sinks_in_arm(x) {
+                    arms[k].push(x);
+                }
+            }
+        }
         let start = self.m.phis.len() as u32;
         let (mut yes, mut no) = (Vec::new(), Vec::new());
         for &s in &all {
@@ -623,21 +642,54 @@ impl Isel<'_> {
         self.m.args.extend_from_slice(&yes);
         let na = self.m.args.len() as u32;
         self.m.args.extend_from_slice(&no);
-        let k = self.flags_of(c)?;
-        let k = if let Cond::Const(b) = k {
-            self.end(self.cur, Term::Jmp, &[(tail, 1.0, if b { ya } else { na })]);
-            // The other block must stay reachable for the arrays to make sense: it is not, so it goes nowhere.
-            self.s.blocks.pop();
-            return Ok(());
-        } else {
-            k
+        let sure = match self.f.op(self.origin(c)) {
+            Op::IConst => Some(self.f.as_iconst(self.origin(c)) == Some(1)),
+            Op::Undef | Op::Poison => Some(false),
+            _ => None,
         };
-        self.branch(self.cur, k, (tail, 0.5, ya), (mid, 0.5, 0));
-        self.s.code.push(MInst::new(O::NOP, Size::D));
-        let n = self.s.code.len() as u32;
-        self.s.blocks[mid as usize].code = (n - 1, n);
-        self.end(mid, Term::Jmp, &[(tail, 1.0, na)]);
+        if let Some(b) = sure {
+            self.end(self.cur, Term::Jmp, &[(tail, 1.0, if b { ya } else { na })]);
+            return Ok(());
+        }
+        let mut to = [(tail, 0.5, ya), (tail, 0.5, na)];
+        for k in 0..2 {
+            if arms[k].is_empty() && (k == 0 || to[0].0 != tail) {
+                continue;
+            }
+            let arm = self.new_block(freq);
+            let cur = std::mem::replace(&mut self.cur, arm);
+            let keep = (std::mem::take(&mut self.s.seq), std::mem::take(&mut self.s.rev));
+            // Users before operands, as everywhere.
+            let mut work = std::mem::take(&mut arms[k]);
+            work.sort_unstable_by_key(|x| self.s.pos[x.ix()]);
+            while let Some(x) = work.pop() {
+                self.s.done[x.ix()] = true;
+                self.inst(x)?;
+                self.flush();
+                let mut more = Vec::new();
+                self.f.each_operand(x, |o| more.push(o));
+                for o in more {
+                    if self.s.vmap[o.ix()].is_some() && self.sinks_in_arm(o) && !work.contains(&o) {
+                        work.push(o);
+                    }
+                }
+                work.sort_unstable_by_key(|x| self.s.pos[x.ix()]);
+            }
+            self.close(arm as usize);
+            (self.s.seq, self.s.rev) = keep;
+            self.cur = cur;
+            self.end(arm, Term::Jmp, &[(tail, 1.0, to[k].2)]);
+            to[k] = (arm, 0.5, 0);
+        }
+        let k = self.flags_of(c)?;
+        self.branch(self.cur, k, to[0], to[1]);
         Ok(())
+    }
+    /// Is `x` only computed for one side of a select, by something that can wait until that side is chosen?
+    fn sinks_in_arm(&self, x: Val) -> bool {
+        let i = self.f.inst(x);
+        let ok = i.op.is_float_bin() && i.op != Op::FRem || i.op == Op::FNeg || matches!(i.op, Op::FpExt | Op::FpTrunc | Op::SiToFp);
+        ok && i.ty != Ty::F80 && self.single(x) && self.f.block_of(x) == self.blk && !self.s.done[x.ix()] && self.same(x).is_none()
     }
     /// Ends a block with a branch on a condition.
     pub(super) fn branch(&mut self, b: u32, c: Cond, yes: (u32, f32, u32), no: (u32, f32, u32)) {

@@ -9,7 +9,7 @@ fn main() {
         let at = args.iter().position(|a| a == n);
         at.map(|i| args.remove(i)).is_some()
     };
-    let (bench, early, dump, flag_r) = (flag("-b"), flag("-e"), flag("-d"), flag("-r"));
+    let (bench, early, dump, flag_r, idle) = (flag("-b"), flag("-e"), flag("-d"), flag("-r"), flag("-z"));
     let mut value = |n: &str| {
         let i = args.iter().position(|a| a == n)?;
         args.remove(i);
@@ -27,13 +27,15 @@ fn main() {
         })
     };
     if flag_r {
-        // For `perf`: the passes only, a few times over the cost of reading.
+        // For `perf`: the passes only, a few times over the cost of reading. `-z` too: without them, to subtract.
         let base = read();
         for _ in 0..3 {
             let mut o = Opt::default();
             for f in &base.funcs {
                 let mut f = f.clone();
-                o.run(&base.ctx, &mut f, Phase::Main);
+                if !idle {
+                    o.run(&base.ctx, &mut f, Phase::Main);
+                }
             }
         }
         return;

@@ -114,11 +114,12 @@ enum What {
 
 /// LLVMOrcMaterializationUnitRef.
 pub enum Mu {
-    Custom(Box<Custom>, Vec<FlagsPair>, Str),
+    Custom(Box<Custom>, Vec<FlagsPair>),
     Absolute(Vec<SymPair>),
     Reexport(Jd, Vec<AliasPair>),
 }
 pub struct Custom {
+    name: Vec<u8>,
     ctx: *mut c_void,
     init: Str,
     materialize: extern "C" fn(*mut c_void, *mut Responsibility),
@@ -160,7 +161,6 @@ pub struct Tsm {
 #[derive(Clone, Copy, Default)]
 pub struct Layer {
     memory: Option<Callbacks>,
-    session: Option<Es>,
 }
 #[derive(Clone, Copy)]
 struct Callbacks {
@@ -242,19 +242,19 @@ impl Es {
     }
 }
 
-fn duplicate(name: &[u8]) -> String {
-    format!("Duplicate definition of symbol '{}'", text(name))
+fn duplicate(unit: &[u8], name: &[u8]) -> String {
+    format!("In {}, duplicate definition of symbol '{}'", text(unit), text(name))
 }
 
 impl Jd {
     fn tracker(self) -> Tracker {
         Tracker(Box::into_raw(Box::new(TrackerData { dylib: self })))
     }
-    fn add_unit(mut self, tracker: Tracker, what: What, syms: Vec<(Vec<u8>, Flags)>) -> Result<(), String> {
+    fn add_unit(mut self, tracker: Tracker, name: &[u8], what: What, syms: Vec<(Vec<u8>, Flags)>) -> Result<(), String> {
         const WEAK: u8 = 2;
         for (n, f) in &syms {
             if f.0 & WEAK == 0 && self.defs.get(n).is_some_and(|d| d.flags.0 & WEAK == 0) {
-                return Err(duplicate(n));
+                return Err(duplicate(name, n));
             }
         }
         let unit = self.units.len();
@@ -278,16 +278,20 @@ impl Jd {
             let weak = matches!(l, 2..=6 | 14) as u8;
             syms.push((g.name.bytes().to_vec(), Flags(1 | weak << 1 | ((g.kind == vk::FUNC) as u8) << 2, 0)));
         }
-        let r = self.add_unit(tracker, What::Ir(m), syms);
+        let r = self.add_unit(tracker, module.id.bytes(), What::Ir(m), syms);
         if r.is_err() {
             LLVMOrcDisposeThreadSafeModule(m);
         }
         r
     }
-    fn add_object(self, tracker: Tracker, obj: Vec<u8>) -> Result<(), String> {
+    fn add_object(self, tracker: Tracker, name: &[u8], obj: Vec<u8>) -> Result<(), String> {
         let syms = jit::defined(&obj)?;
         let syms = syms.iter().map(|s| (s.name.clone(), Flags(1 | (s.is_weak() as u8) << 1 | (s.is_func() as u8) << 2, 0))).collect();
-        self.add_unit(tracker, What::Object(obj), syms)
+        self.add_unit(tracker, name, What::Object(obj), syms)
+    }
+    fn add_buffer(self, tracker: Tracker, b: *mut Buffer) -> Result<(), String> {
+        let b = io::take_buffer(b);
+        self.add_object(tracker, b.name.bytes(), b.bytes().to_vec())
     }
     /// The address of a symbol, compiled now if it must be. `None`: nobody defines it.
     fn lookup(mut self, name: &[u8]) -> Result<Option<Def>, String> {
@@ -339,7 +343,7 @@ impl Jd {
                     if let Some(&i) = index.get(name) {
                         let obj = std::mem::take(&mut members[i]);
                         if !obj.is_empty() {
-                            self.add_object(self.trackers[0], obj)?;
+                            self.add_object(self.trackers[0], b"<archive>", obj)?;
                         }
                     }
                 }
@@ -583,17 +587,18 @@ capi! {
         let t = j.trackers[0];
         let mu = unsafe { Box::from_raw(mu) };
         result(match *mu {
-            Mu::Custom(c, syms, _) => {
+            Mu::Custom(c, syms) => {
                 let syms = syms.iter().map(|s| (s.name.name.bytes().to_vec(), s.flags)).collect();
-                j.add_unit(t, What::Custom(c), syms)
+                let name = c.name.clone();
+                j.add_unit(t, &name, What::Custom(c), syms)
             }
             Mu::Reexport(from, l) => {
                 let syms = l.iter().map(|a| (a.name.name.bytes().to_vec(), a.flags)).collect();
                 let l = l.iter().map(|a| (a.name.name.bytes().to_vec(), a.target.name.bytes().to_vec())).collect();
-                j.add_unit(t, What::Reexport(from, l), syms)
+                j.add_unit(t, b"<Reexports>", What::Reexport(from, l), syms)
             }
             Mu::Absolute(l) => match l.iter().find(|s| j.defs.contains_key(s.name.name.bytes())) {
-                Some(s) => Err(duplicate(s.name.name.bytes())),
+                Some(s) => Err(duplicate(b"<Absolute Symbols>", s.name.name.bytes())),
                 None => {
                     for s in l {
                         let d = Def { unit: usize::MAX, addr: Some(s.sym.addr as usize), flags: s.sym.flags };
@@ -607,10 +612,10 @@ capi! {
 
     // ---- units ----
     fn LLVMOrcCreateCustomMaterializationUnit(
-        _name: *const c_char, ctx: *mut c_void, syms: *mut FlagsPair, n: usize, init: Str,
+        name: *const c_char, ctx: *mut c_void, syms: *mut FlagsPair, n: usize, init: Str,
         materialize: extern "C" fn(*mut c_void, *mut Responsibility), _discard: *mut c_void, destroy: Option<extern "C" fn(*mut c_void)>,
     ) -> *mut Mu {
-        Box::into_raw(Box::new(Mu::Custom(Box::new(Custom { ctx, init, materialize, destroy }), list(syms, n).to_vec(), init)))
+        Box::into_raw(Box::new(Mu::Custom(Box::new(Custom { name: cstr(name).to_vec(), ctx, init, materialize, destroy }), list(syms, n).to_vec())))
     }
     fn LLVMOrcDisposeMaterializationUnit(mu: *mut Mu) {
         if let Mu::Custom(c, ..) = *unsafe { Box::from_raw(mu) }
@@ -766,10 +771,10 @@ capi! {
 
     // ---- layers ----
     fn LLVMOrcObjectLayerAddObjectFile(_l: *mut Layer, j: Jd, b: *mut Buffer) -> Error {
-        result(j.add_object(j.trackers[0], io::take_buffer(b).bytes().to_vec()))
+        result(j.add_buffer(j.trackers[0], b))
     }
     fn LLVMOrcObjectLayerAddObjectFileWithRT(_l: *mut Layer, t: Tracker, b: *mut Buffer) -> Error {
-        result(t.dylib.add_object(t, io::take_buffer(b).bytes().to_vec()))
+        result(t.dylib.add_buffer(t, b))
     }
     fn LLVMOrcObjectLayerEmit(_l: *mut Layer, r: *mut Responsibility, b: *mut Buffer) {
         let r = unsafe { Box::from_raw(r) };
@@ -787,20 +792,20 @@ capi! {
     fn LLVMOrcObjectTransformLayerSetTransform(mut s: Es, f: extern "C" fn(*mut c_void, *mut *mut Buffer) -> Error, ctx: *mut c_void) {
         s.obj_transform = Some((f, ctx));
     }
-    fn LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(out: *mut *mut Layer, s: Es) -> Error {
-        put(out, layer(s, None));
+    fn LLVMOrcCreateObjectLinkingLayerWithInProcessMemoryManager(out: *mut *mut Layer, _s: Es) -> Error {
+        put(out, layer(None));
         std::ptr::null_mut()
     }
-    fn LLVMOrcCreateRTDyldObjectLinkingLayerWithSectionMemoryManager(s: Es) -> *mut Layer { layer(s, None) }
-    fn LLVMOrcCreateRTDyldObjectLinkingLayerWithSectionMemoryManagerReserveAlloc(s: Es, _on: Bool) -> *mut Layer { layer(s, None) }
+    fn LLVMOrcCreateRTDyldObjectLinkingLayerWithSectionMemoryManager(_s: Es) -> *mut Layer { layer(None) }
+    fn LLVMOrcCreateRTDyldObjectLinkingLayerWithSectionMemoryManagerReserveAlloc(_s: Es, _on: Bool) -> *mut Layer { layer(None) }
     fn LLVMOrcCreateRTDyldObjectLinkingLayerWithMCJITMemoryManagerLikeCallbacks(
-        s: Es, ctx: *mut c_void, create: extern "C" fn(*mut c_void) -> *mut c_void, terminate: Option<extern "C" fn(*mut c_void)>,
+        _s: Es, ctx: *mut c_void, create: extern "C" fn(*mut c_void) -> *mut c_void, terminate: Option<extern "C" fn(*mut c_void)>,
         code: extern "C" fn(*mut c_void, usize, c_uint, c_uint, *const c_char) -> *mut u8,
         data: extern "C" fn(*mut c_void, usize, c_uint, c_uint, *const c_char, Bool) -> *mut u8,
         finalize: extern "C" fn(*mut c_void, *mut *mut c_char) -> Bool, destroy: Option<extern "C" fn(*mut c_void)>,
     ) -> *mut Layer {
         let memory = Memory::new(std::ptr::null_mut(), code, data, finalize, destroy);
-        layer(s, Some(Callbacks { memory, ctx, create, terminate }))
+        layer(Some(Callbacks { memory, ctx, create, terminate }))
     }
     fn LLVMOrcRTDyldObjectLinkingLayerRegisterJITEventListener(_l: *mut Layer, _e: *mut c_void) {}
 
@@ -867,10 +872,10 @@ capi! {
     fn LLVMOrcLLJITGetGlobalPrefix(_j: *mut Jit) -> c_char { 0 }
     fn LLVMOrcLLJITMangleAndIntern(j: *mut Jit, name: *const c_char) -> Str { jit(j).session.intern(cstr(name)) }
     fn LLVMOrcLLJITAddObjectFile(_j: *mut Jit, d: Jd, b: *mut Buffer) -> Error {
-        result(d.add_object(d.trackers[0], io::take_buffer(b).bytes().to_vec()))
+        result(d.add_buffer(d.trackers[0], b))
     }
     fn LLVMOrcLLJITAddObjectFileWithRT(_j: *mut Jit, t: Tracker, b: *mut Buffer) -> Error {
-        result(t.dylib.add_object(t, io::take_buffer(b).bytes().to_vec()))
+        result(t.dylib.add_buffer(t, b))
     }
     fn LLVMOrcLLJITAddLLVMIRModule(_j: *mut Jit, d: Jd, m: *mut Tsm) -> Error { result(d.add_module(d.trackers[0], m)) }
     fn LLVMOrcLLJITAddLLVMIRModuleWithRT(_j: *mut Jit, t: Tracker, m: *mut Tsm) -> Error { result(t.dylib.add_module(t, m)) }
@@ -897,8 +902,8 @@ capi! {
     fn LLVMOrcLLJITEnableDebugSupport(_j: *mut Jit) -> Error { std::ptr::null_mut() }
 }
 
-fn layer(session: Es, memory: Option<Callbacks>) -> *mut Layer {
-    Box::into_raw(Box::new(Layer { memory, session: Some(session) }))
+fn layer(memory: Option<Callbacks>) -> *mut Layer {
+    Box::into_raw(Box::new(Layer { memory }))
 }
 fn report(s: Es, r: Result<(), String>) {
     if let Err(e) = r {

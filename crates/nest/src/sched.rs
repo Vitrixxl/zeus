@@ -636,13 +636,7 @@ fn permutations(items: &[u32]) -> Vec<Vec<u32>> {
 
 /// Can the count of each loop be computed before it, in this order?
 fn counts_ok(nest: &Nest, order: &[u32]) -> bool {
-    order.iter().enumerate().all(|(i, &l)| {
-        let t = &nest.loops[l as usize].trip;
-        order[i + 1..].iter().all(|&o| {
-            let a = nest.loops[o as usize].atom;
-            !t.num.has(a) && t.test.as_ref().is_none_or(|x| !x.1.has(a) && !x.2.has(a))
-        })
-    })
+    order.iter().enumerate().all(|(i, &l)| order[i + 1..].iter().all(|&o| nest.loops[l as usize].depends >> o & 1 == 0))
 }
 
 /// Cycles of a nest: as it is with its innermost loops vectorized alone, and in the best way found, if that is worth it.
@@ -674,10 +668,7 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
         let lp = &nest.loops[l as usize];
         let holds: Vec<u32> = (0..nest.loops.len() as u32).filter(|&c| c != l && chain(nest, c).contains(&l)).collect();
         // Loops inside must run as many times for all copies, and recurrences go through them in order.
-        let uniform = holds.iter().all(|&c| {
-            let t = &nest.loops[c as usize].trip;
-            !t.num.has(lp.atom) && t.test.as_ref().is_none_or(|x| !x.1.has(lp.atom) && !x.2.has(lp.atom)) && nest.node(nest.loops[c as usize].pred).is_none_or(|p| p.vary >> l & 1 == 0)
-        });
+        let uniform = holds.iter().all(|&c| nest.loops[c as usize].depends >> l & 1 == 0);
         if !uniform || lp.recs.iter().any(|r| !r.last) {
             continue;
         }

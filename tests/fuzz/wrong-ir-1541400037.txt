@@ -1,4 +1,0 @@
-Wrong("line 7: `f238312dbccb52c6` instead of `ec9f2a1badc76ba1`")
-found with: zeus-O0
-replay: bench/zeus-fuzz one ir 1541400037 --config 'zeus-O0'
-reduced: wrong-ir-1541400037.min.ll

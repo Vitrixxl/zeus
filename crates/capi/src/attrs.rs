@@ -140,21 +140,6 @@ pub fn find(v: &[A], kind: u32) -> A {
 pub fn find_str(v: &[A], key: &[u8]) -> A {
     v.iter().copied().find(|a| a.kind == STRING && a.text.0.bytes() == key).unwrap_or(A::NULL)
 }
-pub fn has(v: &[A], name: &str) -> bool {
-    !find(v, kind_id(name.as_bytes())).is_null()
-}
-pub fn int(v: &[A], name: &str) -> Option<u64> {
-    match find(v, kind_id(name.as_bytes())).some()?.val {
-        AttrVal::Int(n) => Some(n),
-        _ => None,
-    }
-}
-pub fn ty(v: &[A], name: &str) -> Option<T> {
-    match find(v, kind_id(name.as_bytes())).some()?.val {
-        AttrVal::Ty(t) => Some(t),
-        _ => None,
-    }
-}
 
 /// Bytes of an attribute's text, as in LLVM's assembly. `types` prints a type.
 pub fn write(out: &mut Vec<u8>, a: A, in_group: bool, types: &mut dyn FnMut(&mut Vec<u8>, T)) {

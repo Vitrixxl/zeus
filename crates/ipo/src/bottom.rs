@@ -33,7 +33,7 @@ const MAX_CALLER: u32 = 250_000;
 /// that only small bodies go in, and past twice that nothing does. Counts what is copied, not what we hope is left of it: code
 /// whose objects stay in memory hardly shrinks.
 const GROWTH: u32 = 3;
-const ROOM: u32 = 5000;
+const ROOM: u32 = 2000;
 /// All reasons to pay more for a call, together, do not go past that many times the usual limit.
 const MOST: f32 = 2.6;
 /// A body so small that it is hardly more than the call.
@@ -506,11 +506,13 @@ impl<S: Default> Worker<S> {
         }
         // The part of one call's work that goes away, from what is left of the body: a call is nothing next to a long loop, but
         // a lot next to a test that often returns at once.
+        // Paying more than usual is for code that runs many times.
+        let generous = if freq >= 4.0 || runs.is_some_and(|n| n >= sh.hot) { 2.0 } else { 1.0 };
         let slot = self.args.iter().any(|a| matches!(a, Known::Slot(..))) && worth;
         let bound = |left: u32, straight: bool| -> u32 {
             let saved = overhead as f32 + s.work * (1.0 - left as f32 / s.size.max(1) as f32);
             let part = saved / (s.work + overhead as f32);
-            let mut l = limit as f32 * (part / USUAL_GAIN).clamp(0.4, 2.0);
+            let mut l = limit as f32 * (part / USUAL_GAIN).clamp(0.4, generous);
             if straight {
                 l *= 1.5;
             }

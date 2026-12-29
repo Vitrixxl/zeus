@@ -33,7 +33,6 @@ pub struct Di {
 pub enum F {
     Md(Md),
     Str(Vec<u8>),
-    Int(i64),
     UInt(u64),
     /// Written as is.
     Raw(String),
@@ -274,7 +273,6 @@ impl Md {
     }
     pub fn field_num(&self, name: &str) -> u64 {
         match self.field(name) {
-            Some(F::Int(n)) => *n as u64,
             Some(F::UInt(n)) => *n,
             _ => 0,
         }

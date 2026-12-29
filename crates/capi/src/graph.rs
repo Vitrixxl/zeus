@@ -10,6 +10,7 @@ macro_rules! handle {
         #[repr(transparent)]
         #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
         pub struct $n(pub *mut $t);
+        #[allow(dead_code)] // not every handle needs them all
         impl $n {
             pub const NULL: $n = $n(std::ptr::null_mut());
             #[inline]
@@ -267,7 +268,6 @@ pub struct Value {
     pub order: u8,
     pub order2: u8,
     pub scope: u8,
-    pub scope_set: u8,
     /// [`fl`]
     pub flags: u32,
     /// Index of an argument, hash of an interned constant.
@@ -637,7 +637,6 @@ impl Value {
             order: 0,
             order2: 0,
             scope: 1,
-            scope_set: 0,
             flags: 0,
             num: 0,
             name: Name(None),
@@ -894,14 +893,6 @@ impl V {
         }
     }
     /// Removes an operand and moves the ones after it down.
-    pub fn remove_op(mut self, i: u32) {
-        for k in i..self.nops - 1 {
-            let next = self.operand(k + 1);
-            self.use_at(k).set(next);
-        }
-        self.use_at(self.nops - 1).set(V::NULL);
-        self.nops -= 1;
-    }
     pub fn set_op(self, i: u32, v: V) {
         if self.is_interned() {
             crate::consts::change_operand(self, i, v);
@@ -965,11 +956,6 @@ impl V {
         }
     }
     /// Takes the name of another value, which loses it.
-    pub fn take_name(self, old: V) {
-        let n = old.name.bytes().to_vec();
-        old.set_name(b"");
-        self.set_name(&n);
-    }
     fn symtab(self) -> Option<&'static mut SymTab> {
         let p: *mut SymTab = if self.is_global() {
             let mut m = self.glob().module.some()?;

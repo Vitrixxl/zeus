@@ -220,13 +220,6 @@ impl DataLayout {
         }
         (at.next_multiple_of(align), offs)
     }
-    /// Offset of a field of an aggregate or vector.
-    pub fn offset(&self, t: T, i: u64) -> u64 {
-        match t.kind {
-            tk::STRUCT => self.struct_layout(t).1[i as usize],
-            _ => i.wrapping_mul(self.size(t.subs[0])),
-        }
-    }
     /// Alignment LLVM gives a variable it chooses the alignment of.
     pub fn global_align(&self, g: V) -> u32 {
         let explicit = g.align_bytes() as u32;

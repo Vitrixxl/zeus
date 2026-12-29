@@ -101,6 +101,8 @@ pub struct LoopN {
     /// Loads and stores made once, before and after it, if it runs at all.
     pub before: Vec<u32>,
     pub after: Vec<u32>,
+    /// Loops (by bit) in which its count or its condition changes. See [`Nest::settle`].
+    pub depends: u32,
     /// Iterations at most, when some bound is known.
     pub most: Option<i128>,
     /// Its count is right only if it does not run forever.
@@ -318,6 +320,7 @@ impl Lifter<'_> {
             items: Vec::new(),
             before: Vec::new(),
             after: Vec::new(),
+            depends: !0,
             most: None,
             endless: false,
             recs: Vec::new(),
@@ -1349,7 +1352,24 @@ impl Nest {
         }
     }
     /// Loads that nothing in the nest writes to only change with their address: says so, and what follows from it.
-    pub fn settle(&mut self, calm: &[(u32, u32)]) {
+    pub fn settle(&mut self, polys: &Polys, calm: &[(u32, u32)]) {
+        self.spread(calm);
+        for l in 0..self.loops.len() {
+            let lp = &self.loops[l];
+            let mut m = self.node(lp.pred).map_or(0, |n| n.vary);
+            let test = lp.trip.test.iter().flat_map(|t| [&t.1, &t.2]);
+            for p in test.chain([&lp.trip.num]) {
+                for (i, o) in self.loops.iter().enumerate() {
+                    if p.has(o.atom) {
+                        m |= 1 << i;
+                    }
+                }
+                m = crate::leaf::atom_nodes(self, polys, p).iter().fold(m, |m, &a| m | self.nodes[a as usize].vary);
+            }
+            self.loops[l].depends = m;
+        }
+    }
+    fn spread(&mut self, calm: &[(u32, u32)]) {
         for &(n, vary) in calm {
             self.nodes[n as usize].vary = vary;
         }

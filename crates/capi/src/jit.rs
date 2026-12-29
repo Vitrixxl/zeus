@@ -306,10 +306,6 @@ impl Image {
     pub fn exports(&self) -> impl Iterator<Item = (&Symbol, usize)> {
         self.symbols.iter().zip(self.addrs.iter().copied()).filter(|(s, _)| s.is_defined() && !s.is_local() && !s.name.is_empty())
     }
-    /// Names that must come from elsewhere, and whether they may be missing.
-    pub fn imports(&self) -> impl Iterator<Item = (&[u8], bool)> {
-        self.symbols.iter().filter(|s| !s.is_defined() && !s.name.is_empty()).map(|s| (&s.name[..], s.is_weak()))
-    }
 
     /// Fills in every address. `find` gives that of a symbol from elsewhere.
     pub fn link(&mut self, find: &mut dyn FnMut(&[u8]) -> Option<usize>) -> Result<(), String> {

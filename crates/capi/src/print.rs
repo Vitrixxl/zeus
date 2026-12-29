@@ -752,7 +752,6 @@ impl Printer {
                     match v {
                         F::Md(m) => self.md_ref(*m),
                         F::Str(s) => quoted(&mut self.out, s),
-                        F::Int(n) => w!(self.out, "{n}"),
                         F::UInt(n) => w!(self.out, "{n}"),
                         F::Raw(s) => self.s(s),
                     }
@@ -1477,11 +1476,6 @@ pub fn record(r: &Record) -> Vec<u8> {
     p.out
 }
 
-pub fn metadata(m: Md) -> Vec<u8> {
-    let mut p = Printer::new(m.ctx);
-    p.md(m);
-    p.out
-}
 
 /// LLVMPrintTypeToString: a named struct comes with its content.
 pub fn type_text(t: T) -> Vec<u8> {

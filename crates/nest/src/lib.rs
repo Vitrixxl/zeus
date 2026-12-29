@@ -131,7 +131,7 @@ fn plan_nest(ctx: &Ctx, f: &Func, g: &Graph, polys: &mut Polys, mem: &mut Mem, c
         return None;
     };
     let calm = sched::calm(f, &nest, polys, cost, &deps);
-    nest.settle(&calm);
+    nest.settle(polys, &calm);
     let e = sched::Estimator::new(f, &nest, polys, cost, &deps);
     if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
         eprintln!("{nest:?}");
