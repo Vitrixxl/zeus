@@ -345,8 +345,12 @@ impl Reader<'_> {
             return Ok(());
         }
         match self.word() {
-            ZEROINITIALIZER | UNDEF | POISON => {
+            w @ (ZEROINITIALIZER | UNDEF | POISON) => {
                 self.next();
+                if w != ZEROINITIALIZER {
+                    let n = self.m.ctx.types.size(ty);
+                    self.m.ctx.add_hole(this, at, n);
+                }
                 return Ok(());
             }
             SPLAT => {

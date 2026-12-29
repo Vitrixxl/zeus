@@ -842,6 +842,11 @@ impl Isel<'_> {
     }
     /// d = x - q * c
     fn remainder(&mut self, d: R, x: R, q: R, c: u64, sz: Size) {
+        // All ones is -1 at this size: `q << 32` would be a shift by 0.
+        if c == trunc(u64::MAX, 8 * sz.bytes()) {
+            self.emit(MInst::new(O::ADD, sz).d(d).a(x).b(q));
+            return;
+        }
         let p = self.gpr(sz);
         match mul_steps(c) {
             Some((s, false)) if s[1].is_none() => match s[0].unwrap() {

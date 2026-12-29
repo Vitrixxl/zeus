@@ -313,6 +313,9 @@ pub struct Ctx {
     /// Initial bytes of all variables, back to back; relocated places hold zeros.
     pub data: Vec<u8>,
     pub relocs: Vec<DataReloc>,
+    /// Bytes of constants that the program leaves undefined: (variable, first, end), sorted. [`Ctx::data`] holds zeros there. A missing one
+    /// only costs speed.
+    pub holes: Vec<(Sym, u64, u64)>,
     pub comdats: Vec<(Str, ComdatKind)>,
     /// (priority, function, associated data)
     pub ctors: Vec<(u32, Sym, Option<Sym>)>,
@@ -393,6 +396,34 @@ impl Ctx {
             SymKind::Data { init: Init::Bytes { relocs: (a, b), .. }, .. } => &self.relocs[a as usize..b as usize],
             _ => &[],
         }
+    }
+    /// For readers: `n` bytes of `s` from `at` on have no value. [`Ctx::sort_holes`] once the module is read.
+    pub fn add_hole(&mut self, s: Sym, at: u64, n: u64) {
+        let known = matches!(self.syms.get(s.0 as usize), Some(Symbol { kind: SymKind::Data { constant: true, .. }, .. }));
+        if !known || n == 0 || self.holes.len() > 1 << 20 {
+            return;
+        }
+        match self.holes.last_mut() {
+            Some(h) if h.0 == s && h.2 == at => h.2 += n,
+            _ => self.holes.push((s, at, at + n)),
+        }
+    }
+    pub fn sort_holes(&mut self) {
+        self.holes.sort_unstable_by_key(|h| (h.0.0, h.1));
+    }
+    /// The undefined bytes of a variable.
+    pub fn holes_of(&self, s: Sym) -> &[(Sym, u64, u64)] {
+        let a = self.holes.partition_point(|h| h.0.0 < s.0);
+        let n = self.holes[a..].partition_point(|h| h.0 == s);
+        &self.holes[a..a + n]
+    }
+    /// The part of bytes `a..b` of a variable that runs from its first defined byte to its last one: empty when there is none.
+    pub fn defined_part(&self, s: Sym, mut a: u64, mut b: u64) -> (u64, u64) {
+        let h = self.holes_of(s);
+        // Neighbours may have been noted apart.
+        h.iter().for_each(|h| if h.1 <= a && h.2 > a { a = h.2.min(b) });
+        h.iter().rev().for_each(|h| if h.2 >= b && h.1 < b { b = h.1.max(a) });
+        (a, b)
     }
     /// Can two accesses with these tags (as in [`crate::Alias::tbaa`], 0 for none) overlap?
     pub fn tbaa_may_alias(&self, a: u32, b: u32) -> bool {

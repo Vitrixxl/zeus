@@ -14,7 +14,7 @@ The one before (binary of 15:21): 3 400 programs, 11 failures.
 
 ## Open
 
-Nothing known on 2026-12-29 at 21:25. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
+Nothing known on 2026-12-29 at 23:00. (Slowness is in `perf.md`, what is refused by name in each crate's page.)
 
 ## Fixed, retested with the binary of 15:21
 
@@ -63,6 +63,12 @@ Nothing known on 2026-12-29 at 21:25. (Slowness is in `perf.md`, what is refused
 | x64 | (same) `x64_signext_arguments.ll` | constant `signext` argument of a tail call zero-extended; `signext i1` never extended |
 | x64 | (same) `x64_select_compared_constant.ll` | `x == 5 ? 5 : y` read x, with what a narrow x has above its type, where the `zext` counted on 5 |
 | x64 | (same) `x64_copy_keeps_top.ll`, `x64_freeze_undef.ll` | -O0: 32-bit operations done as a plain copy left the top half; `freeze undef` was a different value for each user, and an undefined `i1` more than one bit |
+| nest | `nest_counter_around_zero.ll` (csmith 1567465715) | an 8-bit counter from -26 to 22 goes around zero: nest counted 22 - 230 turns, the loop never ended. Published from c702a34 to ace992b |
+| x64 | `x64_index_zext_of_constant.ll` (ir 1567435922) | an index that is the `zext` of a constant, left by the last pass: `i1 true` read as -1 |
+| x64 | `x64_divide_near_powers.ll` (same program) | `urem i32 x, -1` was `x - (q << 32) + q` on 32 bits, where a shift by 32 does nothing |
+| opt | `opt_load_two_headed_cycle.ll` (csmith 1567466065) | a cycle with two entries, one of which goes away: a load ignored what the other block brings. Invalid IR; a wrong value was possible |
+| opt | `opt_wide_constant_load.ll` (csmith 1567463650, 1567432980) | an integer of more than 128 bits read from a constant: stopped |
+| loops | `loops_address_from_null.ll` (yarpgen 1567428576, 1567465241) | LSR: `trunc i64 to ptr` for a counter read as an address built on null |
 
 ## Not bugs
 

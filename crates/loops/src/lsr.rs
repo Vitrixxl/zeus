@@ -762,11 +762,17 @@ fn near(ctx: &Ctx, f: &mut Func, lp: &Loop, c: &Counter, disp: i64, ty: Ty, at: 
         let k = f.iconst(from, disp as u64);
         emit(ctx, f, at, Inst::bin(Op::Add, from, c.phi, k))
     };
-    if from == ty {
-        v
-    } else {
-        emit(ctx, f, at, Inst::un(if from.is_ptr() { Op::PtrToInt } else { Op::Trunc }, ty, v))
-    }
+    if from == ty { v } else { convert(ctx, f, v, ty, at) }
+}
+
+/// The counter in another type. An address built on null is a number until it is used.
+fn convert(ctx: &Ctx, f: &mut Func, v: Val, ty: Ty, at: Val) -> Val {
+    let op = match (f.ty(v).is_ptr(), ty.is_ptr()) {
+        (true, _) => Op::PtrToInt,
+        (_, true) => Op::IntToPtr,
+        _ => Op::Trunc,
+    };
+    zeus_opt::simplify::emit(ctx, f, at, Inst::un(op, ty, v))
 }
 
 /// Is `next` computed before `at`? If its block allows it, it is moved there.
@@ -806,13 +812,17 @@ fn derived(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty:
         return match base {
             // `derive` only takes a displacement that fits.
             Some(b) => emit(ctx, f, at, Inst::gep(b, c.phi, x.scale as u16, x.disp as i32)),
-            None => far(ctx, f, c.phi, x.disp, at),
+            None if f.ty(c.phi).is_ptr() => far(ctx, f, c.phi, x.disp, at),
+            None => {
+                let p = convert(ctx, f, c.phi, ty, at);
+                far(ctx, f, p, x.disp, at)
+            }
         };
     }
     let mut v = c.phi;
     let from = f.ty(v);
     if from != ty {
-        v = emit(ctx, f, at, Inst::un(if from.is_ptr() { Op::PtrToInt } else { Op::Trunc }, ty, v));
+        v = convert(ctx, f, v, ty, at);
     }
     if x.scale != 1 {
         let i = if x.scale > 0 && (x.scale as u64).is_power_of_two() {

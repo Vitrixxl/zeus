@@ -1,8 +1,8 @@
 //! The module level: symbols, tables, and where the function bodies are.
 use crate::bits::{Block, BlockInfo, Cursor, Entry, R, Rec, Shape, Sub, bad, truncated};
-use crate::init::{Global, Space, Work, write};
+use crate::init::{Global, Item, Space, Work, write};
 use crate::md::{self, Md, MdBlock};
-use crate::table::{AttrList, Attrs, Consts, TypeTable, records};
+use crate::table::{AttrList, Attrs, Consts, CstKind, TypeTable, records};
 use zeus_ir::lower::{Cst, Data};
 use zeus_ir::util::Map;
 use zeus_ir::*;
@@ -482,6 +482,9 @@ fn finish(ctx: &mut Ctx, sh: &mut Shared, todo: Pending, bodies: &[Sub]) -> R<Ve
             return bad("bitcode: initializer of another type");
         }
         if size == 0 || space.is_null(init) {
+            if matches!(space.get(init), Some(Item::Cst(c, _)) if c.kind != CstKind::Null) {
+                ctx.add_hole(sym, 0, size);
+            }
             continue;
         }
         if size > max_data(sh.data.len()).saturating_sub(ctx.data.len()) as u64 {
@@ -561,6 +564,7 @@ fn finish(ctx: &mut Ctx, sh: &mut Shared, todo: Pending, bodies: &[Sub]) -> R<Ve
         }
         out.push(Todo { sym, sig, attrs, personality, sub });
     }
+    ctx.sort_holes();
     module_flags(ctx, sh, &space)?;
     ctx.types = types;
     Ok(out)

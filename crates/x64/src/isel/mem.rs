@@ -116,7 +116,9 @@ impl Isel<'_> {
             }
             v = self.origin(i.va());
         }
-        if let Some(c) = self.f.as_sconst(v) {
+        // `origin` went through a `zext`: a narrower constant is unsigned.
+        let c = if self.f.ty(v).bits() < 64 { self.f.as_iconst(v).map(|c| c as i64) } else { self.f.as_sconst(v) };
+        if let Some(c) = c {
             let d = c.wrapping_mul(1 << scale).wrapping_add(a.disp as i64);
             if d as i32 as i64 == d {
                 a.disp = d as i32;

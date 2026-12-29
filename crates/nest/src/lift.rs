@@ -1355,7 +1355,12 @@ impl Lifter<'_> {
                     step == 1 || self.range(&n).is_some_and(|r| r.1 + step as i128 <= top && (signed || r.0 >= 0))
                 }
                 IPred::Sgt | IPred::Ugt => step == -1,
-                IPred::Ne => step.abs() == 1 && !signed && first.as_const().is_some_and(|c| c >= 0) && up,
+                // A bound already passed is only met after going around zero. (One step short of the first test: see `nonzero`.)
+                IPred::Ne => up && step == 1 && !signed && first.as_const().is_some_and(|c| {
+                    let low = c - !top_test as i64;
+                    c >= 0 && (low <= 0 || self.range(&n).is_some_and(|r| r.0 >= low as i128))
+                        || facts.prove(self.f, self.polys, false, &first, &n, false)
+                }),
                 _ => false,
             };
             // The first value tested must be the exact one too.

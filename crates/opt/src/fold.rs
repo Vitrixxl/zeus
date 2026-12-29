@@ -1056,8 +1056,12 @@ pub fn load(ctx: &Ctx, f: &mut Func, ty: Ty, ptr: Val) -> Option<Val> {
         let r = r[r.binary_search_by_key(&(off as u64), |r| r.at).ok()?];
         return (r.kind == DataRelocKind::Abs64).then(|| f.sym_addr(r.sym, r.addend));
     };
+    let (from, to) = ctx.defined_part(s, off as u64, off as u64 + n);
+    if from == to {
+        return Some(f.undef(ty));
+    }
     let bits = ty.scalar().bits();
-    if ty.is_vec() && bits % 8 != 0 {
+    if ty.is_vec() && bits % 8 != 0 || bits > 128 {
         return None;
     }
     let lanes: Vec<Lane> = (0..ty.lanes()).map(|k| Bits(get_bits(&b, k * bits, bits.next_multiple_of(8)) & mask(bits))).collect();

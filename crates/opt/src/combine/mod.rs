@@ -208,6 +208,8 @@ impl Combine {
                 dead = true;
                 continue;
             }
+            // Those that ask later whether this block can run: kept for a jump still to come, it can.
+            cx.s.live.add(b.ix());
             cx.block = b;
             cx.version = cx.s.mem.block_in[b.ix()];
             cx.at = cx.f.first(b);

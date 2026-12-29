@@ -25,3 +25,6 @@
 - (ipo) `Symbol::unescaped`: no pointer loaded, received or returned by a call leads to this variable. **For `opt::alias`**: such a pointer
   never overlaps with it, and a call to a declared function with NORECURSE (no call back) does not touch it.
 - `print` and `verify` accept `SymAddr` of a symbol number with bit 30 set: tables `opt` makes before the module has them (opt).
+- `Ctx::holes` (with `add_hole` and `sort_holes` for readers, `holes_of`, `defined_part`): the bytes of constants that the program leaves undefined, Rust's
+  `MaybeUninit` above all. `Ctx::data` still holds zeros there. Only a hint: whoever makes a new constant out of an old one may forget it, but must never
+  give one symbol the holes of another. `fold::load` answers `undef`, a copy stops at the last byte that has a value (opt).

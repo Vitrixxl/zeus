@@ -1116,6 +1116,7 @@ impl<'a> Reader<'a> {
             }
             blocks.push(block);
         }
+        self.m.ctx.sort_holes();
         for r in &mut self.m.ctx.relocs {
             if r.kind == DataRelocKind::Block64 {
                 r.addend = blocks[r.addend as usize].0 as i64;

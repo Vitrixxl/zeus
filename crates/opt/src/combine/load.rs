@@ -442,6 +442,24 @@ impl Cx<'_> {
                 self.s.changes += 1;
                 return self.erase(v);
             }
+            // Only what has a value needs copying. Whole words: a copy of 9 bytes is no cheaper than one of 16.
+            if let Some(s) = a.global()
+                && a.idx == NONE
+                && a.off >= 0
+                && fold::constant_data(self.ctx, s).is_some_and(|d| a.off as u64 + n <= d.0)
+            {
+                let (x, y) = self.ctx.defined_part(s, a.off as u64, a.off as u64 + n);
+                if x == y {
+                    self.s.changes += 1;
+                    return self.erase(v);
+                }
+                let len = (y - a.off as u64).next_multiple_of(8);
+                if len < n {
+                    let len = self.f.iconst(Ty::I64, len);
+                    self.install(v, Inst { c: len.0, ..i });
+                    return self.visit_bulk(v);
+                }
+            }
             if let Some(s) = a.global()
                 && a.idx == NONE
                 && n <= 4096

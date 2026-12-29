@@ -2,6 +2,7 @@
 pub mod alias;
 pub mod automaton;
 pub mod bits;
+mod borrow;
 pub mod clean;
 pub mod combine;
 pub mod compact;
@@ -48,6 +49,7 @@ pub const PENDING: u32 = 1 << 30;
 /// The buffers of the passes: keep one per thread, for any function.
 #[derive(Default)]
 pub struct Opt {
+    borrow: borrow::Borrow,
     sroa: sroa::Sroa,
     clean: clean::Clean,
     combine: combine::Combine,
@@ -180,8 +182,9 @@ impl Opt {
             return false;
         }
         self.cfg.compute(f);
+        let borrowed = self.borrow.run(ctx, f, &self.cfg);
         self.dom.compute(&self.cfg);
-        self.sroa.run(ctx, f, &self.cfg, &self.dom)
+        self.sroa.run(ctx, f, &self.cfg, &self.dom) | borrowed
     }
 }
 

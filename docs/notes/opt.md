@@ -22,6 +22,7 @@ Shared parts:
 | `fwd` | `Fwd`: `set(old, new)`, `get(v)`, `apply(&mut f)` rewrites all operands in one sweep. |
 | `dce` | `dce(f, &mut uses)`: removes everything not needed (dead phi cycles too), leaves exact use counts. |
 | `clean` | `clean::cfg(f)`: folds constant branches, removes unreachable blocks, merges straight lines, skips empty blocks. Phis stay right. |
+| `borrow` | A local copy of a constant that is only read (`let t = TABLE; t[i]`, a string given to `strcmp`) is the constant. Runs right before `sroa`. |
 | `sroa` | `sroa::run(ctx, f, &mut scratch) -> bool`: splits allocas and builds SSA. Call it again after unrolling or inlining. |
 | `combine` | the simplifier + GVN + load forwarding walk. |
 
@@ -45,6 +46,10 @@ crates/nest in the middle of an edit; the next one was stopped. `diff.py` was la
 **New in the evening** (2026-12-29, 20:20): `flow::two_loads`, `c ? *p : *q` is one load of a chosen address (`std::map` goes down without a jump: map-tree 0.84
 to 0.93, awfy-cd +3 %; ms-network-patricia loses 3 %, its branches being predictable). `fold::inst` keeps the wrapped number when `nsw` overflows, as LLVM;
 `fold::strict` is the model by the letter, for the tests.
+
+**Later in the evening** (23:00): `borrow.rs` and the undefined bytes of constants (`Ctx::holes`, see `ir.md`). Against clang -O3, before / after: Dhrystone 0.13 / 0.78,
+rs-chess 0.86 / 0.94 (it filled 2 KB for each position), rs-deflate 0.89 / 0.94 (a table of 256 bytes copied to read one). Left in Dhrystone: a loop that ends
+after its first turn, known only by reading two constant strings; `loops/brute.rs` runs loops at compile time but reads no memory.
 
 **Two passes of `Phase::Late`** (20:45), each with its own random test in `crates/opt/tests`:
 - `automaton.rs`: `for (;;) switch (state)` where the cases say the next state. The short code from the end of a case to the switch is copied for each known state

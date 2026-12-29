@@ -623,7 +623,7 @@ impl Data {
             Ok(())
         };
         match c {
-            Cst::Undef | Cst::Poison => {}
+            Cst::Undef | Cst::Poison => ctx.add_hole(this, at, n as u64),
             Cst::Num(v) => {
                 let v = if ty.bits() < 128 { v & ((1 << ty.bits()) - 1) } else { v };
                 self.bytes(ctx, at, &v.to_le_bytes()[..n.min(16)]);

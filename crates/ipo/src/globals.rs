@@ -560,7 +560,9 @@ pub fn merge_constants(m: &mut Module, opts: &Options) -> bool {
             h = mix(h, u64::from_le_bytes(w));
         }
         let same = known.entry(h ^ h >> 32).or_default();
-        match same.iter().find(|&&o| ctx.init_bytes(o) == Some(bytes) && ctx.sym(o).align >= s.align) {
+        let holes = |s: Sym| ctx.holes_of(s).iter().map(|h| (h.1, h.2));
+        let twin = |o: Sym| ctx.init_bytes(o) == Some(bytes) && ctx.sym(o).align >= s.align && holes(o).eq(holes(id));
+        match same.iter().find(|&&o| twin(o)) {
             Some(&o) => {
                 to[i] = o;
                 any = true;

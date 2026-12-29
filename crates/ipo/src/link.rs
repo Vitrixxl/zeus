@@ -188,6 +188,7 @@ fn merge(mut mods: Vec<Module>, threads: usize) -> Result<Module, String> {
                 to.push((prio, map(f), data.map(map)));
             }
         }
+        out.ctx.holes.extend(m.ctx.holes.iter().filter(|h| !maps[k].lost.has(h.0.0 as usize)).map(|h| (maps[k].syms[h.0.0 as usize], h.1, h.2)));
         for (i, s) in m.ctx.syms.iter().enumerate() {
             if let (SymKind::Data { init: Init::Bytes { off, relocs }, .. }, false) = (s.kind, maps[k].lost.has(i)) {
                 let new = &mut out.ctx.syms[maps[k].syms[i].0 as usize].kind;
@@ -198,6 +199,7 @@ fn merge(mut mods: Vec<Module>, threads: usize) -> Result<Module, String> {
             }
         }
     }
+    out.ctx.sort_holes();
     if maps.iter().any(|r| !r.bare.is_empty()) {
         crate::calls::refresh(&mut out, threads);
     }

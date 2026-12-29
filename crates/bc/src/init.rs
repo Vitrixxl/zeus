@@ -185,8 +185,11 @@ pub fn write(space: &Space, ctx: &mut Ctx, data: &Data, this: Sym, id: u32, ty: 
     }
     match space.get(id) {
         Some(Item::Cst(c, t)) => match c.kind {
-            // Undefined bytes are as good as zeros.
-            CstKind::Null | CstKind::Undef | CstKind::Poison => return Ok(()),
+            CstKind::Null => return Ok(()),
+            CstKind::Undef | CstKind::Poison => {
+                ctx.add_hole(this, at, space.types.size(ty));
+                return Ok(());
+            }
             CstKind::Bits => {
                 data.bytes(ctx, at, &c.imm().to_le_bytes()[..ty.store_bytes() as usize]);
                 return Ok(());
