@@ -9,6 +9,7 @@ mod asm;
 mod attrs;
 mod big;
 mod bitcode;
+mod bitwrite;
 mod consts;
 mod finish;
 mod fold;

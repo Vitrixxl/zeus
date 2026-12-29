@@ -368,12 +368,12 @@ pub fn read(c: C, data: &[u8], name: &[u8]) -> R<M> {
 
 const LINKAGE: [u8; 20] = [0, 5, 7, 8, 2, 0, 0, 12, 14, 9, 6, 3, 1, 9, 9, 0, 5, 6, 2, 3];
 const UNNAMED: [u8; 3] = [0, 2, 1];
-const ORDERS: [u8; 7] = [0, 1, 2, 4, 5, 6, 7];
-const CASTS: [u8; 14] = [
+pub const ORDERS: [u8; 7] = [0, 1, 2, 4, 5, 6, 7];
+pub const CASTS: [u8; 14] = [
     op::TRUNC, op::ZEXT, op::SEXT, op::FPTOUI, op::FPTOSI, op::UITOFP, op::SITOFP, op::FPTRUNC, op::FPEXT, op::PTRTOINT,
     op::INTTOPTR, op::BITCAST, op::ADDRSPACECAST, op::PTRTOADDR,
 ];
-const BINS: [(u8, u8); 13] = [
+pub const BINS: [(u8, u8); 13] = [
     (op::ADD, op::FADD), (op::SUB, op::FSUB), (op::MUL, op::FMUL), (op::UDIV, 0), (op::SDIV, op::FDIV), (op::UREM, 0),
     (op::SREM, op::FREM), (op::SHL, 0), (op::LSHR, 0), (op::ASHR, 0), (op::AND, 0), (op::OR, 0), (op::XOR, 0),
 ];

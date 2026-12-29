@@ -38,3 +38,42 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
   the C programs of corpus/programs.txt. Try both pass lists: `-real` is the compiler's order, the other hides nothing behind `opt`.
 - Compile time, SQLite after SROA, one thread: 663 M instructions, 323 M cycles. Measured 118 ms at 2.75 GHz (loaded machine); 63 ms if at 5.1 GHz.
 - Not done: strlen/memchr loops, splitting a sum in several when unrolling, checks whose counter moves by a variable step, irreducible cycles.
+
+## State and next steps (stopped on 2026-12-29 about 15:40, nothing under way)
+
+**Works**: all five groups of passes. Last full round, on the sources as they are: 2974 small programs and 266 whole ones right with both pass orders, 552
+random ones right, `bench/zeus-gate` green, `cargo test -p zeus-loops` green. The widened counters carry nsw/nuw (nest's request).
+
+**Open bugs in this crate**: none known. Over the target: compile time (118 ms measured on SQLite for 100 agreed, on a core at 2.75 GHz; 323 M cycles).
+Seen elsewhere: `poly-heat-3d` (corpus/programs.txt) spends 4.2 s in the vectorize stage and makes 391 KB, at 0.55 of clang's speed; `poly-adi` and
+`poly-floyd-warshall` at about 0.7 (bench of 14:50, loaded machine, older tree: measure again first). Wrong results of `opt` alone reported to its agent, not
+checked since: Whetstone (corpus `ss-whetstone`) and `zeus-fuzz gen ir 30076`. `target/loops/red/w.min.ll` is NOT a valid case.
+
+**Next, by value**
+1. Measure compile time and speed again on a quiet machine: every figure here was taken at a load of 50 to 100. `big.py --perf` was run before the last two
+   changes (far offsets in LSR, flags of widened counters); at 1.05 of the cycles of `opt -O2` without vectorizers, over 44 programs.
+2. `ss-sh-heapsort` (1.17), `ss-st-bubblesort` (1.19), `ss-sh-lists` (1.16), `coremark` (1.24), `ss-sh-matrix` (2.09: mostly inlining with constant sizes, so
+   see it with the whole compiler): cycles against LLVM in target/loops/perf-final.log. Look at the hot loops with `perf annotate`.
+3. Split a sum in several when unrolling (`unroll.rs`, `fork.rs`): only for integers, and floats with `reassoc`; the chain is what limits such loops.
+4. LSR: when a counter moves by a symbolic step, start it so that the test reads its *next* value (one register less in `sieve`); then count registers for real.
+5. strlen/memchr loops: the call needs a symbol the module already declares, as `Ctx` is read-only.
+6. Compile time: `Cfg`, `Dom` and `Loops` are recomputed after each pass that changes the control flow (12 %); building expressions is 7 %.
+
+**Traps**
+- Phis have one entry per *edge*: a switch can come twice from the same block. Use `an.cfg.preds`, which lists edges.
+- After blocks are added, `an` is stale: `an.loops.contains(l, b)` panics on a new block. Compare with `an.loops.of.len()`.
+- A value removed or forwarded in a pass has no block, so it looks like a constant ("defined out of the loop"): apply `fwd` to the operands before deciding.
+- Dead code can sit where it does not dominate anything: do not deduce dominance from "used outside".
+- The displacement of a Gep is an i32: check before the cast. Subtracting pointers gives a number (`Node::ptr` counts them).
+- `Scev` is kept between passes while they answer "nothing changed": a pass that changes something must return true.
+- Flags of an expression hold while the value read is not poison; prove those of a *new* instruction from ranges, as `exact_sum` does.
+- `opt` hides bugs: always check `-canon -unroll -final` as well as `-real`. Two LSR bugs only showed there.
+- A binary older than the sources passes every test: the scripts refuse it. When `LOOPOPT` is set, they do not look.
+- Time is worthless on a loaded machine: compare `instructions:u`. `perf record` may fail when others use it: `-m 32 -e cpu_core/cycles/u`.
+
+**Commands** (from the root; `. outils/env.sh` for LLVM's tools)
+- `CARGO_TARGET_DIR=target/loops cargo test -p zeus-loops`: seconds. `crates/loops/tests/go.sh "-real"`: small programs, seconds once cached in target/loops/check.
+- `crates/loops/tools/round.sh [seed]` (tools/ was tidied at the very end: only the syntax was checked): everything, before a delivery; then `cargo build --profile fast -p zeus` and `JOBS=3 bench/zeus-gate target/loops/fast/zeus`.
+- Wrong program: add `-fuel=N` (passes left to run) and `-only=function` to `loopopt` until one is left; `crates/loops/tools/wrong.sh` with llvm-reduce;
+  for LSR, count the calls of `rewrite` in a private copy and stop at the N-th.
+- `loopopt FILE.ll -trips -quiet`: iteration count of each loop and exit. `-time -noverify`: time by pass. `crates/loops/tools/sizes.py`: which pass makes the code grow.

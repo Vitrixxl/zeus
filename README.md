@@ -7,8 +7,8 @@ they are, and it aims for two things, in this order:
    program optimized at once, profiles, a faster memory allocator;
 2. **much shorter compile times**.
 
-> **Status: under construction.** The parts are being written; Zeus does not compile a whole program yet. x86-64 Linux only, no debug
-> information.
+> **Status: young.** Zeus compiles C, C++ and Rust programs from end to end and passes 1644 of the 1647 torture tests of gcc, but random tests
+> still find bugs: do not build anything that matters with it. x86-64 Linux only, no debug information. See `docs/STATE.md`.
 
 ## Use (planned)
 

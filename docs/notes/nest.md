@@ -19,9 +19,63 @@ A function is compiled for `target.feat | ctx.sym(f.sym).feat`: everyone after t
 **What it wants**: loops as clang and rustc make them, rotated (`do while` behind a guard) or not. No LCSSA or preheader needed. Full unrolling of
 tiny loops should come before (SLP takes over), partial unrolling after, never before.
 
-**What it leaves**: valid SSA, no unreachable block, `counts` cleared if blocks were made. Vectors of 128 or 256 bits (never wider than the
-features allow), also 64-bit ones (`<2 x float>`), `<n x i1>` masks, `llvm.vector.reduce.*`, `llvm.masked.load/store` (AVX2 only), and whole
-`Shuffle`s. No scalable vectors.
+**What it leaves**: valid SSA, no unreachable block, `counts` cleared if blocks were made. Vectors of any power of two of lanes, sometimes
+wider than a register (`<16 x i32>` out of 16 bytes: `legal` splits them) or of 64 bits (`<2 x float>`), `<n x i1>` masks,
+`llvm.vector.reduce.*`, `llvm.masked.load/store` (AVX2 only), `Shuffle`s, `X86Pmaddwd*` and `X86Psadbw*`. The second versions have AVX2 and BMI2 but
+not FMA (`version::EXTRA`): same results on every computer. The latch of a scalar loop left behind a vector loop carries branch weights that say it is short.
 
 **CPU flag**: `multiversion` adds one hidden linkonce byte `__zeus_v3`, set by a constructor (priority 0, `cpuid` + `xgetbv` in inline asm, no
 libc). Until it ran, or in freestanding code that runs no constructors, the baseline code runs.
+
+## State and next steps (stopped on 2026-12-29 around 16:00, on request; nothing of nest is running)
+
+**Files.** `lift` (CFG to a tree of loops, counts, predicates) → `leaf` (innermost loops) or `order` + `system` (dependences, legality of a schedule),
+`sched` (estimate and choice of the schedule), `weave` (writes a nest). Both write through `emit::Gen` (values by node and copy). Around: `poly`, `facts`,
+`mem`, `dep`, `cost`, `narrow` (lane widths, saturation), `mesh` (interleaving), `slp`, `version` (AVX2 copies), `search` (off).
+
+**Works**
+- Innermost loops: unknown counts, interleaving, tail loop, run-time overlap checks, sums/minima/maxima, pmaddwd/psadbw sums, value of the iteration before,
+  last index where a condition held, if-conversion, structures of 2 to 4 fields, reversed and strided accesses, narrower lanes, saturating additions.
+- Nests: interchange, unroll-and-jam (also of loops around imperfect bodies), lanes from an outer loop, cutting an innermost loop into independent parts, places
+  kept in registers, one overlap test before the whole nest. Triangular bounds. Never reorders float sums without `reassoc`.
+- SLP, AVX2 copies chosen at run time.
+- Measured on the whole of Zeus at default flags against `clang -O3` (14:58): PolyBench 1.96, `clang -march=native` 0.95; TSVC 1.04. Later, on `tools/leaf.c` at 1024
+  elements: 1.97 (sum8 10x, sad 8x, dot16 5x).
+
+**Checked, and not.** `zeus-gate`, all right around 15:25, and 3 000 fuzz programs without a nest error (15:35), are both **older** than: stores merged on both sides of an `if`, ranges
+and saturation in `narrow`, casts made again in AVX2 copies, counters one step behind (400 fuzz programs right after these, 0 wrong), then pmaddwd/psadbw sums and
+`search` (only `check.sh leaf.c`). PolyBench was last compared (60 of 60) before all of these. **First thing to do: `poly.sh`, `fuzz.py 0 3000`, `zeus-gate`.**
+
+**Open bugs**
+- None known in nest. In others: `tests/ll/opt_phi_of_poison.ll` (opt), `x64_scratch_callee_saved.ll` (x64), `legal_shuffle_quarter_of_wide.ll` (legal), `uitofp_fast_nneg.ll` (ll). I have not
+  checked whether they are fixed since.
+- Slower than clang -O3 (whole Zeus): floyd-warshall 0.72, adi 0.74, nussinov 0.88 (14:58; adi now gets lanes, not measured since). TSVC s293 0.23, s332 0.39, s291 0.40, s161 0.50, s277 0.53, s257 and s116 0.62,
+  s341/s342 0.74 (15:50). `histo` in leaf.c gives 960 to 3 700 cycles from one run to the next, with clang too: not understood.
+- Code size: 2.4 times clang's on PolyBench (14:58). Compile time on sqlite3.pre.bc: 77 ms, 112 ms with the AVX2 copies (goal: 100), one noisy run.
+
+**In the middle of**: `search.rs`. Set `SEARCH` to true in `lib.rs` to go on. It must not lose on short searches: let the original loop do the first 16 to 32
+iterations, then vectors. Then fuzz it (the generator only makes few early exits), and let `version::candidates` see it.
+
+**Next, by value**
+1. Never slower: the list above. s161/s277: masked stores against a branch that predicts well. s291, s293: peel one iteration. floyd: split the loop where `path[i][k]` is written.
+2. Code size: no jam nor AVX2 copy for nests that run little; fewer remainder loops; `loops` must not unroll the scalar remainders.
+3. Jam of loops whose inner count depends on the outer counter (cholesky, lu, ludcmp, trisolv: common part together, the ends one by one).
+4. Tiling for the caches and packing for large matrix products (nothing done yet; all measures are on MEDIUM sizes).
+5. Masked last turn with AVX2 for short loops: at 40 elements the gain over clang is about 1.1, against 2 at 1024.
+6. Fusion, prefetching, non-temporal stores: nothing done, nothing measured.
+7. For `legal`/`x64`, seen by comparing with llc on the same IR: pavgb, pmuldq for products of widened i32, pmovzx from memory (avg 0.33, sumsq 0.28, mixiv 0.48, widen 0.60).
+
+**Traps**
+- A value may only be hoisted out of a loop that surely runs: `Trip::nonzero`, `LoopN::pred`. What `Gen` makes for the current level under a test must be forgotten after it (`mark`/`forget`, `split`/`rejoin`).
+- A count or an address can depend on something read in the nest: look at `LoopN::depends`, `Nest::poly_nodes`, not only at the counters.
+- `Pair`/`first_hit` only speak of a later iteration of the first access; to move an access, use `dep::apart`.
+- `region` returns `IMPOSSIBLE` for what cannot be written: never compare two of these.
+- Phis at an exit: that block may be the header of another loop (`split_edge` first).
+- Zeus's own scalar passes and LLVM's give very different loops: always test behind Zeus's (what the tools below do).
+- Fuzz references need the sanitizers *and* a plain -O0 that agrees, or out-of-bounds reads look like bugs.
+
+**Commands** (all in `crates/nest/tools`, outputs in `target/nest`; build with `CARGO_TARGET_DIR=target/nest cargo build -p zeus-nest --example nestopt`)
+- `check.sh leaf.c` / `check.sh slp.c`: results against the scalar version, bit for bit. `run.sh leaf.c && time.sh leaf.c 1024`: cycles against clang; `REAL=1` on both: whole Zeus against llc on the same IR.
+- `poly.sh [kernel...]`: PolyBench results; `poly.sh -t`: cycles. `loops.sh 'tsvc-*-flt'` with `ZEUS=...`: cycles by function of any program of the bench.
+- `fuzz.py <seed> <count> <jobs>`, `-k seed` (keep the files), `-l seed...`. `corpus.sh -n 0/8`: every program of the bench, IR verified after each step.
+- `nestopt -v` says why a loop is refused, `ZEUS_NEST_DUMP=1` prints the lifted nest, the schedules tried and the pairs that forbid them.

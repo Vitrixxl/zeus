@@ -28,6 +28,10 @@ use zeus_ir::{Cfg, Ctx, Dom, Feat, Func, Loops, Target};
 #[doc(hidden)]
 pub static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Loops with an early exit, by vectors (`search.rs`). Off: right on `tools/leaf.c`, but never run through the fuzzer nor `zeus-gate`, and slower
+/// than scalar code when the answer comes within some 30 iterations (0.5 to 0.8 times).
+const SEARCH: bool = false;
+
 /// Scratch memory, reused from one function to the next.
 #[derive(Default)]
 pub struct Nest {
@@ -103,6 +107,10 @@ impl Nest {
     }
 
     fn search(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, cost: Cost, l: u32) -> bool {
+        if !SEARCH {
+            leaf::why("not lifted");
+            return false;
+        }
         let Some(nest) = lift::lift_search(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
             leaf::why("not lifted");
             return false;

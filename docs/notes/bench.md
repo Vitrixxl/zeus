@@ -93,3 +93,56 @@ a single kernel moves by up to 30 %. Whole programs, initialization included: 2.
 What the loop vectorizer gives up on, in 66 500 refusals over 1 137 files: an unknown trip count or several exits (26 %), a call in the loop
 (22 %), a value used after the loop that is no reduction it knows (17 %), control flow it cannot turn into selects (6 %). Reordering
 floats is only 1.6 %. Integer programs are dominated by neither: their time is in branches, loads and calls (rows 6, 7, 8).
+
+# State and next steps
+
+Work stopped on 2026-12-29 at 15:35, by the user's decision (load of the computer). Nothing of ours runs any more, here or on the other machines.
+
+## What works
+
+- `corpus/`: 293 programs plus 48 hand-transformed kernels, every recipe tried. `zeus-check`: 3 611 small tests, usable on any configuration.
+- `zeus-bench` default run: 52 s with the load of that afternoon. First numbers for Zeus (binary of 15:11, 60 programs, one run, many ratios marked `~`):
+  speed / `clang -O3` 1.02 in all; float 1.45, vec 1.04, int 0.94, C++ 0.92, Rust 0.84. Compiles 5 times faster. **No wrong output.**
+  Weakest: tramp3d 0.64, rs-skia 0.68, rs-nbody 0.70, coremark 0.78, himeno 0.79, map-tree 0.79, tsvc-packing 0.81.
+- `zeus-bisect` names the file, the pass and the crate; `zeus-hot`, `zeus-fuzz`, `bench/fuzz/start` (three other machines) work.
+- `bench/runner` builds without a warning.
+
+## In the middle of (asked by the coordinator, **not started in the code**)
+
+1. **Configuration `zeus-ld`**: link with Zeus as the linker, the way people will use it. `zeus-wp` (`--exe`) hides `__rustc::__rust_dealloc` and others
+   that Rust's native std calls, so no Rust program links. Design, from reading `crates/driver/src/link.rs`:
+   - a new `Kind::Linker` in `bench/runner/src/build.rs`. Give each bitcode file a symlink ending in `.o` (clang would compile a `.bc` itself), then
+     `clang[++] -w --ld-path=DIR/zeus-ld a.o b.o … <link args> -o exe`, where `DIR/zeus-ld` is a symlink to the binary: it looks at its name.
+   - options go through `-Wl,-plugin-opt=O3`, `-Wl,-plugin-opt=mcpu=native`, `-Wl,-plugin-opt=zeus=--verify`. Set `ZEUS_LINKER=/usr/bin/ld.lld`, else it takes
+     mold and the final link differs from the other configurations.
+   - compile time = the whole link, as for `lto`.
+   - two things to say next to its numbers: it links Zeus's own allocator in (measure with `zeus=--no-alloc` too, that part is not the compiler), and it
+     compiles Rust's std while our `lto` leaves std native.
+2. **`zeus-bisect PROGRAM --config zeus-wp`** runs `--exe` on one file at a time and stops on undefined symbols. When the command has `{ins}`: give it all the
+   files, skip the search of the file, and let `by_clang` compile the single `.ll` of the whole program. For `zeus-ld`, `ZEUS_KEEP=1` keeps `zeus.o`,
+   which holds the IR when `zeus=--emit-ll` is given.
+3. **One `zeus-bench --all` on a quiet machine**, kept as `bench/results/<date>-reference.json`. Not done: the load never went down.
+
+## Next, by value
+
+1. The three points above: whole program is the mode people get, and nothing measures it on Rust today.
+2. Retest `bugs.md` on a fresh build, sort the two yarpgen cases nobody looked at, then `bench/fuzz/start 3600` at night.
+3. Redo `llvm-reference.json` quietly: 30 % of its medians are uncertain, and its `compile_s` is not usable.
+4. Teach the fuzzer what it never writes: exceptions (`invoke`), indirect calls, `musttail`, structures by value, atomics, whole-program mode with several files.
+   `irgen.rs` is the place; C++ and Rust are only tested by the corpus.
+5. PGO: Zeus has `--instrument` and `--profile`; add a configuration that trains, like `pgo`. Use `train` inputs that differ from the measured ones.
+
+## Traps
+
+- Copy the binary before a long test (`cp … /tmp/zeus-1521; ZEUS=…`): others rebuild it meanwhile. `cp` onto a running binary fails with
+  "Text file busy" and leaves the old one: look at the result.
+- Cores 12 and 13 are slow ones. Processor time changes with the load, user cycles hardly do.
+- `clang -march=native` does nothing on bitcode whose functions name their processor: strip those attributes (`unpinned`).
+- `llc`, `clang -O1` or a deliberately broken script in place of Zeus is the way to test the tools themselves.
+- A "wrong" program may be at fault: undefined behaviour (`__builtin_clz(0)` from csmith), uninitialized values (TSVC with too few iterations), FMA. The
+  fuzzer asks clang -O1 and -O3 first, which is not a proof.
+- A reduction can slide to another bug: the kind of message must stay the same, see `compile` in `fuzz.rs`.
+- `zeus --verify` finds in a second what bisection takes a minute to find. Always first.
+- `--emit-ll` must come after `-c` on the command line.
+- Hand-written "same result" kernels must be checked bit by bit (`POLY_BITS=1`): the first `gemm` here added its terms in another order.
+- To stop the random tests, kill `fuzz`, `llvm-reduce` and `zeus` on each machine: ending the local script leaves them running.

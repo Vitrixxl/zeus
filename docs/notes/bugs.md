@@ -9,7 +9,10 @@ build and moves the row down. Files are in `tests/fuzz/`.
 The crate comes from `--verify` when a pass leaves invalid IR, else from the first bad pass: the IR after it goes through `clang -O0`. Wrong there: that pass. Right there: `x64`, or `legal` when what
 `crates/legal`'s example makes of it is wrong with clang. "?" when clang is already wrong on the IR before the pass.
 
-## Open (binary of 15:21)
+Last run (binary of 15:21, stopped with everything else at 15:35 on 2026-12-29): about 3 400 programs on three machines, 11 failures, all from
+yarpgen. csmith and our own generator (`ir`) found nothing more.
+
+## Open (binary of 15:21; nothing was retested on later builds)
 
 | Crate | File | Command | Expected / obtained | Cause |
 |---|---|---|---|---|
@@ -18,7 +21,9 @@ The crate comes from `--verify` when a pass leaves invalid IR, else from the fir
 | **opt** | phi-with-poison.ll, phi-with-poison-2.ll | `zeus -O1 --verify` | valid / "not computed on every path" | `phi [poison, A], [%0, B]` is replaced by `%0` where `%0` does not dominate it: wrong programs from -O1 on (yarpgen 1542977226) |
 | **opt** | crash-dce-index.ll | `zeus -O1` | compiles / panic `dce.rs:11`, index 4294967295 | an operand is the "no value" mark, after inlining |
 | **x64** | wrong-yarpgen-1542225561.min.ll | `zeus -O1` | 15856269925208596958 / 6929475527639052618 | not known: one 900 KB function, `test`; `--verify` finds nothing and clang is right on the IR after the first bad pass (`opt early`) |
-| **x64** | i1-from-another-compiler.ll | see the file | 0 0 / fffffffffffffffa 6 | an `i1` returned without `zeroext` has undefined upper bits; Zeus uses all of `%al`. Received parameters are right |
+| not sorted | wrong-yarpgen-1542998351.min.ll (function alone: `.func.ll`, 22 KB), wrong-yarpgen-1542998661.min.ll | `zeus -O1` | 7079561877201290017 / 17446619122087175958 ; 5456562537676904193 / 1532245228377628675 | brought back when work stopped, never looked at. First try `zeus -O1 --verify`: phi-with-poison may explain both |
+| **nest** ? | crash-yarpgen-1542976766.ll, 1542998611, 1543028806, 1542978331 | `zeus -O2 --time` | compiles / 40 s limit reached (the first one: 24 s alone) | probably slow-vectorize again. 1542978331 has no note: its cause was not recorded |
+| **x64** | i1-from-another-compiler.ll | see the file | 0 0 / fffffffffffffffa 6 | an `i1` returned without `zeroext` has undefined upper bits; Zeus uses all of `%al`. Received parameters are right. Same as `x64-i1-result.ll` in `capi.md` |
 
 ## Fixed, retested with the binary of 15:21
 

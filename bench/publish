@@ -1,0 +1,20 @@
+#!/bin/bash
+# Commits and pushes the current sources, only if that exact state builds and passes bench/zeus-gate.
+# Several people write in this folder at once: what is tested is a frozen copy, and what is committed is that copy.
+# usage: bench/publish < message
+cd "$(dirname "$0")/.." || exit 1
+root=$PWD message=$(cat) snap=$root/target/publish/src
+[ -n "$message" ] || { echo "no commit message on the standard input" >&2; exit 2; }
+git add -A
+if git diff --cached | grep -qE '^\+.*(gh[pous]_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|PRIVATE KE[Y]-)'; then
+  git reset -q; echo "refused: something looks like a secret" >&2; exit 1
+fi
+mkdir -p "$snap"
+# Files that did not change keep their date, so cargo only rebuilds the rest.
+new=$(mktemp -d "$root/target/publish/new.XXXXXX")
+git checkout-index -a --prefix="$new/"
+rsync -rlc --delete "$new/" "$snap/" && rm -rf "$new"
+(cd "$snap" && CARGO_TARGET_DIR=$root/target/publish/build cargo build -q --profile fast -p zeus) 2>&1 | grep -E '^error' -A7 | head -30
+[ "${PIPESTATUS[0]}" = 0 ] || { git reset -q; echo "not published: does not build" >&2; exit 1; }
+if ! bench/zeus-gate target/publish/build/fast/zeus; then git reset -q; echo "not published: the gate is red" >&2; exit 1; fi
+git commit -q -m "$message" && git push -q && git log --oneline | head -1

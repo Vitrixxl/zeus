@@ -1,0 +1,3 @@
+Crash("compiler: time limit")
+found with: zeus-O2
+replay: bench/zeus-fuzz one yarpgen 1542998611 --config 'zeus-O2'
