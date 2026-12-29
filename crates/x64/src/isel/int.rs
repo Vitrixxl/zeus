@@ -296,7 +296,7 @@ impl Isel<'_> {
     /// `d = x op y` for a commutative operation: the operand that can stay in memory goes second.
     fn alu(&mut self, op: O, d: R, mut x: Val, mut y: Val, sz: Size) -> Res {
         let n = sz.bytes();
-        if self.foldable_load(y, n).is_none() && self.foldable_load(x, n).is_some() && !self.f.op(y).is_const() {
+        if self.loaded(y, n).is_none() && self.loaded(x, n).is_some() && !self.f.op(y).is_const() {
             std::mem::swap(&mut x, &mut y);
         }
         let a = self.reg(x)?;
@@ -613,8 +613,8 @@ impl Isel<'_> {
             // Extracting a field that ends at the top of a narrower load.
             if i.op == Op::LShr
                 && bits >= 32
-                && let Some(m) = self.foldable_load(x, bits / 8)
                 && matches!(bits - n, 8 | 16 | 32)
+                && let Some(m) = self.foldable_load(x, bits / 8)
             {
                 self.emit(MInst::new(O::MOVZX, exact(Ty::int(bits - n))).d(d).mem(m.offset(n as i32 / 8)));
                 return Ok(());

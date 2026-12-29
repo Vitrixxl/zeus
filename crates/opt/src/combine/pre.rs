@@ -201,6 +201,13 @@ impl Cx<'_> {
                 (a.idx, a.scale) = (u32::MAX, 0);
             } else {
                 a.idx = x.0;
+                // The next turn's a[i] is this turn's a[i + 1]: written with i and 4 more bytes.
+                for _ in 0..3 {
+                    let d = *self.f.inst(Val(a.idx));
+                    let Some(k) = (d.op == Op::Add && d.ty == Ty::I64).then(|| self.f.as_sconst(d.vb())).flatten() else { break };
+                    a.off = a.off.wrapping_add(k.wrapping_mul(a.scale as i64));
+                    a.idx = self.s.fwd.get(d.va()).0;
+                }
             }
         }
         out.addr = a;

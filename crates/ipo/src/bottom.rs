@@ -591,6 +591,9 @@ impl<S: Default> Worker<S> {
             1.0
         };
         let most = if many { MOST_LEAVES } else { MOST };
+        // A loop too long to go away stays a loop: fine to copy a few times (the inner product of a matrix product), not in twenty places.
+        let stays = s.size + s.unrolled > cost::UNROLLED && sh.cg.ncalls[p.callee as usize] <= 4;
+        let unrolled = if stays { 0 } else { s.unrolled };
         let slot = self.args.iter().any(|a| matches!(a, Known::Slot(..))) && worth;
         let bound = |left: u32, straight: bool| -> u32 {
             let saved = overhead as f32 + leaves + (s.work - leaves) * (1.0 - left as f32 / s.size.max(1) as f32);
@@ -603,7 +606,7 @@ impl<S: Default> Worker<S> {
             if only && (part >= 0.02 || slot || s.size <= SMALL_ONLY) {
                 l += ONLY_CALL as f32;
             }
-            (l as u32 + overhead).saturating_sub(s.unrolled)
+            (l as u32 + overhead).saturating_sub(unrolled)
         };
         // A short function that seldom needs a long one is better off without it: it can then go into its own callers.
         let small = sh.opts.inline_limit;

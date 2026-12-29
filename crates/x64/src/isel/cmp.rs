@@ -240,7 +240,7 @@ impl Isel<'_> {
             }
         }
         // Narrow values that both sit zero-extended compare just as well on 32 bits: no prefix, no partial register.
-        if bits < 32 && !p.is_signed() && self.bits(x, 0) <= bits && self.bits(y, 0) <= bits && self.foldable_load(y, bits / 8).is_none() {
+        if bits < 32 && !p.is_signed() && self.bits(x, 0) <= bits && self.bits(y, 0) <= bits && self.loaded(y, bits / 8).is_none() {
             sz = Size::D;
         }
         if once {
@@ -477,7 +477,7 @@ impl Isel<'_> {
         // Equality does not care about the order: a load or a constant goes second.
         let sym = matches!(p, FPred::Oeq | FPred::Une | FPred::Ueq | FPred::One | FPred::Ord | FPred::Uno);
         let bytes = ty.store_bytes();
-        if sym && self.foldable_load(y, bytes).is_none() && (self.foldable_load(x, bytes).is_some() || self.f.op(x).is_const()) {
+        if sym && self.loaded(y, bytes).is_none() && (self.loaded(x, bytes).is_some() || self.f.op(x).is_const()) {
             std::mem::swap(&mut x, &mut y);
         }
         let op = if ty == Ty::F32 { V::Ucomiss } else { V::Ucomisd };
@@ -563,6 +563,9 @@ impl Isel<'_> {
             if self.float_select(v, d)? {
                 return Ok(());
             }
+            return self.branch_select(v);
+        }
+        if self.s.guess.binary_search(&v).is_ok() {
             return self.branch_select(v);
         }
         let sz = wide(i.ty);
@@ -672,7 +675,7 @@ impl Isel<'_> {
         Ok(())
     }
     /// d = c or !c, as 0 or 1.
-    fn cond_bool(&mut self, c: Val, d: R, invert: bool) -> Res {
+    pub(super) fn cond_bool(&mut self, c: Val, d: R, invert: bool) -> Res {
         let o = self.origin(c);
         if matches!(self.f.op(o), Op::ICmp | Op::FCmp) && self.redo(o) && (self.s.vmap[o.ix()].is_none() || invert) {
             return self.bool_of(o, d, invert);
@@ -694,7 +697,7 @@ impl Isel<'_> {
         let mut p = self.f.prev(v);
         while p.is_some() && all.len() < 8 {
             let i = self.f.inst(p);
-            let same_kind = i.op == Op::Select && i.va() == c && !self.s.done[p.ix()] && (i.ty.is_float() || i.ty.is_vec()) && i.ty != Ty::F80;
+            let same_kind = i.op == Op::Select && i.va() == c && !self.s.done[p.ix()] && (i.ty.is_float() || i.ty.is_vec() || self.s.guess.binary_search(&p).is_ok()) && i.ty != Ty::F80;
             if !same_kind {
                 break;
             }

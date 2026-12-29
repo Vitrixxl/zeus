@@ -3,10 +3,18 @@
 # Several people write in this folder at once: what is tested is a frozen copy, and what is committed is that copy.
 # usage: bench/publish [files or folders...] < message      default: everything. With a list, the rest stays as it was in the last commit, in
 #   the copy that is tested too: to publish finished work while somebody else is in the middle of an edit.
+#   FROM=folder: the files of the list that are in that copy of the sources are taken there (one already checked, when the originals have moved on).
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD message=$(cat) snap=$root/target/publish/src
 [ -n "$message" ] || { echo "no commit message on the standard input" >&2; exit 2; }
-git reset -q && git add -A -- "${@:-.}" || exit 1
+git reset -q
+if [ -n "$FROM" ]; then
+  for f; do
+    if [ -f "$FROM/$f" ]; then
+      git update-index --add --cacheinfo "$([ -x "$FROM/$f" ] && echo 100755 || echo 100644),$(git hash-object -w "$FROM/$f"),$f" || exit 1
+    else git add -A -- "$f" || exit 1; fi
+  done
+else git add -A -- "${@:-.}" || exit 1; fi
 if git diff --cached | grep -qE '^\+.*(gh[pous]_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|PRIVATE KE[Y]-)'; then
   git reset -q; echo "refused: something looks like a secret" >&2; exit 1
 fi

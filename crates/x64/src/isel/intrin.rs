@@ -3,6 +3,30 @@ use super::*;
 use zeus_obj::Fixed;
 
 impl Isel<'_> {
+    /// `v` = min(x, hi) where x = max(z, lo), or the reverse, constants with lo <= hi: z compares to the second bound as x does. Both comparisons are then
+    /// made at once: one cycle less, for a copy more. Only for what the next turn of the loop starts from. Returns z, to be compared as a
+    /// signed number: umin(smax(z, lo), hi) with 0 <= lo <= hi is a signed one written otherwise.
+    fn unclamped(&self, v: Val, k: Intrinsic, x: Val, bound: Val) -> Option<Val> {
+        use Intrinsic::*;
+        let i = self.f.inst(x);
+        if i.op != Op::Intrin || i.ty.is_vec() || i.ty.bits() < 32 {
+            return None;
+        }
+        let args = self.f.args(x);
+        let num = |v: Val| self.f.as_sconst(v);
+        let ordered = match (k, Intrinsic::from(i.sub)) {
+            (SMin, SMax) => num(args[1])? <= num(bound)?,
+            (SMax, SMin) => num(bound)? <= num(args[1])?,
+            (UMin, SMax) => 0 <= num(args[1])? && num(args[1])? <= num(bound)?,
+            _ => return None,
+        };
+        let l = self.loops.of[self.blk.ix()];
+        let turns = l != NONE
+            && self.f.block_insts(self.loops.loops[l as usize].header).take_while(|&p| self.f.op(p) == Op::Phi).any(|p| {
+                self.f.phi_pairs(p).any(|(a, _)| self.origin(a) == v)
+            });
+        (ordered && turns).then_some(args[0])
+    }
     pub(super) fn intrinsic(&mut self, v: Val) -> Res {
         use Intrinsic::*;
         let i = *self.f.inst(v);
@@ -244,7 +268,9 @@ impl Isel<'_> {
                     (self.zero_extended_wide(x)?, self.zero_extended_wide(y)?)
                 };
                 let imm = if signed { self.f.as_sconst(y) } else { self.f.as_iconst(y).map(|c| if sz == Size::D { c as i32 as i64 } else { c as i64 }) };
-                let cmp = MInst::new(O::CMP, sz).a(a);
+                let both = self.unclamped(v, k, x, y);
+                let seen = both.map_or(Ok(a), |z| self.reg(z))?;
+                let cmp = MInst::new(O::CMP, sz).a(seen);
                 self.emit(match imm {
                     Some(c) if c as i32 as i64 == c => cmp.i(c as i32),
                     _ => cmp.b(b),
@@ -253,6 +279,7 @@ impl Isel<'_> {
                 let cc = match k {
                     SMin => Cc::G,
                     SMax => Cc::L,
+                    UMin if both.is_some() => Cc::G,
                     UMin => Cc::A,
                     _ => Cc::B,
                 };
@@ -291,7 +318,7 @@ impl Isel<'_> {
             SShlSat | UShlSat => return Err(format!("x64: {}", k.name())),
             UMulWide | SMulWide => {
                 let (mut x, mut y) = (args[0], args[1]);
-                if self.foldable_load(x, 8).is_some() {
+                if self.loaded(x, 8).is_some() {
                     std::mem::swap(&mut x, &mut y);
                 }
                 let (a, b) = (self.reg(x)?, self.src_reg_or_mem(y, Size::Q)?);
@@ -357,7 +384,7 @@ impl Isel<'_> {
                 let a = self.float_src(args[0], true)?;
                 self.emit(MInst::new(O::v(Shape::V3, if i.ty == Ty::F32 { V::Sqrtss } else { V::Sqrtsd }), Size::Q).d(d).src(a));
             }
-            Floor | Ceil | TruncF | Rint | NearbyInt | RoundEven if self.feat.has(Feat::SSE41) => {
+            Floor | Ceil | TruncF | Rint | NearbyInt | RoundEven if self.feat.has(Feat::SSE41) || i.flags.has(Fl::EXACT) => {
                 let d = self.vreg_of(v);
                 let mode = rounding(k);
                 let a = self.float_src(args[0], true)?;
@@ -683,7 +710,7 @@ impl Isel<'_> {
         if bits == 1 {
             return self.renamed(v, x);
         }
-        if self.feat.has(Feat::POPCNT) {
+        if self.feat.has(Feat::POPCNT) || self.f.inst(v).flags.has(Fl::EXACT) {
             let a = if bits < 32 { Src::R(self.zero_extended(x)?) } else { self.src_reg_or_mem(x, sz)? };
             self.emit(MInst::new(O::POPCNT, sz).d(d).src(a));
             return Ok(());

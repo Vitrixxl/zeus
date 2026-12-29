@@ -259,13 +259,119 @@ impl Isel<'_> {
         Ok(false)
     }
 
+    /// Is the condition a test of a few bits of a number that changes at each turn of the loop? Such bits (a hash, a counter, a random
+    /// number) are what no processor predicts.
+    fn is_toss(&self, c: Val) -> bool {
+        let turning = |v: Val| {
+            let l = self.loops.of[self.blk.ix()];
+            l != NONE && !self.f.op(v).is_const() && self.f.op(v) != Op::Param && {
+                // (In this loop, or in one inside.)
+                let mut k = self.loops.of[self.f.block_of(v).ix()];
+                while k != NONE && k != l {
+                    k = self.loops.loops[k as usize].parent;
+                }
+                k == l
+            }
+        };
+        let k = self.f.inst(c);
+        match k.op {
+            Op::ICmp if self.f.op(k.vb()) == Op::IConst => {
+                let x = self.f.inst(self.origin(k.va()));
+                x.op == Op::And && self.rhs(x).is_some() && turning(self.origin(x.va()))
+            }
+            Op::Trunc => turning(self.origin(k.va())),
+            _ => false,
+        }
+    }
+    /// `c` says whether a bit of a number is set, or clear: the number, the bit, which of the two.
+    fn bit_test(&self, c: Val) -> Option<(Val, u32, bool)> {
+        let k = self.f.inst(c);
+        if k.op == Op::Trunc {
+            return Some((k.va(), 0, true));
+        }
+        let eq = match k.ipred() {
+            IPred::Eq => true,
+            IPred::Ne => false,
+            _ => return None,
+        };
+        let x = self.f.inst(self.origin(k.va()));
+        let (m, z) = (self.rhs(x)?, self.f.as_iconst(k.vb())?);
+        (m.is_power_of_two() && (z == 0 || z == m)).then(|| (x.va(), m.trailing_zeros(), eq == (z == m)))
+    }
+    /// `c ? x : y` between floats when `c` is a toss: no jump, a jump would be wrong half of the time.
+    fn toss_select(&mut self, v: Val, d: R) -> Res<bool> {
+        let i = *self.f.inst(v);
+        let c = self.origin(i.va());
+        if self.s.off & 2048 != 0 || !self.is_toss(c) || !self.redo(c) && self.f.op(c) == Op::ICmp {
+            return Ok(false);
+        }
+        let (t, e) = (i.vb(), i.vc());
+        let q = i.ty == Ty::F64;
+        let sz = if q { Size::Q } else { Size::D };
+        let (n, m) = (self.gpr(sz), self.xmm());
+        // c ? x : -x: the condition, moved to the place of the sign.
+        let neg = |this: &Self, a: Val, b: Val| this.f.op(b) == Op::FNeg && this.f.inst(b).va() == a;
+        let top = 8 * sz.bytes() as i32 - 1;
+        let bit = self.bit_test(c);
+        if neg(self, t, e) || neg(self, e, t) {
+            let x = self.reg(if neg(self, t, e) { t } else { e })?;
+            // The sign changes when c is this.
+            let when = neg(self, e, t);
+            let b = if let Some((h, k, set)) = bit {
+                let mut h = self.reg(h)?;
+                if set != when {
+                    let r = self.gpr(sz);
+                    self.emit(MInst::new(O::NOT, sz).d(r).a(h));
+                    h = r;
+                }
+                if k != 0 {
+                    let r = self.gpr(sz);
+                    self.emit(MInst::new(O::SHR, sz).d(r).a(h).i(k as i32));
+                    h = r;
+                }
+                h
+            } else {
+                let b = self.gpr(Size::D);
+                self.cond_bool(c, b, !when)?;
+                b
+            };
+            self.emit(MInst::new(O::SHL, sz).d(n).a(b).i(top));
+            self.from_gpr(m, n, i.ty);
+            self.v3(V::Xorps, d, x, m);
+            return Ok(true);
+        }
+        // All ones when it holds.
+        let (mut t, mut e) = (self.reg(t)?, self.reg(e)?);
+        if let Some((h, k, set)) = bit {
+            let (h, r) = (self.reg(h)?, self.gpr(sz));
+            self.emit(MInst::new(O::SHL, sz).d(r).a(h).i(top - k as i32));
+            self.emit(MInst::new(O::SAR, sz).d(n).a(r).i(top));
+            if !set {
+                std::mem::swap(&mut t, &mut e);
+            }
+        } else {
+            let b = self.gpr(Size::D);
+            self.cond_bool(c, b, false)?;
+            self.emit(MInst::new(O::NEG, sz).d(n).a(b));
+        }
+        self.from_gpr(m, n, i.ty);
+        let (x, y) = (self.xmm(), self.xmm());
+        self.v3(V::Xorps, x, t, e);
+        self.v3(V::Andps, y, x, m);
+        self.v3(V::Xorps, d, y, e);
+        Ok(true)
+    }
+
     /// Select of floats or vectors on one bit, without a branch. False when there is no good way.
     pub(super) fn float_select(&mut self, v: Val, d: R) -> Res<bool> {
         let i = *self.f.inst(v);
         let c = self.origin(i.va());
         let k = *self.f.inst(c);
-        if i.ty.is_vec() || !matches!(i.ty, Ty::F32 | Ty::F64) || k.op != Op::FCmp || self.f.ty(k.va()) != i.ty || !self.redo(c) {
+        if i.ty.is_vec() || !matches!(i.ty, Ty::F32 | Ty::F64) {
             return Ok(false);
+        }
+        if k.op != Op::FCmp || self.f.ty(k.va()) != i.ty || !self.redo(c) {
+            return self.toss_select(v, d);
         }
         if self.min_max(v, d)? {
             return Ok(true);

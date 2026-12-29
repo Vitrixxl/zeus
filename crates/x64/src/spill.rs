@@ -54,6 +54,8 @@ pub struct Spill {
     evict_cost: Vec<f32>,
     /// The value is read from its slot somewhere.
     pub in_slot: Vec<bool>,
+    /// Values made in their slot, by an instruction on memory.
+    made: Vec<bool>,
     /// Phis that only exist in their slot at the start of their block.
     pub mem_phi: Vec<bool>,
     /// The vreg that names the slot of each one: those that phis join share it when no two of them are ever alive together, so that
@@ -173,6 +175,8 @@ impl Spill {
         self.evict_cost.resize(nv, 0.0);
         self.in_slot.clear();
         self.in_slot.resize(nv, false);
+        self.made.clear();
+        self.made.resize(nv, false);
         self.mem_phi.clear();
         self.mem_phi.resize(nv, false);
         self.edge_stores.clear();
@@ -711,6 +715,55 @@ impl Spill {
         }
     }
 
+    /// `n = v + x` where v is in memory, and n is only wanted later, in the same place (a counter that has no register): one instruction on memory. It
+    /// names n in `b`, for the checker.
+    fn in_place(&mut self, m: &MFunc, i: &MInst, next: u32, len: u32) -> Option<MInst> {
+        let op = match i.op {
+            O::ADD => O::ADDM,
+            O::SUB => O::SUBM,
+            O::AND => O::ANDM,
+            O::OR => O::ORM,
+            O::XOR => O::XORM,
+            O::SHL if i.has(MFl::IMM) => O::SHLM,
+            O::SHR if i.has(MFl::IMM) => O::SHRM,
+            O::SAR if i.has(MFl::IMM) => O::SARM,
+            _ => return None,
+        };
+        if i.has(MFl::MEM) || !i.d.is_v() || next == DEAD || next < len || (next as f32) < 0.3 * FAR {
+            return None;
+        }
+        let n = i.d.v();
+        // Out of a register, in the slot that n will have. (They are then never alive together.)
+        let there = |s: &Self, r: R| r.is_v() && !s.inw[r.v()] && s.home[r.v()] == s.home[n] && m.vregs[r.v()].remat == 0;
+        let (v, x) = if there(self, i.a) {
+            (i.a, i.b)
+        } else if i.op.flags().has(OFl::COMM) && there(self, i.b) {
+            (i.b, i.a)
+        } else {
+            return None;
+        };
+        let whole = if i.size() == Size::Q { 3 } else { 2 };
+        if i.size() < Size::D || m.vregs[n].size != whole || m.vregs[v.v()].size != whole || m.vregs[n].remat != 0 {
+            return None;
+        }
+        let mut j = MInst::new(op, i.size()).mem(Addr::base(R::SLOT, v.v() as i32));
+        if i.has(MFl::FLAGS) {
+            j = j.fl(MFl::FLAGS);
+        }
+        if i.has(MFl::IMM) {
+            j = j.i(i.imm);
+        } else if x.is_v() && x != v && self.inw[x.v()] {
+            j = j.a(x);
+        } else {
+            return None;
+        }
+        j.b = R::slot_of(n);
+        self.in_slot[v.v()] = true;
+        self.in_slot[n] = true;
+        self.made[n] = true;
+        Some(j)
+    }
+
     fn walk(&mut self, m: &mut MFunc, l: &Live, b: usize) -> Result<(), String> {
         let bl = m.blocks[b];
         // Distances on entry.
@@ -752,6 +805,12 @@ impl Spill {
                     }
                 }
             } else {
+                if let Some(j) = self.in_place(m, &i, nx[0], bl.end - bl.first) {
+                    i = j;
+                    // (The register operand, if there is one, was either.)
+                    let old = std::mem::replace(&mut m.insts[n as usize], i);
+                    nx = [DEAD, if i.a.is_v() { nx[if old.a == i.a { 1 } else { 2 }] } else { DEAD }, DEAD, DEAD, DEAD];
+                }
                 // An operand that is not in a register may be read from memory by the instruction itself: worth it when it is not
                 // needed again before anything kept.
                 for k in 1..5 {
@@ -926,7 +985,7 @@ impl Spill {
         self.lazy.clear();
         self.lazy.resize(m.vregs.len(), false);
         for v in 0..m.vregs.len() {
-            if self.in_slot[v] && !self.mem_phi[v] {
+            if self.in_slot[v] && !self.mem_phi[v] && !self.made[v] {
                 let def = m.blocks[l.def_block[v] as usize].freq;
                 self.lazy[v] = self.evict_cost[v] < 0.9 * def;
             }

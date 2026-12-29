@@ -1124,7 +1124,7 @@ impl Isel<'_> {
                 self.vop(Shape::V2, if ps { V::Sqrtps } else { V::Sqrtpd }, ty, d, R::NONE, a);
             }
             Fma | FMulAdd if self.feat.has(Feat::FMA) => self.fma(ty, d, args[0], args[1], args[2], false, false)?,
-            Floor | Ceil | TruncF | Rint | NearbyInt | RoundEven if self.feat.has(Feat::SSE41) => {
+            Floor | Ceil | TruncF | Rint | NearbyInt | RoundEven if self.feat.has(Feat::SSE41) || i.flags.has(Fl::EXACT) => {
                 let a = self.float_src(args[0], true)?;
                 self.vop_imm(Shape::V2I, if ps { V::Roundps } else { V::Roundpd }, ty, d, R::NONE, a, rounding(k));
             }

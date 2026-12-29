@@ -330,6 +330,12 @@ impl Color {
             }
             for i in &m.insts[bl.first as usize..bl.end as usize] {
                 each_def(m, i, |r| self.enqueue(m, l, b, r.v(), &mut order));
+                // (Made in its slot: no register holds it here, but one may later.)
+                if i.base == R::SLOT
+                    && let Some(v) = i.b.as_slot()
+                {
+                    self.enqueue(m, l, b, v, &mut order);
+                }
             }
         }
         // Hottest first, then the longest. The number breaks ties, so that the result never depends on the sort.
@@ -399,7 +405,15 @@ impl Color {
     fn place(&mut self, m: &MFunc, l: &Live, v: usize, hot: f32) -> Result<(), String> {
         let free = self.free(m, l, v);
         if free == 0 {
-            return self.cut(m, l, v);
+            return self.cut(m, l, v, class_mask(m, v));
+        }
+        // A cold value is not worth a push and a pop on every call of the function: in memory across what overwrites its register.
+        let unsaved = CALLEE_SAVED & !self.saved;
+        if free & !unsaved == 0 && 4.0 * hot < self.saved_cost && self.urgent.is_empty() {
+            if self.cut(m, l, v, class_mask(m, v) & !unsaved).is_ok() {
+                return Ok(());
+            }
+            self.stuck = NONE;
         }
         let reg = self.choose(m, l, v, free, hot, None, &[0.0; 32]);
         self.take(l, v, reg);
@@ -431,8 +445,7 @@ impl Color {
     }
 
     /// Cuts the life of `v` in pieces that each find a register.
-    fn cut(&mut self, m: &MFunc, l: &Live, v: usize) -> Result<(), String> {
-        let class = class_mask(m, v);
+    fn cut(&mut self, m: &MFunc, l: &Live, v: usize, class: Mask) -> Result<(), String> {
         let mut chunks = std::mem::take(&mut self.chunks);
         chunks.clear();
         for r in l.ranges_of(v) {

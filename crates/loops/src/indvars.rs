@@ -567,6 +567,8 @@ pub(crate) fn has_effects(cx: Cx, l: u32) -> bool {
                 Op::Load => i.flags.has(Fl::VOLATILE) || i.mem().order > Order::Monotonic,
                 Op::Br | Op::CondBr | Op::Switch | Op::Phi => false,
                 Op::Call => !zeus_opt::dce::removable_call(cx.ctx, cx.f, v),
+                // What it says of the loop's accesses goes with them.
+                Op::Intrin if i.sub == zeus_ir::Intrinsic::NoAliasScope as u16 => false,
                 Op::Intrin => !zeus_ir::Intrinsic::from(i.sub).is_removable(),
                 _ => !(i.op.is_pure() || cx.f.is_removable(v)) || !always_goes_on(cx.ctx, cx.f, v),
             }

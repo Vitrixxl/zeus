@@ -368,7 +368,8 @@ impl Live {
             for j in 1..=6 {
                 let calls: f32 = self.calls.iter().filter(|c| c.1 >= j).map(|c| c.0).sum();
                 let tight: f32 = m.blocks.iter().zip(&self.press).filter(|p| *p.1 >= 9 + j).map(|p| p.0.freq).sum();
-                if calls + tight < 0.75 * cost {
+                // A reload by call, and the store before the first of them: as much as the pop and the push when the call is always made.
+                if calls + calls.min(0.5 * cost) + tight < 0.98 * cost {
                     break;
                 }
                 n = j;

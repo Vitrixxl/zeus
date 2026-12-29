@@ -79,6 +79,30 @@ Also: ms-minigmg 1.13 to 1.25, poly-ludcmp 2.0 to 2.5, awfy-nbody 1.07 to 1.26, 
 the 341 programs changed, 3.1 % faster in geometric mean; vectors and floats 106, 2.5 %. Slower, all under 2 % on a loaded machine: poly-trisolv, box2d-joints, ms-miniamr.
 poly-symm is twice as large for the same speed.
 
+**Jumps that nobody can predict, and what a call costs** (x64, legal, `opt::flow`; night of 2026-12-29). Speed next to clang -O3, one program at a time, other crates as of
+98dad22:
+
+| Program | Before | After | Cause, and its `.ll` in tests/perf |
+|---|---|---|---|
+| ss-perlin | 0.41 | 1.47 | opt threaded a choice before it was one, x64 jumped for `c ? x : -x` (`choice_by_a_hash`), then `floor` |
+| ms-xsbench | 0.67 | 1.07 | not its search: `floor`, 20 instructions in a row with SSE2. `roundsd` when the processor has it (`tests/ll/x64_newer_instructions`) |
+| ms-comd | 1.05 | 1.23 | `floor` |
+| ss-shpp-moments | 0.94 | 1.06 | a heap of numbers: a jump, not `cmov` (`search_in_a_big_table`) |
+| awfy-cd | 0.82 | 0.92 | the same, down a tree. Left: 3 % on the same IR through llc |
+| rs-wasmi | 0.85 | 0.94 | a value alive across one call (`pointer_across_one_call`) |
+| ms-yacr2 | 0.81 | 0.86 | a counter in its slot (`counter_around_a_busy_loop`), counters that start a step lower. Left: 23 % more instructions than clang |
+| ms-telecomm-adpcm | 0.96 | 1.01 | both bounds compared at once (`clamp_in_the_next_turn`) |
+| ss-bg-recursive | 1.15 | 1.21 | `ret` instead of a jump to `ret` (`cheap_return_first`) |
+| rs-sort | 0.95 | 0.94 | same mispredictions as clang, nothing found |
+
+Not in x64, each with its cause: ss-st-bubblesort 0.66 and ss-reedsolomon 0.84, a load that the turn before already has, behind an `if` (`load_carried_past_a_swap`: `loops/carry.rs`
+or the PRE of combine); ss-sh-random 0.87, a signed remainder that is never negative (`remainder_never_negative`: ranges of phis in opt); ms-telecomm-gsm 0.81, products of two shorts
+added in 64 bits (`product_of_shorts_in_a_sum`: combine).
+
+**himeno, 0.69 to 0.71.** What is left is not in x64: given clang's IR, its code is as fast as clang's. Two causes, both on the way to one counter for 19 arrays: `lsr` finds the good
+form and refuses it (`rows_one_counter`), `combine` loses `nsw` when it moves a constant out (`index_plus_constant_nsw`). With both corrected (`target/x64/coord/himeno.patch`, to be
+taken by the owners): 0.92, 54 % fewer instructions.
+
 **Run of 20:00** (default subset, 4 at a time, load 8; before the evening's changes / after, against clang -O3): all 1.019 / 1.020; float 1.384 / 1.385, vectors
 1.029 / 1.028, integers 0.957 / 0.951, C++ 0.926 / 0.935, Rust 0.841 / 0.843. The right frequencies (`freq.rs`) gave lulesh +11 % and ms-comd +2 %, and took
 3 % from ms-health and md4c, not looked at. Far more instructions than clang, so the first to look at: himeno 2.7 times, rs-skia 1.9, tramp3d 1.6,
@@ -116,3 +140,10 @@ C++ 0.992 / 1.006, Rust 0.959 / 0.997, float 1.328 / 1.373, vectors 1.040 / 1.08
 inliner's old limit, 6.5 at 22:33 (loaded machine: to be measured again). Not in it yet: `heap.rs` and constant tables read by `loops/brute.rs`.
 Worst left: ss-lowercase, ss-perlin 0.41, ss-st-bubblesort 0.66, ms-xsbench 0.67 (jumps nobody can predict: x64 agent), ms-automotive-susan 0.75, ms-telecomm-gsm 0.81, ms-yacr2 0.81,
 awfy-cd 0.82, ss-reedsolomon 0.84, ms-perimeter 0.84, rs-wasmi 0.85.
+
+**Third run on all programs, 00:03** (two agents starting to work; 63f9c6f / with the x64 agent's work and mine): all 1.105 / 1.134, of which 2 points are ss-lowercase alone (0.001 to 0.99: clang
+keeps nothing of that program, now neither do we). Integers 0.992 / 0.996, C++ 1.009 / 1.015, Rust 0.996 / 1.009, float 1.379 / 1.404. Won: ss-perlin 0.41 to 1.47, ms-xsbench 0.67 to 1.08, ms-comd 1.04
+to 1.23, rs-wasmi 0.85 to 0.96, awfy-cd 0.82 to 0.92, rs-collections 0.93 to 0.97. Lost: ss-himenobmtxpa 0.69 to 0.63 (half of a change, the other half is in `lsr.rs`, not published yet:
+0.92 with both), ms-em3d 0.95 to 0.91 and ss-st-bubblesort 0.66 to 0.62 (fewer loads, more waiting: not understood).
+Unrolling a loop that only searches: with four copies the B-tree search of rs-collections loses 5 %, with one em3d loses 27 %. Two when nothing says how long it is.
+

@@ -15,6 +15,7 @@ pub mod libc;
 pub mod linear;
 pub mod memory;
 pub mod merge;
+mod ordering;
 pub mod simplify;
 pub mod sink;
 mod soft;
@@ -149,7 +150,8 @@ impl Opt {
             if round == 1 && self.combine.changes < 3 {
                 break;
             }
-            let mut changed = self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f));
+            let mut changed = self.step("ordering", ctx, f, |_, f| ordering::run(f));
+            changed |= self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f));
             changed |= self.step("flow", ctx, f, |o, f| o.flow.run(ctx, f, last));
             if !changed {
                 break;

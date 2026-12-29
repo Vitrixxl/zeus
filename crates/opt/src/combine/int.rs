@@ -186,13 +186,19 @@ impl Cx<'_> {
                 return Some(To::Inst(Inst::bin(Op::Sub, ty, x, z)));
             }
             // Constants go out: (p + c) + y is (p + y) + c.
-            if let Some((p, c, _)) = as_add_const(self.f, x)
+            if let Some((p, c, fl)) = as_add_const(self.f, x)
                 && !is_const(self.f, y)
                 && self.once(x)
             {
-                let s = self.bin(Op::Add, p, y);
-                let c = self.int(ty, c);
-                return Some(To::Inst(Inst::bin(Op::Add, ty, s, c)));
+                let both = Fl(fl.0 & i.flags.0);
+                // Nothing wraps on the way when the sum does not in both readings, and c only makes it larger.
+                let keep = if both.has(Fl::NUW | Fl::NSW) && fold::sx(c, w) >= 0 { Fl::NUW | Fl::NSW } else { Fl(both.0 & Fl::NUW.0) };
+                // An index narrower than an address is worth more with its signed flag: its extension goes through it.
+                if !(both.has(Fl::NSW) && !keep.has(Fl::NSW) && w == 32) {
+                    let s = self.bin_fl(Op::Add, p, y, keep);
+                    let c = self.int(ty, c);
+                    return Some(To::Inst(Inst::bin(Op::Add, ty, s, c).with(keep)));
+                }
             }
             // (c - p) + y is (y - p) + c.
             if let Some(d) = is_op(self.f, x, Op::Sub)

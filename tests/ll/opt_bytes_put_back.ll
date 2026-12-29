@@ -7,44 +7,44 @@ declare i32 @printf(ptr, ...)
 declare void @exit(i32)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 
-define i32 @unwrap(i40 %0) {
-  %2 = alloca [4 x i8], align 1
-  %4 = alloca [8 x i8], align 8
-  store i40 %0, ptr %4, align 8
-  %5 = load i8, ptr %4, align 8
-  %6 = trunc i8 %5 to i1
-  br i1 %6, label %b, label %g
+define i32 @unwrap(i40 %n0) {
+  %n2 = alloca [4 x i8], align 1
+  %n4 = alloca [8 x i8], align 8
+  store i40 %n0, ptr %n4, align 8
+  %n5 = load i8, ptr %n4, align 8
+  %n6 = trunc i8 %n5 to i1
+  br i1 %n6, label %b, label %g
 b:
   call void @exit(i32 3)
   unreachable
 g:
-  %q = getelementptr i8, ptr %4, i64 1
-  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %2, ptr align 1 %q, i64 4, i1 false)
-  %r = load i32, ptr %2, align 1
+  %q = getelementptr i8, ptr %n4, i64 1
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %n2, ptr align 1 %q, i64 4, i1 false)
+  %r = load i32, ptr %n2, align 1
   ret i32 %r
 }
 define i32 @get(ptr %s, i64 %len, i64 %i) noinline {
-  %7 = alloca [5 x i8], align 1
-  %5 = alloca [8 x i8], align 8
-  %6 = alloca [4 x i8], align 1
+  %n7 = alloca [5 x i8], align 1
+  %n5 = alloca [8 x i8], align 8
+  %n6 = alloca [4 x i8], align 1
   %e = add i64 %i, 4
   %c = icmp ule i64 %e, %len
   br i1 %c, label %y, label %n
 y:
   %p = getelementptr i8, ptr %s, i64 %i
-  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %6, ptr align 1 %p, i64 4, i1 false)
-  %23 = getelementptr inbounds i8, ptr %7, i64 1
-  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %23, ptr align 1 %6, i64 4, i1 false)
-  store i8 0, ptr %7, align 1
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %n6, ptr align 1 %p, i64 4, i1 false)
+  %n23 = getelementptr inbounds i8, ptr %n7, i64 1
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %n23, ptr align 1 %n6, i64 4, i1 false)
+  store i8 0, ptr %n7, align 1
   br label %m
 n:
-  store i8 1, ptr %7, align 1
+  store i8 1, ptr %n7, align 1
   br label %m
 m:
-  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %5, ptr align 1 %7, i64 5, i1 false)
-  %26 = load i40, ptr %5, align 8
-  %27 = call i32 @unwrap(i40 %26)
-  ret i32 %27
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %n5, ptr align 1 %n7, i64 5, i1 false)
+  %n26 = load i40, ptr %n5, align 8
+  %n27 = call i32 @unwrap(i40 %n26)
+  ret i32 %n27
 }
 ; Bytes 2 to 5 of a number of 64 bits.
 define i32 @inside(i64 %x) noinline {

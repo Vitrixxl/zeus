@@ -126,6 +126,8 @@ pub fn other(r: Rt) -> usize {
 
 /// Signatures that carry no function: inline assembly made here.
 pub const ASM_CMPXCHG16B: usize = MATH.len() * 4 + RT.len();
+/// The flag of `newer.rs`, when the program has one.
+pub const V2_FLAG: usize = ASM_CMPXCHG16B + 1;
 
 fn sig_of(ctx: &mut Ctx, desc: &str, float: Ty) -> SigId {
     let ty = |c: u8| match c {

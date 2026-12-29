@@ -10,6 +10,7 @@ mod mask;
 mod math;
 mod mem;
 pub mod needs;
+mod newer;
 mod rt;
 mod shape;
 mod vec;
@@ -25,12 +26,19 @@ type Res<T = ()> = Result<T, String>;
 pub fn libcalls(ctx: &mut Ctx) {
     rt::libcalls(ctx);
 }
+/// [`libcalls`], and what lets the program use instructions newer than those it is compiled for, when the processor it runs on has them
+/// (`newer.rs`): may add a function to the module. Once, after everything else.
+pub fn prepare(m: &mut Module, target: &Target) {
+    rt::libcalls(&mut m.ctx);
+    newer::prepare(m, target);
+    rt::libcalls(&mut m.ctx);
+}
 
 /// Rewrites a function. True if something changed.
 pub fn run(ctx: &Ctx, f: &mut Func, target: &Target) -> Res<bool> {
     let caps = Caps::new(target.feat | ctx.sym(f.sym).feat);
     let sig = legal_sig(ctx, f.sig, caps)?;
-    if sig == f.sig && !needs::any(ctx, f, caps) {
+    if sig == f.sig && !needs::any(ctx, f, caps) && !newer::any(ctx, f, caps) {
         return Ok(false);
     }
     let mut l = Lg {
@@ -318,7 +326,7 @@ impl Lg<'_> {
             let fwd = &self.fwd;
             self.f.map_operands(v, |o| resolve(fwd, o));
         }
-        if !needs::inst(self.ctx, self.f, self.c, v, Some(&self.parts)) {
+        if self.count_bits(v) || !needs::inst(self.ctx, self.f, self.c, v, Some(&self.parts)) {
             return Ok(());
         }
         let i = *self.f.inst(v);

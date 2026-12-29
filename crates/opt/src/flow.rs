@@ -12,12 +12,30 @@ pub struct Flow {
     header: Vec<bool>,
     /// Last run: assumptions are of no use any more.
     last: bool,
+    /// Only choices between values that are there already: see `choices`.
+    free: bool,
     pub(crate) tables: Vec<crate::Pending>,
 }
 
 /// Work that may be done for nothing when a branch goes away.
 const ONE_SIDE: u32 = 2;
 const TWO_SIDES: u32 = 4;
+
+/// Does `b` end with a test whose sides, empty or nearly so, meet at once? (Without looking at who else leads there.)
+fn may_choose(f: &Func, b: Block) -> bool {
+    let t = f.term(b);
+    if t.is_none() || f.op(t) != Op::CondBr {
+        return false;
+    }
+    let i = f.inst(t);
+    let goes = |s: u32| {
+        let s = Block(s);
+        let j = f.inst(f.term(s));
+        (j.op == Op::Br && f.block_insts(s).take(4).count() < 4).then_some(j.a)
+    };
+    let (x, y) = (goes(i.b), goes(i.c));
+    x.is_some() && x == y || x == Some(i.c) || y == Some(i.b)
+}
 
 impl Flow {
     pub fn run(&mut self, ctx: &Ctx, f: &mut Func, last: bool) -> bool {
@@ -26,33 +44,7 @@ impl Flow {
         self.uses = f.use_counts();
         let mut any = false;
         for _ in 0..3 {
-            self.cfg.compute(f);
-            let n = f.blocks.len();
-            for p in &mut self.preds {
-                p.clear();
-            }
-            if self.preds.len() < n {
-                self.preds.resize_with(n, Vec::new);
-            }
-            // The round before may have cut some blocks off.
-            if self.cfg.rpo.len() != f.layout.len() {
-                for k in 0..f.layout.len() {
-                    if !self.cfg.reachable(f.layout[k]) {
-                        clean::clear_block(f, f.layout[k]);
-                    }
-                }
-                let cfg = &self.cfg;
-                f.layout.retain(|b| cfg.reachable(*b));
-                f.addr_taken.retain(|b| cfg.reachable(*b));
-            }
-            self.header.clear();
-            self.header.resize(n, false);
-            for &b in &self.cfg.rpo {
-                for &p in self.cfg.preds(b) {
-                    self.preds[b.ix()].push(p);
-                    self.header[b.ix()] |= self.cfg.order[p.ix()] >= self.cfg.order[b.ix()];
-                }
-            }
+            self.survey(f);
             let mut changed = false;
             for k in (0..self.cfg.rpo.len()).rev() {
                 let b = self.cfg.rpo[k];
@@ -81,6 +73,69 @@ impl Flow {
         }
         if any && !f.counts.is_empty() {
             f.counts.resize(f.blocks.len(), 0);
+        }
+        any
+    }
+
+    /// Blocks, ways into each one, heads of loops.
+    fn survey(&mut self, f: &mut Func) {
+        self.cfg.compute(f);
+        let n = f.blocks.len();
+        for p in &mut self.preds {
+            p.clear();
+        }
+        if self.preds.len() < n {
+            self.preds.resize_with(n, Vec::new);
+        }
+        // The round before may have cut some blocks off.
+        if self.cfg.rpo.len() != f.layout.len() {
+            for k in 0..f.layout.len() {
+                if !self.cfg.reachable(f.layout[k]) {
+                    clean::clear_block(f, f.layout[k]);
+                }
+            }
+            let cfg = &self.cfg;
+            f.layout.retain(|b| cfg.reachable(*b));
+            f.addr_taken.retain(|b| cfg.reachable(*b));
+        }
+        self.header.clear();
+        self.header.resize(n, false);
+        for &b in &self.cfg.rpo {
+            for &p in self.cfg.preds(b) {
+                self.preds[b.ix()].push(p);
+                self.header[b.ix()] |= self.cfg.order[p.ix()] >= self.cfg.order[b.ix()];
+            }
+        }
+    }
+
+    /// `if (c) x = a; else x = b;` with nothing to compute on either side becomes a choice. Before the threading of jumps, which would
+    /// otherwise split the ways that pass there when the next test depends on `c`, and leave a jump where a choice was enough.
+    pub fn choices(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
+        // Most functions have none: seen before anything is computed.
+        if !f.layout.iter().any(|&b| may_choose(f, b)) {
+            return false;
+        }
+        self.last = false;
+        self.free = true;
+        self.fwd.reset();
+        self.uses = f.use_counts();
+        self.survey(f);
+        let mut any = false;
+        for k in (0..self.cfg.rpo.len()).rev() {
+            let b = self.cfg.rpo[k];
+            let t = f.term(b);
+            if t.is_none() || f.op(t) != Op::CondBr {
+                continue;
+            }
+            self.refresh(f, t);
+            let i = *f.inst(t);
+            any |= i.b != i.c && self.to_select(ctx, f, b, t, &i);
+        }
+        self.free = false;
+        if any {
+            self.fwd.apply(f);
+            self.fwd.reset();
+            f.layout.retain(|&b| f.blocks[b.ix()].first.is_some());
         }
         any
     }
@@ -390,7 +445,7 @@ impl Flow {
             }
         }
         // One store at the end of a side, or the same on both: see first if it can become unconditional.
-        if self.share_store(ctx, f, b, m, y_side, n_side) {
+        if !self.free && self.share_store(ctx, f, b, m, y_side, n_side) {
             return true;
         }
         let loads = y_side.zip(n_side).and_then(|(y, n)| self.two_loads(f, m, y, n));
@@ -424,6 +479,9 @@ impl Flow {
         }
         let limit = if y_side.is_some() && n_side.is_some() { TWO_SIDES } else { ONE_SIDE };
         if cy + cn > limit || picks > 2 || picks + easy > 3 {
+            return false;
+        }
+        if self.free && (cy + cn > 0 || loads.is_some() || picks + easy > 1) {
             return false;
         }
         // Mostly one way: the other side should not be paid for each time.

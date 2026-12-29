@@ -35,7 +35,7 @@ fn main() {
     }
     let data = std::fs::read(&input).expect("input");
     let mut m = zeus_ll::read(&data).unwrap_or_else(|e| fail(&format!("{input}: {e}")));
-    zeus_legal::libcalls(&mut m.ctx);
+    zeus_legal::prepare(&mut m, &target);
     let ctx = &m.ctx;
     let mut s = zeus_x64::Scratch::default();
     s.check = check;

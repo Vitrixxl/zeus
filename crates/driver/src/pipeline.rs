@@ -383,7 +383,7 @@ fn add_allocator(m: &mut Module, ipo: &zeus_ipo::Options, threads: usize) -> Res
 }
 
 fn emit(m: &mut Module, o: &Options, target: &Target, threads: usize, clock: &mut Clock) -> Result<Vec<u8>, String> {
-    zeus_legal::libcalls(&mut m.ctx);
+    zeus_legal::prepare(m, target);
     let codes = zeus_ipo::map_funcs(m, threads, |ctx, f, s: &mut Scratch| {
         zeus_legal::run(ctx, f, target)
             .and_then(|_| zeus_x64::compile(ctx, f, target, &mut s.code))

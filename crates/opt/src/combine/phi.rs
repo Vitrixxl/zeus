@@ -142,6 +142,43 @@ impl Cx<'_> {
     }
 
     /// Facts on `x` when going from `p` to `b`.
+    /// What an instruction gives whatever its operands are: a remainder by 10 is less than 10.
+    fn whatever_goes_in(&self, i: &Inst, w: u32) -> Bits {
+        if !matches!(i.op, Op::URem | Op::SRem | Op::UDiv | Op::SDiv | Op::And | Op::LShr | Op::AShr | Op::ZExt | Op::SExt) {
+            return Bits::top(w);
+        }
+        bits::transfer(self.ctx, self.f, i, |x| {
+            let w = bits::width(self.f.ty(x)).unwrap_or(64);
+            self.f.as_iconst(x).map_or(Bits::top(w), |k| Bits::konst(k, w))
+        })
+    }
+    /// The bits of `x`, supposing those of the phi `v` of a loop: through what this walk has not visited yet.
+    fn supposing(&mut self, x: Val, v: Val, of_v: Bits, budget: &mut u32) -> Bits {
+        if x == v {
+            return of_v;
+        }
+        let w = self.width(x).unwrap_or(64);
+        if let Some(k) = self.f.as_iconst(x) {
+            return Bits::konst(k, w);
+        }
+        if self.s.done.get(x.ix()).copied().unwrap_or(false) {
+            return self.bits(x);
+        }
+        let i = *self.f.inst(x);
+        if *budget == 0 || !(i.op.is_int_bin() || matches!(i.op, Op::ZExt | Op::SExt | Op::Trunc | Op::Select)) {
+            return Bits::top(w);
+        }
+        *budget -= 1;
+        // The operands first: `transfer` only looks at them.
+        let mut ops: [(Val, Bits); 3] = [(Val::NONE, Bits::top(64)); 3];
+        let mut n = 0;
+        let list: Vec<Val> = { let mut l = Vec::new(); self.f.each_operand(x, |o| l.push(o)); l };
+        for o in list {
+            ops[n] = (o, if self.width(o).is_some() { self.supposing(o, v, of_v, budget) } else { Bits::top(64) });
+            n += 1;
+        }
+        bits::transfer(self.ctx, self.f, &i, |o| ops.iter().find(|p| p.0 == o).map_or(Bits::top(64), |p| p.1))
+    }
     fn bits_on_edge(&mut self, x: Val, p: Block, b: Block) -> Bits {
         let mut r = self.bits_in(x, p);
         let i = *self.f.inst(self.f.term(p));
@@ -169,6 +206,9 @@ impl Cx<'_> {
         let old = self.s.bits[v.ix()];
         let mut r: Option<Bits> = None;
         let mut steps: Vec<Inst> = Vec::new();
+        // What comes in from outside the loop, and what goes around it.
+        let mut first: Option<Bits> = None;
+        let mut later: Vec<Val> = Vec::new();
         for k in 0..i.b as usize {
             let (o, p) = (Val(self.f.extra[i.a as usize + 2 * k]), Block(self.f.extra[i.a as usize + 2 * k + 1]));
             if o == v || matches!(self.f.op(o), Op::Undef | Op::Poison) {
@@ -180,8 +220,9 @@ impl Cx<'_> {
                 steps.push(d);
                 continue;
             }
-            let x = if seen || self.s.warm { self.bits_on_edge(o, p, b) } else { Bits::top(w) };
+            let x = if seen || self.s.warm { self.bits_on_edge(o, p, b) } else { self.whatever_goes_in(&d, w) };
             r = Some(r.map_or(x, |r| r.join(x)));
+            if seen { first = Some(first.map_or(x, |r| r.join(x))) } else { later.push(o) }
         }
         let t = Bits::top(w);
         let start = r.unwrap_or(t);
@@ -229,6 +270,21 @@ impl Cx<'_> {
                 }
             }
             r = r.join(x.tidy(w));
+        }
+        // It starts positive. If a positive number always gives a positive one, it stays so: `x = (3877 * x + 29573) % 139968`.
+        if let Some(first) = first
+            && steps.is_empty()
+            && !later.is_empty()
+            && first.nonneg()
+            && !r.nonneg()
+            && !i.ty.is_ptr()
+        {
+            let any = Bits::srange(0, t.shi, w);
+            let mut budget = 24;
+            let next = later.iter().fold(first, |x, &o| x.join(self.supposing(o, v, any, &mut budget)));
+            if next.nonneg() {
+                r = r.meet(next, w);
+            }
         }
         // Around the loop, as the previous walk knew it.
         if self.s.warm && old.lo <= old.hi && self.s.done.get(v.ix()).is_some() {

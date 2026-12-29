@@ -153,9 +153,12 @@ pub(crate) fn repeated(ctx: &Ctx, f: &Func, rpo: &[Block], freq: impl Fn(Block) 
     out
 }
 
+/// What `loops` really unrolls whole, about. Past that, up to the limit of [`unrolled`], it depends on what is found in the loop.
+pub(crate) const UNROLLED: u32 = 1000;
+
 /// Loops that run a small constant number of times end up unrolled: what a body costs then, when that stays reasonable.
 pub(crate) fn unrolled(ctx: &Ctx, f: &Func, rpo: &[Block], loops: &Loops, size: u32) -> u32 {
-    const MOST: u64 = 1000;
+    const MOST: u64 = 4000;
     if loops.loops.is_empty() {
         return size;
     }

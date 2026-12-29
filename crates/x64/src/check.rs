@@ -285,6 +285,13 @@ pub fn run(m: &MFunc, f: &Fin) -> Result<(), String> {
                     x.s.insert((q.d.0, v.v() as u32));
                 }
             });
+            // An operation on a slot leaves another value in it.
+            if o.base == R::SLOT
+                && let Some(v) = o.b.as_slot()
+            {
+                x.forget(v as u32);
+                x.set(32 + f.home[o.disp as usize], vec![v as u32]);
+            }
             // A rematerialized definition is as good as a new one.
             if o.d.is_v() && q.d.is_p() {
                 let rem = m.vregs[o.d.v()].remat;

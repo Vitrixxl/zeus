@@ -722,7 +722,13 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         if c.inner > 0 && !se.trip(cx, l).exact.and_then(|e| se.as_const(e)).is_some_and(|n| n >= 64) {
             continue;
         }
+        // A search (it only looks, and stops where the data says) often ends after a few turns, and each copy of its test is learnt apart: two
+        // of them at most. The search in a B-tree node is faster with one, one that seldom finds (em3d) loses a third without the second.
+        let open = an.exits(l).any(|e| !counted.iter().any(|&(b, ..)| b == e.0));
         let mut by = factor(&c, counted.len() as u32 - 1, long);
+        if open && !long && by > 2 && !crate::indvars::has_effects(cx, l) {
+            by = 2;
+        }
         while by > 1 && turns.is_some_and(|n| n < (2.0 * by as f32).max(8.0)) {
             by /= 2;
         }

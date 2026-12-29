@@ -654,6 +654,10 @@ impl Fin {
         if i.base == R::SLOT && i.has(MFl::MEM) {
             i.disp = self.home[i.disp as usize] as i32;
             self.slots[i.disp as usize] = true;
+            if i.b.as_slot().is_some() {
+                // (Only the name of what it leaves there.)
+                i.b = R::NONE;
+            }
         }
         self.two_address(m, i);
     }
@@ -770,6 +774,7 @@ impl Fin {
                 _ => bl.to.iter().filter(|&&t| t != NONE).for_each(|&t| preds[t as usize] += 1),
             }
         }
+        let placed = preds.clone();
         self.dead.clear();
         self.dead.resize(n, false);
         for b in 0..n {
@@ -810,8 +815,8 @@ impl Fin {
                 O::JMPR => len <= 12 && !table && bl.freq >= 0.001 * x.freq,
                 _ => false,
             };
-            // A block whose only way in is this one follows it anyway.
-            if !ok || grown > 4000 || preds[t] == 1 && bl.to[0] as usize == t {
+            // A block whose only way in was this one when they were placed follows it anyway.
+            if !ok || grown > 4000 || placed[t] == 1 && bl.to[0] as usize == t {
                 continue;
             }
             grown += len;

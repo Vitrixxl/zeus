@@ -50,7 +50,9 @@ to 0.93, awfy-cd +3 %; ms-network-patricia loses 3 %, its branches being predict
 **Later in the evening** (23:00): `borrow.rs` and the undefined bytes of constants (`Ctx::holes`, see `ir.md`). Against clang -O3, before / after: Dhrystone 0.13 / 0.78,
 rs-chess 0.86 / 0.94 (it filled 2 KB for each position), rs-deflate 0.89 / 0.94 (a table of 256 bytes copied to read one). `combine::high_product` (Late): `trunc(ext(x) * ext(y) >> 16)` is `pmulhuw`
 (printing floats in rs-json: a third fewer instructions there). `logic::same_bytes`: bytes taken apart and put back in
-order are the value itself (`<[u8; 4]>::try_from(..).unwrap()`: rs-lz4 0.76 to 0.95). `linear::reversals`: reversed bits, however written (ss-revertbits 0.64 to 0.91). Left in Dhrystone: a loop that ends
+order are the value itself (`<[u8; 4]>::try_from(..).unwrap()`: rs-lz4 0.76 to 0.95). `linear::reversals`: reversed bits, however written (ss-revertbits 0.64 to 0.91). `ordering.rs`: a jump on `ucmp`/`scmp` (Rust's `match a.cmp(&b)`) is two jumps on the comparison (rs-collections: 18 % fewer
+instructions, clang does not do it). PRE knows that the next turn's a[i] is this one's a[i + 1] (`moves_with`). A phi that starts positive and that a positive number keeps so is positive
+(`phi::supposing`). Left in Dhrystone: a loop that ends
 after its first turn, known only by reading two constant strings; `loops/brute.rs` runs loops at compile time but reads no memory.
 
 **Choices before threading** (night): `flow::choices`, called at the start of `thread`. `if (c) x = a; else x = b;` with nothing to compute is a `select` *before* threading looks at

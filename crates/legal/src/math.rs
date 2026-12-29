@@ -414,6 +414,16 @@ impl Lg<'_> {
             _ if is_rounding(i) => {
                 if self.c.sse41 {
                     self.intrin(i, ty, a)
+                } else if self.can_choose() {
+                    let x = a[0];
+                    self.either(
+                        |l| {
+                            let r = l.intrin(i, ty, &[x]);
+                            l.f.inst_mut(r).flags.set(Fl::EXACT);
+                            r
+                        },
+                        |l| l.rounding(i, x),
+                    )
                 } else {
                     self.rounding(i, a[0])
                 }

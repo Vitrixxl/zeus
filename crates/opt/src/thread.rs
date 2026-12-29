@@ -18,6 +18,7 @@ pub struct Threader {
     preds: Vec<Vec<Block>>,
     repair: Repair,
     added: Vec<(Block, Block)>,
+    flow: crate::flow::Flow,
     pub count: u32,
 }
 
@@ -29,6 +30,11 @@ enum Told {
 
 impl Threader {
     pub fn run(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
+        let choices = self.flow.choices(ctx, f);
+        self.thread(ctx, f) | choices
+    }
+
+    fn thread(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
         self.cfg.compute(f);
         let n = f.blocks.len();
         for p in &mut self.preds {

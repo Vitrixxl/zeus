@@ -4,6 +4,7 @@ mod asm;
 mod call;
 mod cmp;
 mod fp;
+mod guess;
 mod int;
 mod intrin;
 mod mem;
@@ -81,11 +82,16 @@ pub struct Scratch {
     syms: Map<SymRef, u32>,
     pool: Map<Vec<u8>, u32>,
     alloca: Vec<i32>,
+    /// Counters whose register holds their value less one step, and the step.
+    shifted: Vec<(Val, i32)>,
+    /// Selects that become jumps, sorted: see `guess.rs`.
+    guess: Vec<Val>,
     /// Places of x86_fp80 values: by value (or aggregate) and field.
     x87: Map<(u32, u32), i32>,
     /// Optimizations turned off, to find a bug: 1 loads read in place, 2 read-modify-write, 4 indices in addresses, 8 late steps,
     /// 16 offsets in addresses, 32 constants before loops, 64 known bits, 128 tail calls, 256 split conditions,
-    /// 512 flags left by an instruction above (`reuse.rs`), 1024 order of sums (`chain.rs`).
+    /// 512 flags left by an instruction above (`reuse.rs`), 1024 order of sums (`chain.rs`),
+    /// 2048 float choices without a jump, 4096 choices that are better guessed (`guess.rs`), 8192 counters that start a step lower.
     pub off: u32,
     pub cfg: Cfg,
 }
@@ -212,6 +218,7 @@ pub fn run(
     s.syms.clear();
     s.pool.clear();
     s.x87.clear();
+    s.shifted.clear();
     s.alloca.clear();
     s.alloca.resize(n, 0);
     s.seq.clear();
@@ -242,6 +249,7 @@ pub fn run(
         stepping: false,
     };
     i.prepare()?;
+    i.find_guesses();
     let rpo = std::mem::take(&mut i.s.cfg.rpo);
     let mut err = Ok(());
     for &b in rpo.iter().rev() {
@@ -498,8 +506,32 @@ impl<'a> Isel<'a> {
             }
             self.s.done[s.next.ix()] = true;
             let (d, a) = (self.vreg_of(s.next), self.vreg_of(s.phi));
+            if self.shifts(&s) {
+                // The phi holds its value less the step: what the step makes is what is compared, right before the jump, and the next phi.
+                let c = self.s.seq.pop().unwrap();
+                self.emit(MInst::new(O::ADD, wide(ty)).d(d).a(a).i(by));
+                let new = |r: R| if r == a { d } else { r };
+                self.emit(MInst { a: new(c.a), b: new(c.b), ..c });
+                self.s.shifted.push((s.phi, by));
+                continue;
+            }
             self.emit(MInst::new(O::LEA, wide(ty)).d(d).mem(Addr::base(a, by)));
         }
+    }
+    /// Does nobody but the comparison and the step read this counter? It can then start one step lower.
+    fn shifts(&self, s: &Step) -> bool {
+        let h = self.f.block_of(s.phi);
+        let ty = self.f.ty(s.phi);
+        self.s.off & 8192 == 0
+            && ty.is_int()
+            && self.s.uses[s.phi.ix()] == 2
+            && self.s.uses[s.next.ix()] == 1
+            && self.s.cfg.preds(h).len() == 2
+            // (One way in, one way back.)
+            && self.s.cfg.preds(h).iter().all(|&p| (p == self.blk) != (self.s.cfg.order[p.ix()] < self.s.cfg.order[h.ix()]))
+            && self.s.cfg.preds(h)[0] != self.s.cfg.preds(h)[1]
+            && s.by.is_some_and(|b| b != i32::MIN as i64)
+            && self.s.seq.last().is_some_and(|c| c.op == O::CMP && c.size() == wide(ty) && !c.has(MFl::MEM) && (c.a.is_v() || c.b.is_v()))
     }
     /// If `v` is a counter already stepped here: its new value, and what to add to get the old one.
     fn stepped(&self, v: Val) -> Option<(Val, i64)> {
@@ -571,7 +603,23 @@ impl<'a> Isel<'a> {
         for k in p0..p1 {
             let p = self.s.phi_vals[k as usize];
             let v = self.f.phi_from(p, from).ok_or("x64: phi without an entry for a predecessor")?;
-            args.push(self.phi_input(v)?);
+            let mut r = self.phi_input(v)?;
+            // One that starts a step lower: see `shifts`. (On the way back, that is what the step has made.)
+            if let Some(&(_, by)) = self.s.shifted.iter().find(|s| s.0 == p)
+                && self.s.cfg.order[from.ix()] < self.s.cfg.order[to.ix()]
+            {
+                let sz = wide(self.f.ty(p));
+                if let Some(k) = self.f.as_iconst(v) {
+                    let k = k.wrapping_sub(by as i64 as u64);
+                    self.m.remat.push(MInst::movi(R::NONE, if sz == Size::D { k as u32 as u64 } else { k }));
+                    r = R::remat(self.m.remat.len() as u32 - 1);
+                } else if r.is_some() {
+                    let d = self.gpr(sz);
+                    self.emit(MInst::new(O::LEA, sz).d(d).mem(Addr::base(r, by.wrapping_neg())));
+                    r = d;
+                }
+            }
+            args.push(r);
         }
         let start = self.m.args.len() as u32;
         self.m.args.extend_from_slice(&args);

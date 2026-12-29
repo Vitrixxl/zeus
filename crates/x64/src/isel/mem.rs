@@ -217,7 +217,8 @@ impl Isel<'_> {
         let l = self.loaded(v, bytes)?;
         self.addr(self.f.inst(l).va()).ok()
     }
-    fn loaded(&self, v: Val, bytes: u32) -> Option<Val> {
+    /// The same question, without computing the address.
+    pub(super) fn loaded(&self, v: Val, bytes: u32) -> Option<Val> {
         if self.s.off & 1 != 0 {
             return None;
         }
@@ -957,7 +958,8 @@ impl Isel<'_> {
             }
             let max = self.vec_bytes();
             let small = self.f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE);
-            let limit = max as u64 * if small { 2 } else { 8 };
+            // Twice as many stores as for a copy, which also has to load.
+            let limit = max as u64 * if small { 2 } else { 16 };
             if n <= limit {
                 let d = self.addr(to)?;
                 if let (Some(b), true) = (konst, n < 16 || max < 16) {
