@@ -26,13 +26,15 @@ impl Cx<'_> {
 
     /// A load of at least the bytes of `l` in the same memory, visible from the end of `b`.
     fn find_load(&self, l: &Loc, v: Version, b: Block) -> Option<Val> {
-        let slot = self.hash_load(l, v) >> (64 - self.s.heads.len().trailing_zeros());
+        let h = self.hash_load(l, v);
+        let slot = h >> (64 - self.s.heads.len().trailing_zeros());
         let mut n = self.s.heads[slot as usize];
         let mut limit = 32;
         while n != NONE && limit > 0 {
             let w = Val(n);
             let i = self.f.inst(w);
-            if i.op == Op::Load
+            if self.s.tag[w.ix()] == h as u32
+                && i.op == Op::Load
                 && w != l.at
                 && i.ty.store_bytes() as u64 >= l.size
                 && self.s.mem.resolve(self.s.mem.before[w.ix()]) == v

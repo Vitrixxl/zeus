@@ -327,6 +327,8 @@ pub struct Glob {
     pub gc: Name,
     pub symtab: SymTab,
     pub intrinsic: u32,
+    /// Passes were asked for this function alone: see [`crate::finish`].
+    pub waiting: bool,
 }
 
 pub struct Comdat {
@@ -419,8 +421,10 @@ pub struct Module {
     pub symtab: SymTab,
     pub named_md: Vec<NamedMd>,
     pub comdats: Vec<Cd>,
-    /// Optimizations asked for and not done yet: they happen once, when code is made or the text is printed.
-    pub pending: crate::pipeline::Pending,
+    /// What LLVMRunPasses asked for: 0 nothing, else 1 + the optimization level. It happens when code is made.
+    pub level: u8,
+    /// Whether someone who looks at the module must first see it optimized.
+    pub waiting: crate::finish::Waiting,
     /// NUL-terminated copies handed out by getters returning borrowed strings.
     pub scratch: Name,
 }

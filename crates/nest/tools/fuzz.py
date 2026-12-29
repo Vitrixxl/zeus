@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Random loop programs through this crate: `fuzz.py [first seed] [count] [jobs]`. Each program is a few loop nests over small arrays (global or by
 pointer, sometimes overlapping), of every type, with conditions, sums, carried values, early exits and odd bounds. What it prints is compared with
-clang -O0. Failing programs stay in target/nest/fuzz/<seed>.c; `fuzz.py -k seed` runs one again and shows the difference."""
+clang -O0. Failing programs stay in target/nest/fuzz/<seed>.c; `fuzz.py -k seed` runs one again and
+keeps its files, `fuzz.py -l seed...` runs several."""
 import os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -10,6 +11,7 @@ OUT = os.path.join(ROOT, "target/nest/fuzz")
 NEST = os.environ.get("NEST", os.path.join(ROOT, "target/nest/debug/examples/nestopt"))
 LLVM = os.path.join(ROOT, "outils/llvm/usr")
 ENV = dict(os.environ, PATH=LLVM + "/bin:" + os.environ["PATH"], LD_LIBRARY_PATH=LLVM + "/lib")
+skipped = []
 INTS = ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"]
 HEAD = """#include <stdint.h>
 #include <stdio.h>
@@ -300,10 +302,17 @@ def one(seed, keep=False):
         ref = sh("clang", *flags, "-O0", "-fsanitize=undefined,address", "-fno-sanitize-recover=all", src, "-o", path(".san"))
         if ref.returncode:
             bad = "clang refuses it: " + ref.stderr.decode()[:300]
+            skipped.append(seed)
             return seed, None if not keep else bad
         want = sh(base + ".san")
         if want.returncode or want.stderr:
+            skipped.append(seed)
             return seed, None if not keep else "undefined behaviour: " + want.stderr.decode()[:300]
+        # Reads far out of an array that the sanitizer does not see: another layout, another result.
+        sh("clang", *flags, "-O0", src, "-o", path(".O0"))
+        if sh(base + ".O0").stdout != want.stdout:
+            skipped.append(seed)
+            return seed, None if not keep else "undefined behaviour: depends on where arrays are"
         sh("clang", *flags, "-O2", "-Xclang", "-disable-llvm-passes", "-emit-llvm", "-c", src, "-o", path(".bc"))
         for opt, cpu in (("-v3", "x86-64-v3"), ("-mv", "x86-64")):
             p = sh(NEST, opt, base + ".bc", path(".ll"))
@@ -326,6 +335,12 @@ def one(seed, keep=False):
                 a, b = want.stdout.split(), got.stdout.split()
                 k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
                 bad = f"{opt}: wrong from call {k} (exit {got.returncode})"
+                # Without this crate?
+                sh(NEST, "-none", opt, base + ".bc", base + ".ll")
+                sh("llc", "-O2", "-relocation-model=pic", "-mcpu=" + cpu, "-filetype=obj", base + ".ll", "-o", base + ".o")
+                sh("clang", base + ".o", "-o", base + ".exe", "-lm")
+                if sh(base + ".exe").stdout != want.stdout:
+                    bad = "NOT NEST, wrong without it: " + bad
                 return seed, bad
         return seed, None
     except subprocess.TimeoutExpired:
@@ -340,11 +355,17 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["-k"]:
         print(one(int(sys.argv[2]), True)[1] or "right")
         sys.exit()
+    if sys.argv[1:2] == ["-l"]:
+        # Only these.
+        with ThreadPoolExecutor(8) as pool:
+            for seed, bad in pool.map(one, [int(a) for a in sys.argv[2:]]):
+                print(seed, " ".join((bad or "right").split())[:230], flush=True)
+        sys.exit()
     first, count, jobs = (int(a) for a in (sys.argv[1:] + ["0", "400", "8"][len(sys.argv) - 1:]))
     wrong = 0
     with ThreadPoolExecutor(jobs) as pool:
         for seed, bad in pool.map(one, range(first, first + count)):
             if bad:
                 wrong += 1
-                print(seed, " ".join(bad.split())[:230])
-    print(f"{count} programs, {wrong} wrong")
+                print(seed, " ".join(bad.split())[:230], flush=True)
+    print(f"{count} programs, {len(skipped)} without a meaning, {wrong} wrong")

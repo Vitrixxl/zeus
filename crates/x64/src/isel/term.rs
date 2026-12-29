@@ -120,6 +120,17 @@ impl Isel<'_> {
         }
         Ok(m)
     }
+    /// The entrance of `t` for indirect jumps, with the address that programs see.
+    fn door(&mut self, t: Block, freq: f32, args: u32) -> u32 {
+        let door = self.new_block(freq.max(1e-6));
+        self.s.code.push(MInst::new(O::NOP, Size::D));
+        let n = self.s.code.len() as u32;
+        self.s.blocks[door as usize].code = (n - 1, n);
+        self.end(door, Term::Jmp, &[(self.s.mb[t.ix()], 1.0, args)]);
+        self.s.blocks[self.s.mb[t.ix()] as usize].ir = NONE;
+        self.s.blocks[door as usize].ir = t.0;
+        door
+    }
     /// Jumps to an address go through one single place, and reach each block through an entrance of its own whose address is taken
     /// in its stead: there is somewhere to put the copies for the phis.
     fn indirect_br(&mut self, i: &Inst) -> Res {
@@ -130,7 +141,6 @@ impl Isel<'_> {
                 .filter(|&x| self.s.mb[x.ix()] != NONE && self.f.op(self.f.term(x)) == Op::IndirectBr)
                 .collect();
             let freq: f32 = from.iter().map(|&x| self.freq.of(x)).sum();
-            let hub = self.new_block(freq.max(1e-6));
             // Inputs of the phis of all targets, by source; the first ones are the addresses.
             let mut inputs: Vec<Vec<Val>> = vec![from.iter().map(|&x| self.f.inst(self.f.term(x)).va()).collect()];
             let mut targets: Vec<(Block, f32, Vec<usize>)> = Vec::new();
@@ -159,6 +169,25 @@ impl Isel<'_> {
                     targets.push((t, p, which));
                 }
             }
+            if from.len() == 1 {
+                // This block is the only place: the values are at hand.
+                let mut out = Vec::new();
+                for (t, p, which) in targets {
+                    let mut args = Vec::new();
+                    for n in which {
+                        args.push(self.phi_input(inputs[n][0])?);
+                    }
+                    let at = self.m.args.len() as u32;
+                    self.m.args.extend_from_slice(&args);
+                    out.push((self.door(t, freq * p, at), p, 0));
+                }
+                let r = self.reg(inputs[0][0])?;
+                // (The block made for the general case is not reached.)
+                self.emit(MInst::new(O::JMPR, Size::Q).a(r));
+                self.end(self.cur, Term::End, &out);
+                return Ok(());
+            }
+            let hub = self.new_block(freq.max(1e-6));
             // One phi of the hub for each different input.
             let mut regs = Vec::new();
             for row in &inputs {
@@ -171,16 +200,9 @@ impl Isel<'_> {
             self.s.blocks[hub as usize].phis = (start, self.m.phis.len() as u32);
             let mut out = Vec::new();
             for (t, p, which) in targets {
-                let door = self.new_block((freq * p).max(1e-6));
                 let args = self.m.args.len() as u32;
                 self.m.args.extend(which.iter().map(|&n| regs[n]));
-                self.s.code.push(MInst::new(O::NOP, Size::D));
-                let n = self.s.code.len() as u32;
-                self.s.blocks[door as usize].code = (n - 1, n);
-                self.end(door, Term::Jmp, &[(self.s.mb[t.ix()], 1.0, args)]);
-                self.s.blocks[self.s.mb[t.ix()] as usize].ir = NONE;
-                self.s.blocks[door as usize].ir = t.0;
-                out.push((door, p, 0));
+                out.push((self.door(t, freq * p, args), p, 0));
             }
             let keep = std::mem::take(&mut self.s.seq);
             self.emit(MInst::new(O::JMPR, Size::Q).a(regs[0]));

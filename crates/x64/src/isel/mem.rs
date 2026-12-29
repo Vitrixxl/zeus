@@ -527,6 +527,17 @@ impl Isel<'_> {
             }
             return Ok(());
         }
+        // 3, 5 or 9 times a power of two: the address itself takes care of the power.
+        let z = i.sub.trailing_zeros();
+        if matches!(i.sub >> z, 3 | 5 | 9) && z <= 3 {
+            let (r, t) = (self.reg(i.vb())?, self.gpr(Size::Q));
+            let m = Addr { base: r, idx: r, scale: ((i.sub >> z) - 1).trailing_zeros() as u8, disp: 0 };
+            self.emit(MInst::new(O::LEA, Size::Q).d(t).mem(m));
+            let a = self.reg(i.va())?;
+            let m = Addr { base: a, idx: t, scale: z as u8, disp };
+            self.emit(if z == 0 && disp == 0 { MInst::new(O::ADD, Size::Q).d(d).a(a).b(t) } else { MInst::new(O::LEA, Size::Q).d(d).mem(m) });
+            return Ok(());
+        }
         let x = self.scaled_index(i.vb(), i.sub as u64)?;
         let a = self.reg(i.va())?;
         if disp == 0 {

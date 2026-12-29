@@ -62,6 +62,8 @@ pub struct Level {
     phis: Vec<(Val, Val)>,
     /// Block that enters it.
     pre: Block,
+    /// Not really a loop: see [`Gen::pretend`].
+    fake: bool,
     /// Sums made, in order.
     log: Vec<Poly>,
 }
@@ -146,6 +148,7 @@ impl<'a> Gen<'a> {
             made: Vec::new(),
             phis: Vec::new(),
             pre: Block::NONE,
+            fake: false,
             log: Vec::new(),
         });
         self.sums.push(Map::default());
@@ -179,6 +182,7 @@ impl<'a> Gen<'a> {
             made: Vec::new(),
             phis: vec![(phi, next)],
             pre,
+            fake: false,
             log: Vec::new(),
         });
         self.f.insts[phi.ix()].a = start.0;
@@ -196,11 +200,21 @@ impl<'a> Gen<'a> {
     /// Like `guard`, for code of the current level itself: what it makes is forgotten by `rejoin`.
     pub fn split(&mut self, cond: Val) -> (Block, usize, usize) {
         let from = self.guard(cond);
-        let lv = self.levels.last_mut().unwrap();
-        lv.gate = Val::NONE;
-        (from, lv.made.len(), lv.log.len())
+        self.levels.last_mut().unwrap().gate = Val::NONE;
+        let (made, log) = self.mark();
+        (from, made, log)
     }
     pub fn rejoin(&mut self, (from, made, log): (Block, usize, usize)) -> Block {
+        self.forget((made, log));
+        self.join(from)
+    }
+    /// What the current level has made so far.
+    pub fn mark(&self) -> (usize, usize) {
+        let lv = self.levels.last().unwrap();
+        (lv.made.len(), lv.log.len())
+    }
+    /// What it made since then is not known everywhere from now on.
+    pub fn forget(&mut self, (made, log): (usize, usize)) {
         let lv = self.levels.last_mut().unwrap();
         for k in lv.made.drain(made..) {
             self.cache.remove(&k);
@@ -208,7 +222,6 @@ impl<'a> Gen<'a> {
         for p in lv.log.drain(log..) {
             self.sums.last_mut().unwrap().remove(&p);
         }
-        self.join(from)
     }
     /// Ends what `guard` started. Gives the block that comes from the guarded code; both meet in the new current block.
     pub fn join(&mut self, from: Block) -> Block {
@@ -219,6 +232,24 @@ impl<'a> Gen<'a> {
         self.levels.last_mut().unwrap().gate = Val::NONE;
         self.cur = after;
         end
+    }
+    /// Makes loop `l` look open with its counter at `iv`, in the current block and without a loop.
+    pub fn pretend(&mut self, l: u32, iv: Val, width: u32) {
+        let (header, pre) = (self.cur, self.cur);
+        let gate = self.f.push(self.cur, Inst::NOP);
+        self.levels.last_mut().unwrap().gate = gate;
+        self.levels.push(Level { l, iv, width, gate: Val::NONE, header, made: Vec::new(), log: Vec::new(), phis: Vec::new(), pre, fake: true });
+        self.sums.push(Map::default());
+    }
+    pub fn drop_pretended(&mut self) {
+        let lv = self.levels.pop().unwrap();
+        self.sums.pop();
+        for k in lv.made {
+            self.cache.remove(&k);
+        }
+        let around = self.levels.last_mut().unwrap();
+        let gate = std::mem::replace(&mut around.gate, Val::NONE);
+        self.f.remove(gate);
     }
     /// Counter of the next turn of the innermost open loop.
     pub fn next_iv(&self) -> Val {
@@ -810,7 +841,7 @@ impl<'a> Gen<'a> {
         let vt = self.vty(ity);
         let steps = const_vector(self.f, vt, &steps);
         let innermost = self.levels.len() - 1;
-        let own = self.levels[innermost].l == self.vloop && self.levels[innermost].width as u64 >= self.vf as u64;
+        let own = !self.levels[innermost].fake && self.levels[innermost].l == self.vloop && self.levels[innermost].width as u64 >= self.vf as u64;
         let v = if own && c[d] == 0 && self.regular(&p) {
             // Start of the loop: copy 0 with the counter's first value.
             let lv = &self.levels[innermost];

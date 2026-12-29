@@ -39,11 +39,33 @@ pub fn run(m: &mut Module, opts: &Options) -> bool {
 pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
     let nfuncs = m.funcs.len();
     let ctx = &m.ctx;
-    // Only functions that get a constant somewhere are worth a look.
+    // Only functions that get a constant somewhere are worth a look, and neither the tiny ones nor the huge ones.
+    let constant = |f: &Func, a: Val| matches!(f.op(a), Op::IConst | Op::SymAddr);
+    let mut target = vec![false; nfuncs];
+    for (f, sites) in m.funcs.iter().zip(&cg.sites) {
+        for s in sites {
+            target[s.callee as usize] |= f.args(s.call).iter().any(|&a| constant(f, a));
+        }
+    }
+    // What each candidate gains by knowing each parameter, in turn and together.
+    let summaries: Vec<Option<Summary>> = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, _: &mut ()| {
+        if !target[k] || f.attrs.any(FnAttr::COLD | FnAttr::MINSIZE | FnAttr::OPTSIZE | FnAttr::RETURNS_TWICE) {
+            return None;
+        }
+        let noinline = f.attrs.has(FnAttr::NOINLINE);
+        let quick: u32 = f.layout.iter().flat_map(|&b| f.block_insts(b)).map(|v| cost::unit(ctx, f, v)).sum();
+        if quick >= LARGEST || quick <= opts.inline_limit && !noinline {
+            return None;
+        }
+        let s = Summary::new(ctx, f);
+        // Small ones get inlined; of the rest, whatever cannot be copied is refused for the same reasons.
+        let small = s.size <= opts.inline_limit && !noinline;
+        (!small && s.size < LARGEST && (s.never.is_none() || s.never == Some(NOINLINE)) && s.useful.constant != 0).then_some(s)
+    });
     let sites: Vec<Vec<(u32, Val, Key, f32)>> = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, _: &mut ()| {
         let mut out = Vec::new();
         let mut freq: Option<Freq> = None;
-        for s in &cg.sites[k] {
+        for s in cg.sites[k].iter().filter(|s| summaries[s.callee as usize].is_some()) {
             let mut key: Key = Vec::new();
             for (n, &a) in f.args(s.call).iter().enumerate().take(64) {
                 let i = f.inst(a);
@@ -63,20 +85,6 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
             out.push((s.callee, s.call, key, q.of(f.block_of(s.call))));
         }
         out
-    });
-    let mut target = vec![false; nfuncs];
-    for (callee, ..) in sites.iter().flatten() {
-        target[*callee as usize] = true;
-    }
-    // What each candidate gains by knowing each parameter, in turn and together.
-    let summaries: Vec<Option<Summary>> = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, _: &mut ()| {
-        if !target[k] || f.attrs.any(FnAttr::COLD | FnAttr::MINSIZE | FnAttr::OPTSIZE | FnAttr::RETURNS_TWICE) {
-            return None;
-        }
-        let s = Summary::new(ctx, f);
-        // Small ones get inlined; of the rest, whatever cannot be copied is refused for the same reasons.
-        let small = s.size <= opts.inline_limit && !f.attrs.has(FnAttr::NOINLINE);
-        (!small && s.size < LARGEST && (s.never.is_none() || s.never == Some(NOINLINE)) && s.useful.constant != 0).then_some(s)
     });
     let mut wanted: Vec<Vec<Wanted>> = (0..nfuncs).map(|_| Vec::new()).collect();
     let mut index: Map<(u32, Key), usize> = Map::default();

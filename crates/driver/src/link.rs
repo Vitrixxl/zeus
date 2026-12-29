@@ -441,6 +441,14 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         cpu: line.cpu.clone(),
         pic: line.shared || line.pie || line.relocatable,
         exe: !line.shared && !line.relocatable,
+        // The start-up files of the C library and the compiler only know of main and the constructors.
+        whole: !line.shared
+            && !line.relocatable
+            && !line.is_static
+            && live_objects().all(|o| {
+                let file = o.name.rsplit('/').next().unwrap_or_default();
+                o.bitcode.is_some() || !o.in_archive && file.starts_with("crt") || file.starts_with("libgcc")
+            }),
         extra: line.own.iter().filter(|o| *o != "--no-embedded").cloned().collect(),
         ..Default::default()
     };

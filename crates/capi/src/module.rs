@@ -20,7 +20,8 @@ pub fn create(mut c: C, id: &[u8]) -> M {
         symtab: SymTab::default(),
         named_md: Vec::new(),
         comdats: Vec::new(),
-        pending: Default::default(),
+        level: 0,
+        waiting: Default::default(),
         scratch: Name::default(),
     })));
     c.modules.push(m);
@@ -112,6 +113,7 @@ fn new_global(kind: u8, m: M, ty: T, space: u32, linkage: u8, name: &[u8]) -> V 
         gc: Name::default(),
         symtab: SymTab::default(),
         intrinsic: 0,
+        waiting: false,
     }));
     v.set_name(name);
     v
@@ -355,7 +357,7 @@ fn copy_props(old: V, mut new: V, m: M) {
     });
     let g = new.glob_mut();
     (g.linkage, g.visibility, g.dll, g.unnamed, g.tls) = (o.linkage, o.visibility, o.dll, o.unnamed, o.tls);
-    (g.constant, g.ext_init, g.dso_local, g.cc) = (o.constant, o.ext_init, o.dso_local, o.cc);
+    (g.constant, g.ext_init, g.dso_local, g.cc, g.waiting) = (o.constant, o.ext_init, o.dso_local, o.cc, o.waiting);
     g.section = Name::new(o.section.bytes());
     g.partition = Name::new(o.partition.bytes());
     g.gc = Name::new(o.gc.bytes());
@@ -369,7 +371,7 @@ pub fn clone(m: M) -> M {
     n.triple = Name::new(m.triple.bytes());
     n.layout = Name::new(m.layout.bytes());
     n.asm = m.asm.clone();
-    n.pending = m.pending;
+    (n.level, n.waiting) = (m.level, m.waiting);
     let mut c = Copies::default();
     for g in [m.globals, m.funcs, m.aliases, m.ifuncs].iter().flat_map(|l| l.iter()) {
         let o = g.glob();
@@ -487,7 +489,8 @@ pub fn link(mut dst: M, src: M) -> Result<(), String> {
             to.ops.extend_from_slice(&md.ops);
         }
     }
-    dst.pending = dst.pending.max(src.pending);
+    dst.level = dst.level.max(src.level);
+    dst.waiting = dst.waiting.max(src.waiting);
     dispose(src);
     Ok(())
 }

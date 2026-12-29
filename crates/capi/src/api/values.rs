@@ -2,9 +2,16 @@
 use super::*;
 use crate::big;
 use crate::consts::*;
+use crate::finish;
 use crate::fold;
 use crate::intrin;
 use crate::module;
+
+/// Whoever walks through a function sees it optimized.
+fn finished(f: V) -> V {
+    finish::function(f);
+    f
+}
 
 /// Declares the LLVMIsA... functions: the value itself when the test holds, null otherwise.
 macro_rules! is_a {
@@ -178,9 +185,16 @@ capi! {
     fn LLVMGetValueName(v: V) -> *const c_char { v.name.ptr().cast() }
     fn LLVMSetValueName2(v: V, name: *const c_char, len: usize) { v.set_name(bytes(name, len)); }
     fn LLVMSetValueName(v: V, name: *const c_char) { v.set_name(cstr(name)); }
-    fn LLVMDumpValue(v: V) { eprintln!("{}", text(&crate::print::value(v))); }
+    fn LLVMDumpValue(v: V) {
+        finish::function(v);
+        eprintln!("{}", text(&crate::print::value(v)));
+    }
     fn LLVMPrintValueToString(v: V) -> *mut c_char {
-        if v.is_null() { message("Printing <null> Value") } else { message(crate::print::value(v)) }
+        if v.is_null() {
+            return message("Printing <null> Value");
+        }
+        finish::function(v);
+        message(crate::print::value(v))
     }
     fn LLVMGetValueContext(v: V) -> C { v.ctx() }
     fn LLVMReplaceAllUsesWith(old: V, new: V) { old.replace_all_uses(new); }
@@ -423,8 +437,14 @@ capi! {
     }
     fn LLVMGetNamedFunction(m: M, name: *const c_char) -> V { named(m, cstr(name), vk::FUNC) }
     fn LLVMGetNamedFunctionWithLength(m: M, name: *const c_char, len: usize) -> V { named(m, bytes(name, len), vk::FUNC) }
-    fn LLVMGetFirstFunction(m: M) -> V { m.funcs.first }
-    fn LLVMGetLastFunction(m: M) -> V { m.funcs.last }
+    fn LLVMGetFirstFunction(m: M) -> V {
+        finish::symbols(m);
+        m.funcs.first
+    }
+    fn LLVMGetLastFunction(m: M) -> V {
+        finish::symbols(m);
+        m.funcs.last
+    }
     fn LLVMGetNextFunction(f: V) -> V { f.next }
     fn LLVMGetPreviousFunction(f: V) -> V { f.prev }
     fn LLVMDeleteFunction(f: V) { module::erase_global(f); }
@@ -479,13 +499,13 @@ capi! {
     fn LLVMGetBasicBlockName(b: V) -> *const c_char { b.name.ptr().cast() }
     fn LLVMGetBasicBlockParent(b: V) -> V { b.parent }
     fn LLVMGetBasicBlockTerminator(b: V) -> V { b.terminator() }
-    fn LLVMCountBasicBlocks(f: V) -> c_uint { f.blocks().count() as c_uint }
-    fn LLVMGetBasicBlocks(f: V, out: *mut V) { put_all(out, f.blocks()); }
-    fn LLVMGetFirstBasicBlock(f: V) -> V { f.glob().first }
-    fn LLVMGetLastBasicBlock(f: V) -> V { f.glob().last }
+    fn LLVMCountBasicBlocks(f: V) -> c_uint { finished(f).blocks().count() as c_uint }
+    fn LLVMGetBasicBlocks(f: V, out: *mut V) { put_all(out, finished(f).blocks()); }
+    fn LLVMGetFirstBasicBlock(f: V) -> V { finished(f).glob().first }
+    fn LLVMGetLastBasicBlock(f: V) -> V { finished(f).glob().last }
     fn LLVMGetNextBasicBlock(b: V) -> V { b.next }
     fn LLVMGetPreviousBasicBlock(b: V) -> V { b.prev }
-    fn LLVMGetEntryBasicBlock(f: V) -> V { f.glob().first }
+    fn LLVMGetEntryBasicBlock(f: V) -> V { finished(f).glob().first }
     fn LLVMAppendExistingBasicBlock(f: V, b: V) { b.insert_block(f, V::NULL); }
     fn LLVMCreateBasicBlockInContext(c: C, name: *const c_char) -> V { new_block(c, cstr(name)) }
     fn LLVMAppendBasicBlockInContext(c: C, f: V, name: *const c_char) -> V {
@@ -561,7 +581,14 @@ pub fn inline_asm(t: T, s: &[u8], k: &[u8], side_effects: bool, align_stack: boo
     v
 }
 fn named(m: M, name: &[u8], kind: u8) -> V {
-    m.symtab.get(name).some().filter(|v| v.kind == kind).unwrap_or(V::NULL)
+    let find = || m.symtab.get(name).some().filter(|v| v.kind == kind).unwrap_or(V::NULL);
+    let v = find();
+    if v.is_null() || !matches!(v.glob().linkage, 8 | 9) {
+        return v;
+    }
+    // Passes that wait may remove a private symbol.
+    finish::symbols(m);
+    find()
 }
 fn implied_local(mut v: V) {
     let g = v.glob_mut();

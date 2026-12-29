@@ -195,7 +195,8 @@ fn time(row: &mut Row, bc: Option<&Bitcode>, configs: &[Config], reference: &[u8
     let dir = work().join("run").join(format!("{}-{}", std::process::id(), row.p.name));
     let cwd = build::scratch(row.p, &dir);
     let n = row.cells.len();
-    let (max, budget) = if o.precise { (60, 40.0) } else { (25, 2.2) };
+    // The default run must stay under a minute; a choice of programs may take its time.
+    let (max, budget) = if o.precise { (60, 40.0) } else if o.only.is_empty() && !o.all { (15, 1.0) } else { (25, 2.2) };
     let mut spent = 0.0;
     for round in 0..max {
         for k in 0..n {

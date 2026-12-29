@@ -44,6 +44,8 @@ pub struct Color {
     aff: Vec<(R, f32)>,
     /// Weight of the strongest link of each vreg.
     strongest: Vec<f32>,
+    /// Fixed register each vreg would like, by itself or through the values it is linked to.
+    wish: Vec<(u8, f32)>,
     order: Vec<(u32, u32, u32)>,
     grow: Vec<u32>,
     chunks: Vec<Chunk>,
@@ -149,6 +151,27 @@ impl Color {
             self.aff[*at as usize] = (p.1, p.2);
             *at += 1;
         }
+        // Wishes travel along the links: a chain of two-address operations that ends in a shift count starts in rcx.
+        self.wish.clear();
+        self.wish.resize(nv, (NOWHERE, 0.0));
+        for p in &pairs {
+            if p.1.is_p() && p.2 > self.wish[p.0 as usize].1 {
+                self.wish[p.0 as usize] = (p.1.0 as u8, p.2);
+            }
+        }
+        let mut pass = |k: usize| {
+            let (a, b, w) = pairs[k];
+            if b.is_v() {
+                let (r, x) = self.wish[b.v()];
+                let x = 0.9 * x.min(w);
+                if x > self.wish[a as usize].1 {
+                    self.wish[a as usize] = (r, x);
+                }
+            }
+        };
+        (0..pairs.len()).rev().for_each(&mut pass);
+        (0..pairs.len()).for_each(&mut pass);
+        (0..pairs.len()).rev().for_each(&mut pass);
         self.pairs = pairs;
     }
 
@@ -158,6 +181,10 @@ impl Color {
             return free.trailing_zeros() as u8;
         }
         let mut score = [0f32; 32];
+        let (r, w) = self.wish[v];
+        if r < 32 {
+            score[r as usize] += 0.5 * w;
+        }
         let mut ahead = 0;
         let mut any = false;
         for &(o, w) in &self.aff[self.aff_at[v] as usize..self.aff_at[v + 1] as usize] {
@@ -283,7 +310,19 @@ impl Color {
             }
         }
         self.order = order;
-        // Then the ones that live inside a block, in order: optimal by itself.
+        // Among those that live inside a block, the ones that end in a fixed register first: the others can go anywhere.
+        for bl in &m.blocks {
+            for i in &m.insts[bl.first as usize..bl.end as usize] {
+                each_def(m, i, |r| {
+                    let v = r.v();
+                    let (w, weight) = self.wish[v];
+                    if self.loc[v] == NOWHERE && w < 32 && weight >= 0.4 * bl.freq && l.head[v] != NONE && self.free(m, l, v) >> w & 1 != 0 {
+                        self.take(l, v, w);
+                    }
+                });
+            }
+        }
+        // Then the rest, in order: optimal by itself.
         for bl in &m.blocks {
             for i in &m.insts[bl.first as usize..bl.end as usize] {
                 let mut err = Ok(());

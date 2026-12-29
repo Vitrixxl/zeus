@@ -74,7 +74,32 @@ impl Isel<'_> {
 
     /// Flags telling whether bit `k` of `x` is set.
     pub(super) fn bit_flags(&mut self, x: Val, k: u32) -> Res<Cond> {
-        let x = self.origin(x);
+        let (mut x, mut k) = (self.origin(x), k);
+        // Where that bit comes from, through what only moves it.
+        for _ in 0..8 {
+            let i = *self.f.inst(x);
+            if !self.single(x) || self.s.vmap[x.ix()].is_some() || self.f.block_of(x) != self.blk || i.ty.is_vec() {
+                break;
+            }
+            let c = self.rhs(&i);
+            let clear = |v: Val| {
+                let j = self.f.inst(v);
+                // Nothing that high, or shifted in from below.
+                self.bits(v, 0).min(self.f.ty(v).bits()) <= k || j.op == Op::Shl && self.rhs(j).is_some_and(|c| c > k as u64)
+            };
+            let next = match i.op {
+                Op::Or | Op::Xor | Op::Add if c.is_none() && clear(i.vb()) && (i.op != Op::Add || clear(i.va())) => i.va(),
+                Op::Or | Op::Xor if c.is_none() && clear(i.va()) => i.vb(),
+                Op::And if c.is_some_and(|c| c >> k & 1 != 0) => i.va(),
+                Op::Shl if c.is_some_and(|c| c <= k as u64) => {
+                    k -= c.unwrap() as u32;
+                    i.va()
+                }
+                Op::ZExt if k < self.f.ty(i.va()).bits() => i.va(),
+                _ => break,
+            };
+            x = self.origin(next);
+        }
         let i = *self.f.inst(x);
         if i.op == Op::LShr && self.single(x) && self.f.block_of(x) == self.blk {
             if let Some(n) = self.f.as_iconst(i.vb())
@@ -162,6 +187,24 @@ impl Isel<'_> {
                 }
             }
         }
+        // Extended only to be compared: the value itself will do.
+        if !p.is_signed()
+            && let Some((x2, n)) = self.narrow(x)
+        {
+            let small = Ty::int(n);
+            if let Some(c) = konst {
+                let short = sext(c, n);
+                if c <= trunc(u64::MAX, n) && (n != 16 || short as i8 as i64 == short) && short as i32 as i64 == short {
+                    return self.cmp_imm(x2, short as i32, exact(small), p, once);
+                }
+            } else if let Some((y2, n2)) = self.narrow(y)
+                && n == n2
+            {
+                let (a, b) = (self.reg(x2)?, self.reg(y2)?);
+                self.emit(MInst::new(O::CMP, exact(small)).a(a).b(b));
+                return Ok(Cond::Cc(int_cc(p)));
+            }
+        }
         let mut sz = exact(ty);
         let bits = ty.bits();
         // Immediates of 16 bits are slow to decode: compare on 32.
@@ -217,6 +260,24 @@ impl Isel<'_> {
         Ok(Cond::Cc(int_cc(p)))
     }
 
+    /// If `x` is made of the low 8, 16 or 32 bits of another value, by an instruction that only this needs: that value and the bits.
+    fn narrow(&self, x: Val) -> Option<(Val, u32)> {
+        let i = self.f.inst(x);
+        if !self.single(x) || self.s.vmap[x.ix()].is_some() || self.same(x).is_some() || i.ty.is_vec() {
+            return None;
+        }
+        let n = match i.op {
+            Op::ZExt => self.f.ty(i.va()).bits(),
+            Op::And => match self.rhs(i)? {
+                0xff => 8,
+                0xffff => 16,
+                0xffff_ffff => 32,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        matches!(n, 8 | 16 | 32).then(|| (i.va(), n))
+    }
     fn cmp_imm(&mut self, x: Val, c: i32, sz: Size, p: IPred, once: bool) -> Res<Cond> {
         if once && let Some(m) = self.foldable_load(x, sz.bytes()) {
             self.emit(MInst::new(O::CMPM, sz).mem(m).i(c));
@@ -248,7 +309,20 @@ impl Isel<'_> {
         let same_width = self.f.ty(o).bits() == ty.bits();
         if i.op == Op::And && self.s.uses[o.ix()] == 1 && self.f.block_of(o) == self.blk {
             if let Some(c) = self.f.as_iconst(i.vb()) {
-                let c = trunc(c, ty.bits());
+                let mut c = trunc(c, ty.bits());
+                // A mask of a mask.
+                let mut i = i;
+                loop {
+                    let v = self.origin(i.va());
+                    let j = *self.f.inst(v);
+                    match self.rhs(&j) {
+                        Some(m) if j.op == Op::And && self.single(v) && self.s.vmap[v.ix()].is_none() && self.f.block_of(v) == self.blk => {
+                            c &= m;
+                            i = j;
+                        }
+                        _ => break,
+                    }
+                }
                 if eq && c.is_power_of_two() {
                     let t = self.bit_flags(i.va(), c.trailing_zeros())?;
                     return Ok(if cc == Cc::Ne { t } else { t.inverse() });
@@ -493,6 +567,13 @@ impl Isel<'_> {
         }
         let sz = wide(i.ty);
         // Constants.
+        if let (Some(x), Some(y), true) = (self.f.as_iconst(t), self.f.as_iconst(e), i.ty == Ty::I1) {
+            if x == y {
+                self.emit(MInst::movi(d, x & 1));
+                return Ok(());
+            }
+            return self.cond_bool(c, d, x == 0);
+        }
         if let (Some(x), Some(y)) = (self.f.as_iconst(t), self.f.as_iconst(e)) {
             let bits = i.ty.bits();
             let diff = sext(trunc(x.wrapping_sub(y), bits), bits);
@@ -536,6 +617,16 @@ impl Isel<'_> {
                 let (a, b) = (self.reg(c)?, self.reg(o)?);
                 self.emit(MInst::new(op, Size::D).d(d).a(a).b(b));
                 return Ok(());
+            }
+        }
+        // x == c ? c : y needs no other c than x.
+        let k = *self.f.inst(self.origin(c));
+        let (mut t, mut e) = (t, e);
+        if k.op == Op::ICmp && self.f.as_iconst(k.vb()).is_some() && self.f.ty(k.va()) == i.ty {
+            match k.ipred() {
+                IPred::Eq if t == k.vb() => t = k.va(),
+                IPred::Ne if e == k.vb() => e = k.va(),
+                _ => {}
             }
         }
         // Operands first: making a constant must not hurt the flags.
@@ -616,7 +707,7 @@ impl Isel<'_> {
         }
         self.at = v;
         let tail = self.cut();
-        let freq = self.s.blocks[self.cur as usize].freq * 0.5;
+        let freq = self.s.blocks[self.cur as usize].freq;
         // What only one side needs is computed there, in a block of its own. (One of them must exist: the edges differ.)
         let mut arms = [Vec::new(), Vec::new()];
         for &s in &all {
@@ -651,12 +742,13 @@ impl Isel<'_> {
             self.end(self.cur, Term::Jmp, &[(tail, 1.0, if b { ya } else { na })]);
             return Ok(());
         }
-        let mut to = [(tail, 0.5, ya), (tail, 0.5, na)];
+        let p = self.likely(c);
+        let mut to = [(tail, p, ya), (tail, 1.0 - p, na)];
         for k in 0..2 {
             if arms[k].is_empty() && (k == 0 || to[0].0 != tail) {
                 continue;
             }
-            let arm = self.new_block(freq);
+            let arm = self.new_block(freq * to[k].1);
             let cur = std::mem::replace(&mut self.cur, arm);
             let keep = (std::mem::take(&mut self.s.seq), std::mem::take(&mut self.s.rev));
             // Users before operands, as everywhere.
@@ -679,11 +771,32 @@ impl Isel<'_> {
             (self.s.seq, self.s.rev) = keep;
             self.cur = cur;
             self.end(arm, Term::Jmp, &[(tail, 1.0, to[k].2)]);
-            to[k] = (arm, 0.5, 0);
+            to[k] = (arm, to[k].1, 0);
         }
         let k = self.flags_of(c)?;
         self.branch(self.cur, k, to[0], to[1]);
         Ok(())
+    }
+    /// Chances that a condition holds, from what it compares: equalities and negative numbers are rather rare.
+    fn likely(&self, c: Val) -> f32 {
+        let i = self.f.inst(self.origin(c));
+        match i.op {
+            Op::ICmp => match i.ipred() {
+                IPred::Eq => 0.3,
+                IPred::Ne => 0.7,
+                IPred::Slt | IPred::Sle if self.f.as_sconst(i.vb()).is_some_and(|c| (-1..=1).contains(&c)) => 0.375,
+                IPred::Sgt | IPred::Sge if self.f.as_sconst(i.vb()).is_some_and(|c| (-1..=1).contains(&c)) => 0.625,
+                _ => 0.5,
+            },
+            Op::FCmp => match i.fpred() {
+                FPred::Oeq | FPred::Ueq => 0.3,
+                FPred::One | FPred::Une => 0.7,
+                FPred::Uno => 0.01,
+                FPred::Ord => 0.99,
+                _ => 0.5,
+            },
+            _ => 0.5,
+        }
     }
     /// Is `x` only computed for one side of a select, by something that can wait until that side is chosen?
     fn sinks_in_arm(&self, x: Val) -> bool {

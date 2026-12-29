@@ -412,7 +412,7 @@ impl Inliner {
             let mut left = scopes.params;
             let mut bit = 1 << scopes.first;
             while left != 0 {
-                let p = left & left.wrapping_neg();
+                let p = left.isolate_lowest_one();
                 left ^= p;
                 if o & p == 0 {
                     if known || scopes.captured & p == 0 {

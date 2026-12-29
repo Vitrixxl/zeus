@@ -1,4 +1,0 @@
-Wrong("exit -11 instead of 0")
-found with: zeus-O1
-replay: bench/zeus-fuzz one yarpgen 1539774381 --config 'zeus-O1'
-reduced: wrong-yarpgen-1539774381.min.ll

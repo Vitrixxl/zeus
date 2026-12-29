@@ -1,19 +1,13 @@
 //! From the graph to code: the one place that knows the other crates. The order of the passes is the driver's.
 use crate::api::target::Machine;
+use crate::finish::Waiting;
 use crate::graph::*;
-use crate::module;
 use std::sync::OnceLock;
 use zeus_ir::util::Map;
 
 #[allow(dead_code)]
 #[path = "../../driver/src/pipeline.rs"]
 mod driver;
-
-/// What LLVMRunPasses asked for: 0 nothing, else 1 + the optimization level.
-///
-/// Nothing is done at once: optimizing when code is made spares a trip back to the graph. Who prints or saves the module
-/// first gets it optimized ([`finish`]).
-pub type Pending = u8;
 
 /// Few functions: starting threads would take longer than compiling.
 const ALONE: usize = 16;
@@ -23,7 +17,7 @@ fn options(m: M, t: &Machine) -> Result<driver::Options, String> {
     crate::api::target::check_triple(triple)?;
     let target = t.target();
     let attrs: Vec<String> = target.feat.names().map(|n| format!("+{n}")).collect();
-    let level = match m.pending {
+    let level = match m.level {
         // Nobody asked for optimizations: the cheap ones, unless the code is for debugging.
         0 => (t.options.level >= 2) as u8,
         n => n - 1,
@@ -43,103 +37,43 @@ fn options(m: M, t: &Machine) -> Result<driver::Options, String> {
 /// An object file, or its assembly.
 pub fn emit(m: M, t: &Machine, asm: bool) -> Result<Vec<u8>, String> {
     let o = options(m, t)?;
-    let text = crate::print::short(m);
+    let text = crate::print::short(m, false);
     let object = driver::whole_program(&[("module", &text)], &o, &|_| true, &|_| false)?;
     if asm { crate::asm::from_object(&object) } else { Ok(object) }
 }
 
-/// Does the optimizations that wait, for someone who looks at the module.
-pub fn finish(mut m: M) {
-    if m.pending == 0 {
-        return;
-    }
-    let host = Machine::host();
-    let r = options(m, &host).and_then(|mut o| {
-        // Whoever reads the text must be able to run it anywhere.
-        o.attrs.clear();
-        o.emit = driver::Emit::Ll;
-        let text = crate::print::short(m);
-        let text = driver::whole_program(&[("module", &text)], &o, &|_| true, &|_| false)?;
-        crate::parse::read(m.ctx, &text, m.id.bytes())
-    });
-    // Code made from what is printed still gets the cheap optimizations.
-    m.pending = 0;
-    match r {
-        Ok(new) => replace(m, new),
-        // The module as it was is as right as the optimized one.
-        Err(e) => crate::api::error::diagnose(m.ctx, 1, &format!("not optimized: {e}")),
-    }
-}
-
-/// Puts the content of `new` in `m`. Functions and variables that stay keep their address: programs hold them.
-fn replace(mut m: M, new: M) {
-    let list = |m: M| -> Vec<V> { [m.globals, m.funcs, m.aliases, m.ifuncs].iter().flat_map(|l| l.iter()).collect() };
-    for f in m.funcs.iter() {
-        module::delete_body(f);
-    }
-    let mut kept: Map<V, ()> = Map::default();
-    for mut n in list(new) {
-        let old = m.symtab.get(n.name.bytes());
-        if old.is_null() || old.kind != n.kind || old.glob().args.len() != n.glob().args.len() {
-            module::unlink_global(n);
-            let name = n.name.bytes().to_vec();
-            n.name = Name::default();
-            n.glob_mut().module = m;
-            module::list_of(m, n.kind).push(n);
-            n.set_name(&name);
-            kept.insert(n, ());
-            continue;
-        }
-        // The new body and properties in the old object.
-        let mut old = old;
-        kept.insert(old, ());
-        n.replace_all_uses(old);
-        for (&a, &b) in n.glob().args.iter().zip(&old.glob().args) {
-            let name = b.name.bytes().to_vec();
-            b.set_name(b"");
-            a.replace_all_uses(b);
-            b.set_name(if name.is_empty() { a.name.bytes() } else { &name });
-        }
-        while let Some(b) = n.glob().first.some() {
-            b.unlink_block();
-            b.insert_block(old, V::NULL);
-        }
-        let ops: Vec<V> = n.operands().collect();
-        n.drop_ops();
-        old.drop_ops();
-        old.init_ops(&ops);
-        old.align = n.align;
-        std::mem::swap(&mut old.mds, &mut n.mds);
-        let (x, y) = (old.glob_mut(), n.glob());
-        x.ty = y.ty;
-        (x.linkage, x.visibility, x.unnamed, x.constant, x.dso_local) = (y.linkage, y.visibility, y.unnamed, y.constant, y.dso_local);
-        if n.kind == vk::FUNC {
-            x.attrs = y.attrs.clone();
-            x.cc = y.cc;
-        }
-    }
-    for g in list(m).into_iter().filter(|g| !kept.contains_key(g)) {
-        module::erase_global(g);
-    }
-    m.named_md.retain(|n| n.name.bytes() != b"llvm.dbg.cu");
-    module::dispose(new);
+/// The optimized form of a text of ours, as text.
+pub fn optimize(m: M, text: &[u8]) -> Result<Vec<u8>, String> {
+    let mut o = options(m, &Machine::host())?;
+    // Whoever reads the result must be able to run it anywhere.
+    o.attrs.clear();
+    o.emit = driver::Emit::Ll;
+    driver::whole_program(&[("module", text)], &o, &|_| true, &|_| false)
 }
 
 // ---- pass pipelines ----
 
 /// LLVMRunPasses: checks the pipeline as LLVM does and remembers how much optimization it means.
-pub fn request(mut m: M, f: V, passes: &str) -> Result<(), String> {
+///
+/// Nothing is done at once: optimizing when code is made spares a trip back to the graph. Who looks at the module first gets
+/// it optimized ([`crate::finish`]).
+pub fn request(mut m: M, mut f: V, passes: &str) -> Result<(), String> {
     let list = split(passes).ok_or_else(|| format!("invalid pipeline '{passes}'"))?;
     let one = !f.is_null();
     // For one function, the message tells where it was.
-    let level = level_of(&list, if one { b'f' } else { b' ' })
+    let mut whole = false;
+    let level = level_of(&list, if one { b'f' } else { b' ' }, &mut whole)
         .map_err(|e| if one { format!("{e} in pipeline '{passes}'") } else { e })?;
     if list.iter().any(|p| p.name == "verify")
         && let Err(e) = crate::verify::module(m)
     {
         crate::api::error::fatal(&format!("Broken module found, compilation aborted!\n{e}"));
     }
-    m.pending = m.pending.max(level);
+    m.level = m.level.max(level);
+    if level > 0 {
+        let wait = if whole { Waiting::Module } else { Waiting::Functions };
+        if one { f.glob_mut().waiting = true } else { m.waiting = m.waiting.max(wait) }
+    }
     Ok(())
 }
 
@@ -194,7 +128,8 @@ const NEUTRAL: [&str; 14] = [
     "invalidate", "require", "internalize", "strip-dead-prototypes", "name-anon-globals",
 ];
 
-fn level_of(list: &[Pass], place: u8) -> Result<Pending, String> {
+/// 0 for nothing, else 1 + the level. `whole`: a pass may touch more than the insides of functions.
+fn level_of(list: &[Pass], place: u8, whole: &mut bool) -> Result<u8, String> {
     let mut place = place;
     let mut level = 0;
     for (n, p) in list.iter().enumerate() {
@@ -213,11 +148,12 @@ fn level_of(list: &[Pass], place: u8) -> Result<Pending, String> {
             if n == 0 && place == b' ' {
                 place = k;
             }
-            level = level.max(level_of(inner, k)?);
+            level = level.max(level_of(inner, k, whole)?);
             continue;
         }
         if matches!(base, "default" | "thinlto-pre-link" | "thinlto" | "lto-pre-link" | "lto") {
             place = b'm';
+            *whole = true;
             level = level.max(match param.unwrap_or("") {
                 "O0" => 0,
                 "O1" => 2,
@@ -248,6 +184,7 @@ fn level_of(list: &[Pass], place: u8) -> Result<Pending, String> {
         if place == b' ' {
             place = k;
         }
+        *whole |= matches!(k, b'm' | b'c');
         // Vectorizers and the inliner mean the full pipeline, any other the cheap one.
         level = level.max(match base {
             _ if NEUTRAL.contains(&base) => 0,

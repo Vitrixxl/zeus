@@ -81,8 +81,12 @@ pub struct Combine {
     /// Visited, or made during this walk.
     done: Vec<bool>,
     live: BitSet,
+    /// By block: how many cases of the switches seen so far lead there, and the last one.
+    cases: Vec<(u32, u64)>,
     heads: Vec<u32>,
     chain: Vec<u32>,
+    /// Part of the hash of each value in the table: tells most different ones apart without looking at them.
+    tag: Vec<u32>,
     fact_of: Vec<u32>,
     facts: Vec<Fact>,
     /// Facts computed by the previous walk of the same function can be used for values not visited yet.
@@ -156,9 +160,12 @@ impl Combine {
     /// One walk over a function without unreachable blocks. Returns true if it changed something.
     pub fn run(&mut self, ctx: &Ctx, f: &mut Func, opt: Options) -> bool {
         self.libs.update(ctx);
+        if self.alias.quiet.len() != ctx.syms.len() {
+            self.alias.quiet = (0..ctx.syms.len() as u32).map(|s| self.libs.never_calls_back(Sym(s))).collect();
+        }
         dce::dce(ctx, f, &mut self.uses, &mut self.stack);
         self.cfg.compute(f);
-        self.dom = Dom::new(&self.cfg);
+        self.dom.compute(&self.cfg);
         self.changes = 0;
         self.fwd.reset();
         self.copies(f);
@@ -174,12 +181,15 @@ impl Combine {
         self.done.clear();
         self.done.resize(n, false);
         self.live.reset(f.blocks.len());
+        self.cases.clear();
+        self.cases.resize(f.blocks.len(), (0, 0));
         self.live.add(f.entry().ix());
         let size = (n / 2).next_power_of_two().max(64);
         self.heads.clear();
         self.heads.resize(size, NONE);
         self.chain.clear();
         self.chain.resize(n, NONE);
+        self.tag.resize(n.max(self.tag.len()), 0);
         self.fact_of.clear();
         self.fact_of.resize(n, NONE);
         self.facts.clear();
@@ -211,7 +221,14 @@ impl Combine {
                 v = next;
             }
             let (s, f) = (&mut *cx.s, &*cx.f);
-            f.each_succ(f.term(b), |t| _ = s.live.add(t.ix()));
+            let t = f.term(b);
+            f.each_succ(t, |t| _ = s.live.add(t.ix()));
+            if f.op(t) == Op::Switch {
+                for (k, to) in f.switch_cases(t) {
+                    let c = &mut s.cases[to.ix()];
+                    *c = (c.0 + 1, k);
+                }
+            }
         }
         let mut everywhere = false;
         if opt.partial && !dead && !cx.s.loads.is_empty() {
@@ -288,7 +305,13 @@ impl Combine {
         }
         for &p in &phis {
             let x = self.chain[p.ix()];
-            if x != p.0 && x != NONE {
+            // Entries without a value were ignored: what remains may not be computed on every path to here, or may be what it was
+            // one turn of a loop before.
+            let here = |x: Val| {
+                let (h, b) = (f.block_of(x), f.block_of(p));
+                f.op(x).is_global() || h != b && self.dom.dominates(h, b)
+            };
+            if x != p.0 && x != NONE && here(Val(x)) {
                 self.fwd.set(p, Val(x));
                 self.uses[x as usize] += self.uses[p.ix()];
                 self.uses[p.ix()] = 0;
@@ -390,14 +413,9 @@ impl<'a> Cx<'a> {
             Op::CondBr if i.b != i.c => self.learn(i.va(), i.b == b.0, scope, 0),
             Op::Switch => {
                 let x = i.va();
-                let mut only = None;
-                let mut n = 0;
-                for (k, to) in self.f.switch_cases(t) {
-                    if to == b {
-                        only = Some(k);
-                        n += 1;
-                    }
-                }
+                // Noted when the switch was visited: reading all its cases again for each of its targets would be quadratic.
+                let (n, k) = self.s.cases[b.ix()];
+                let only = Some(k);
                 let default = self.f.switch_default(t) == b;
                 if n == 1 && !default {
                     let ty = self.f.ty(x);
@@ -816,7 +834,7 @@ impl<'a> Cx<'a> {
         self.s.stack = ops;
     }
 
-    fn count_operands(&mut self, v: Val) {
+    pub(super) fn count_operands(&mut self, v: Val) {
         if self.s.uses.len() < self.f.insts.len() {
             self.s.uses.resize(self.f.insts.len(), 0);
         }
@@ -977,7 +995,11 @@ impl<'a> Cx<'a> {
         }
         for _ in 0..24 {
             canonical(self.f, &mut i);
-            if let Some(v) = fold::inst(self.ctx, self.f, &i) {
+            // Constants are on the right: both are, or the left one is not.
+            let plain = i.op.is_int_bin() || i.op.is_float_bin() || i.op.is_cast() || matches!(i.op, Op::ICmp | Op::FCmp);
+            if !(plain && !self.f.op(i.va()).is_const())
+                && let Some(v) = fold::inst(self.ctx, self.f, &i)
+            {
                 return To::Val(v);
             }
             let t = Table { s: self.s, block: self.block };
@@ -1078,6 +1100,7 @@ impl<'a> Cx<'a> {
             self.s.bits.resize(m, UNSET);
             self.s.done.resize(m, false);
             self.s.chain.resize(m, NONE);
+            self.s.tag.resize(m.max(self.s.tag.len()), 0);
             self.s.fact_of.resize(m, NONE);
             self.s.uses.resize(m, 0);
             self.s.mem.before.resize(m, Version::UNSET);
@@ -1129,12 +1152,18 @@ impl<'a> Cx<'a> {
 
     /// An instruction equal to `v` in a block that dominates this one.
     fn find(&self, v: Val) -> Option<Val> {
-        let slot = self.hash(v) >> (64 - self.s.heads.len().trailing_zeros());
+        let h = self.hash(v);
+        let slot = h >> (64 - self.s.heads.len().trailing_zeros());
         let mut n = self.s.heads[slot as usize];
         let mut limit = 32;
         while n != NONE && limit > 0 {
             let w = Val(n);
-            if w != v && self.same(v, w) && self.s.dom.dominates(self.f.block_of(w), self.block) {
+            if self.s.tag[w.ix()] == h as u32
+                && w != v
+                && self.f.op(w) != Op::Nop
+                && self.s.dom.dominates(self.f.block_of(w), self.block)
+                && self.same(v, w)
+            {
                 return Some(w);
             }
             n = self.s.chain[w.ix()];
@@ -1149,6 +1178,7 @@ impl<'a> Cx<'a> {
     }
     fn remember_as(&mut self, v: Val, h: u64) {
         let slot = (h >> (64 - self.s.heads.len().trailing_zeros())) as usize;
+        self.s.tag[v.ix()] = h as u32;
         self.s.chain[v.ix()] = std::mem::replace(&mut self.s.heads[slot], v.0);
     }
 

@@ -773,7 +773,7 @@ pub fn offset(f: &mut Func, base: Val, off: i64) -> Option<Val> {
 /// Works on integers of more than 128 bits: left alone everywhere.
 #[inline]
 pub fn too_wide(f: &Func, i: &Inst) -> bool {
-    let big = |t: Ty| t.is_int() && t.bits() > 128;
+    let big = |t: Ty| t.is_int() && t.0 >> 3 > 128;
     big(i.ty) || (i.op.is_int_bin() || i.op.is_cast() || matches!(i.op, Op::ICmp | Op::Store)) && big(f.ty(i.va())) || i.op == Op::Intrin && i.b > 0 && big(f.ty(Val(f.extra[i.a as usize])))
 }
 

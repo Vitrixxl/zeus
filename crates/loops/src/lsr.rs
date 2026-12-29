@@ -736,6 +736,17 @@ fn rewrite(
     }
 }
 
+/// A pointer plus a constant of any size: an address only has room for 32 bits of it.
+fn far(ctx: &Ctx, f: &mut Func, p: Val, disp: i64, at: Val) -> Val {
+    let i = if disp as i32 as i64 == disp {
+        Inst::offset(p, disp as i32)
+    } else {
+        let k = f.iconst(Ty::I64, disp as u64);
+        Inst::gep(p, k, 1, 0)
+    };
+    zeus_opt::simplify::emit(ctx, f, at, i)
+}
+
 /// counter + disp, in the type asked for.
 fn near(ctx: &Ctx, f: &mut Func, lp: &Loop, c: &Counter, disp: i64, ty: Ty, at: Val) -> Val {
     use zeus_opt::simplify::emit;
@@ -745,7 +756,7 @@ fn near(ctx: &Ctx, f: &mut Func, lp: &Loop, c: &Counter, disp: i64, ty: Ty, at: 
     } else if c.k == Some(disp) && ready(f, lp, c.next, at) {
         c.next
     } else if from.is_ptr() {
-        emit(ctx, f, at, Inst::offset(c.phi, disp as i32))
+        far(ctx, f, c.phi, disp, at)
     } else {
         let k = f.iconst(from, disp as u64);
         emit(ctx, f, at, Inst::bin(Op::Add, from, c.phi, k))
@@ -786,11 +797,11 @@ fn ready(f: &mut Func, lp: &Loop, next: Val, at: Val) -> bool {
 fn derived(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: Ty, at: Val) -> Val {
     use zeus_opt::simplify::emit;
     if ty.is_ptr() {
-        let (b, i, s) = match base {
-            Some(b) => (b, c.phi, x.scale as u16),
-            None => (c.phi, Val::NONE, 0),
+        return match base {
+            // `derive` only takes a displacement that fits.
+            Some(b) => emit(ctx, f, at, Inst::gep(b, c.phi, x.scale as u16, x.disp as i32)),
+            None => far(ctx, f, c.phi, x.disp, at),
         };
-        return emit(ctx, f, at, Inst::gep(b, i, s, x.disp as i32));
     }
     let mut v = c.phi;
     let from = f.ty(v);

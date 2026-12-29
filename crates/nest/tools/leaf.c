@@ -1,11 +1,13 @@
 // Innermost loops of every shape. Each kernel is run on sizes around every vector width, on data that depends on a seed; the
 // results are hashed bit by bit, or timed.
+#define _GNU_SOURCE
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/mman.h>
 #include "cycles.h"
 #define K __attribute__((noinline))
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
@@ -75,7 +77,21 @@ K void before5(i32 *a, i32 *b, int n) { i32 x = 1; for (int i = 0; i < n; i++) {
 K int last_index(const i32 *a, i32 k, int n) { int j = -7; for (int i = 0; i < n; i++) if (a[i] == k) j = i; return j; }
 K long last_index64(const double *a, long n) { long j = 42; for (long i = 0; i < n; i++) if (a[i] > 100) j = i + 1; return j; }
 K void step2(i32 *a, const i32 *b, int n) { for (int i = 0; i + 1 < n; i += 2) { a[i] = b[i] + 1; a[i + 1] = b[i + 1] * 3; } }
+K u32 sad(const u8 *a, const u8 *b, int n) { u32 s = 3; for (int i = 0; i < n; i++) s += abs(a[i] - b[i]); return s; }
+K i64 sum8to64(const u8 *a, long n) { i64 s = -9; for (long i = 0; i < n; i++) s += a[i]; return s; }
+K i32 dot8(const u8 *a, const int8_t *b, int n) { i32 s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }
+K i32 weigh(const i16 *a, int n) { i32 s = 1; for (int i = 0; i < n; i++) s += a[i] * 300; return s; }
+K i32 sum16(const i16 *a, int n) { i32 s = 1; for (int i = 0; i < n; i++) s += a[i]; return s; }
+K size_t my_strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+K const char *my_strchr(const char *s, char c) { while (*s && *s != c) s++; return s; }
+K long find8(const u8 *a, u8 k, long n) { for (long i = 0; i < n; i++) if (a[i] == k) return i; return -1; }
+K int find32(const i32 *a, i32 k, int n) { for (int i = 0; i < n; i++) if (a[i] == k) return i; return n; }
+K int findf(const float *a, float k, int n) { int i; for (i = 0; i < n && a[i] <= k; i++); return i; }
+K const char *skip(const char *s) { while (*s == ' ' || *s == '\t' || (*s >= 'a' && *s <= 'z')) s++; return s; }
+K const u16 *find16(const u16 *a, const u16 *e, u16 k) { for (; a != e; a++) if (*a == k) break; return a; }
 static struct { i32 a[2048], pad[3], b[2048], c[2048]; } G;
+K int findg(i32 k) { for (int i = 0; i < 2000; i++) if (G.b[i] == k) return i; return -5; }
+K int findg2(void) { for (int i = 0; i < 2000; i++) if (G.b[i] > G.c[i] + 30) return i; return -5; }
 K void known1(void) { for (int i = 0; i < 1000; i++) G.a[2 * i] = G.b[i] * 3 + G.c[i]; }
 K void known2(void) { for (int i = 1; i < 2000; i++) G.a[i] = G.a[0] + G.b[i]; }
 K void known3(void) { for (int i = 0; i < 1000; i++) G.b[i] = G.b[2 * i + 7] + 1; }
@@ -108,6 +124,12 @@ static void fill(void) {
   }
   memset(D.t, 0, 4096); memset(D.pp, 0, 8 * (MAX + 64));
 }
+// A string that ends right where the memory does.
+static char *page;
+static char *text(int n, int o, int q) {
+  if (!page) { page = mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); mprotect(page + (1 << 20) - 4096, 4096, PROT_NONE); }
+  char *s = page + (1 << 20) - 4096 - n - 1 - o * 3; memset(s, 'a', n); s[n] = 0; memset(s + n + 1, o ? 'q' : 'z', o * 3); if (q && n > 5) s[n - n / 5] = 'q'; return s;
+}
 #define KERNELS \
   X(saxpy, saxpy(D.f + o, D.g, 1.5f, n)) X(triad, triad(D.d, D.e + o, D.d + used / 2, 0.3, n)) \
   X(sum32, r = sum32(D.a + o, n)) X(sum32to64, r = sum32to64(D.a, n)) X(sum8, r = sum8(D.p + o, n)) \
@@ -127,6 +149,11 @@ static void fill(void) {
   X(before1, fr = before1(D.f, D.g, n)) X(before2, fr = before2(D.f, D.g, n)) X(before3, before3(D.a, D.b, (i32 *)D.t, n)) X(before4, before4(D.a, D.b, n)) \
   X(before5, before5(D.a, D.b, n)) X(before6, before5(D.a, D.a + 1, n)) X(before7, before5(D.a + 1, D.a, n)) X(before8, fr = before1(D.f + 1, D.f, n)) \
   X(last_index, r = last_index(D.a, 3 + 20 * o, n)) X(last_64, r = last_index64(D.d, n)) X(step2, step2(D.a, D.b, n)) \
+  X(sad, r = sad(D.p, D.q + o, n)) X(sum8to64, r = sum8to64(D.p + o, n)) X(dot8, r = dot8(D.p, (int8_t *)D.q, n)) X(weigh, r = weigh((i16 *)D.p, n)) X(sum16, r = sum16((i16 *)D.p, n)) \
+  X(strlen, r = my_strlen(text(n, o, 0))) X(strchr, r = my_strchr(text(n, o, 1), 'q') - page) X(find8, r = find8((u8 *)text(n, o, 1), 'q', n + o)) \
+  X(find8none, r = find8((u8 *)text(n, o, 0), 'q', n)) X(find32, r = find32(D.a, 19 + o, n)) X(find32end, r = find32((i32 *)(text(4 * n + 3, 0, 0)), 19 + o, n)) \
+  X(findf, r = findf(D.f, 100 + 10 * o, n)) X(skip, r = skip(text(n, o, 0)) - page) X(find16, r = find16((u16 *)text(2 * n + 1, 0, 0), (u16 *)text(2 * n + 1, 0, 0) + n, 'q' * 257) - (u16 *)page) \
+  X(findg, (G.b[n] = 77 * o, r = findg(77), G.b[n] = 0)) X(findg2, (G.b[n] = 77 * o, r = findg2(), G.b[n] = 0)) \
   X(known1, (memcpy(&G, D.a, 8000), known1(), mix(&G, 8000))) X(known2, (memcpy(&G, D.a, 8000), known2(), mix(&G, 8000))) X(known3, (memcpy(G.b, D.a, 8000), known3(), mix(&G, sizeof G))) \
   X(known4, (memcpy(G.b, D.a, 8000), known4(), mix(&G, sizeof G))) X(known5, (memcpy(G.b, D.a, 8000), known5(), mix(&G, sizeof G))) \
   X(alias1, stencil(D.f + 1, D.f, n)) X(alias2, saxpy(D.f + 2, D.f, 1.5f, n)) X(alias3, inval(D.f, D.f + (n > 3 ? 3 : 0), n)) X(alias4, ahead(D.a + 3, n)) \

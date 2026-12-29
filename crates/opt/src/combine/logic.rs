@@ -394,6 +394,7 @@ impl Cx<'_> {
         let n = (w / 8) as usize;
         let mut from = [Byte::Zero; 8];
         let mut src = Val::NONE;
+        let mut many = false;
         let mut budget = 40;
         for k in 0..n {
             let x = self.byte(a, k as u32, &mut budget)?;
@@ -404,10 +405,13 @@ impl Cx<'_> {
             };
             if let Byte::Of(v, _) = from[k] {
                 if src.is_some() && src != v {
-                    return None;
+                    many = true;
                 }
                 src = v;
             }
+        }
+        if many {
+            return self.gather_loads(&from[..n], ty);
         }
         if src.is_none() {
             return None;
@@ -465,6 +469,89 @@ impl Cx<'_> {
             return Some(To::Inst(Inst::un(Op::ZExt, ty, src)));
         }
         None
+    }
+
+    /// Bytes read one by one from neighbouring places: one load, swapped if they are in the other order.
+    fn gather_loads(&mut self, from: &[Byte], ty: Ty) -> R {
+        // Only the low bytes, a power of two of them; the rest is zero.
+        let m = from.iter().take_while(|b| **b != Byte::Zero).count();
+        if !matches!(m, 2 | 4 | 8) || from[m..].iter().any(|b| *b != Byte::Zero) {
+            return None;
+        }
+        let mut loads: Vec<Val> = Vec::with_capacity(m);
+        let mut place = Vec::with_capacity(m);
+        for b in &from[..m] {
+            let Byte::Of(v, j) = *b else { return None };
+            let i = self.f.inst(v);
+            if i.op != Op::Load || i.flags.any(Fl::VOLATILE) || i.mem().order != Order::NotAtomic || i.ty.is_vec() || i.ty.bits() % 8 != 0 {
+                return None;
+            }
+            if !loads.contains(&v) {
+                loads.push(v);
+            }
+            let a = self.s.alias.of(self.f, i.va());
+            place.push((a, a.off + j as i64));
+        }
+        // Reading them all at once must not cost more than before: nobody else reads them.
+        if loads.iter().any(|&l| self.uses(l) > 1) {
+            return None;
+        }
+        let (a, first) = place[0];
+        if place.iter().any(|(b, _)| (b.base, b.idx, b.scale) != (a.base, a.idx, a.scale)) {
+            return None;
+        }
+        let up = place.iter().zip(0..).all(|(p, k)| p.1 == first + k);
+        let down = place.iter().zip(0..).all(|(p, k)| p.1 == first - k);
+        if !up && !down {
+            return None;
+        }
+        // All in one block, and no write from the first to the last.
+        let b = self.f.block_of(loads[0]);
+        if loads.iter().any(|&l| self.f.block_of(l) != b) {
+            return None;
+        }
+        let mut v = *loads.iter().find(|&&l| {
+            // The first one: no other before it, near.
+            let mut w = self.f.prev(l);
+            let mut n = 0;
+            while w.is_some() && n < 48 {
+                if loads.contains(&w) {
+                    return false;
+                }
+                w = self.f.prev(w);
+                n += 1;
+            }
+            true
+        })?;
+        let mut left = loads.len() - 1;
+        let mut last = v;
+        let mut steps = 0;
+        while left > 0 {
+            v = self.f.next(v);
+            steps += 1;
+            if v.is_none() || steps > 64 {
+                return None;
+            }
+            if loads.contains(&v) {
+                left -= 1;
+                last = v;
+            } else if !(self.f.op(v).is_pure() || self.f.op(v) == Op::Load && self.f.inst(v).mem().order == Order::NotAtomic) {
+                return None;
+            }
+        }
+        // The address of the lowest byte is that of the load that starts there.
+        let low = if up { first } else { first - (m as i64 - 1) };
+        let start = *loads.iter().find(|&&l| self.s.alias.of(self.f, self.f.inst(l).va()).off == low)?;
+        let l = *self.f.inst(start);
+        let t = Ty::int(8 * m as u32);
+        // Its address is known at the last load: it comes before it, or is it.
+        let x = self.f.insert_before(last, Inst { ty: t, c: 0, flags: Fl(0), sub: Mem::plain(l.mem().align).pack(), ..l });
+        self.grow();
+        self.count_operands(x);
+        self.s.done[x.ix()] = true;
+        self.s.alias.add(self.ctx, self.f, x, last);
+        let x = if up { x } else { self.call(Intrinsic::Bswap, t, &[x]) };
+        Some(if t == ty { To::Val(x) } else { To::Inst(Inst::un(Op::ZExt, ty, x)) })
     }
 
     /// Where byte `k` of `v` comes from.

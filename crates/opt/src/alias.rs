@@ -115,6 +115,8 @@ pub struct Alias {
     /// By block: last position that can run before this block, when it is in a cycle. 0 otherwise.
     back: Vec<u32>,
     phis: Vec<Val>,
+    /// By symbol: a library function that never calls back into this module. Empty when nobody told.
+    pub quiet: Vec<bool>,
 }
 
 impl Alias {
@@ -511,6 +513,9 @@ impl Alias {
         if oa && ob {
             return true;
         }
+        if closed(ctx, a) && from_outside(f, b) || closed(ctx, b) && from_outside(f, a) {
+            return true;
+        }
         let null = |r: u32| r & GLOBAL == 0 && {
             let i = f.inst(Val(r));
             matches!(i.op, Op::Undef | Op::Poison) || i.op == Op::IConst && i.imm() == 0
@@ -640,6 +645,13 @@ impl Alias {
         if at.has(FnAttr::READNONE) {
             return ModRef::NONE;
         }
+        // Only this module can name it, and that function does not come back here. (`NORECURSE` would not do: LLVM's attribute
+        // allows a function to call others of this module, as qsort does.)
+        if closed(ctx, l.addr.root)
+            && f.callee_sym(v).is_some_and(|s| self.quiet.get(s.0 as usize) == Some(&true))
+        {
+            return ModRef::NONE;
+        }
         // Memory that never changes.
         let can = ModRef {
             reads: !at.has(FnAttr::WRITEONLY),
@@ -676,6 +688,36 @@ impl Alias {
     }
 }
 
+/// A variable whose address is never stored, passed on nor returned: see [`Symbol::unescaped`].
+fn closed(ctx: &Ctx, root: u32) -> bool {
+    root & GLOBAL != 0 && ctx.syms.get((root & !GLOBAL) as usize).is_some_and(|s| s.unescaped)
+}
+/// A pointer received, returned by a call, or loaded. Not one computed here from several others (phi, select): those can be
+/// addresses the function names itself. Nor one read from a table made out of such a choice.
+fn from_outside(f: &Func, root: u32) -> bool {
+    if root & GLOBAL != 0 {
+        return false;
+    }
+    let i = f.inst(Val(root));
+    match i.op {
+        Op::Param | Op::Call | Op::Invoke => true,
+        Op::Load => {
+            let mut p = i.va();
+            for _ in 0..8 {
+                let j = f.inst(p);
+                match j.op {
+                    Op::Gep => p = j.va(),
+                    Op::SymAddr => return j.a >> 30 == 0,
+                    Op::Phi | Op::Select => return false,
+                    _ => return true,
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// A call that returns memory nobody else points to.
 pub fn is_alloc(ctx: &Ctx, f: &Func, v: Val) -> bool {
     ret_attrs(ctx, f, v).has(ParamAttr::NOALIAS) || call_attrs(ctx, f, v).has(FnAttr::ALLOC)
@@ -694,4 +736,50 @@ pub fn tags_overlap(ctx: &Ctx, f: &Func, x: u32, y: u32) -> bool {
 
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// f(p): stores to an unescaped global `g`, through `p`, through a loaded pointer, through a select that names `g`; calls to
+    /// a quiet function and to an unknown one.
+    #[test]
+    fn unescaped_globals() {
+        let mut ctx = Ctx::default();
+        let sig = ctx.sig(Sig { params: [Ty::PTR, Ty::I1].into(), ..Default::default() });
+        let none = ctx.sig(Sig::default());
+        let name = ctx.str(b"x");
+        let data = SymKind::Data { size: 8, init: Init::Zero, constant: false };
+        let g = ctx.add_sym(Symbol { linkage: Linkage::Internal, unescaped: true, ..Symbol::new(name, data) });
+        let h = ctx.add_sym(Symbol { linkage: Linkage::Internal, ..Symbol::new(name, data) });
+        let func = SymKind::Func { sig: none, body: None, attrs: FnAttr::NORECURSE };
+        let (quiet, other) = (ctx.add_sym(Symbol::new(name, func)), ctx.add_sym(Symbol::new(name, func)));
+        let mut f = Func::new(&ctx, other, sig);
+        let b = f.add_block();
+        let (p, c) = (Val(0), Val(1));
+        let (ga, ha) = (f.sym_addr(g, 0), f.sym_addr(h, 0));
+        let one = f.iconst(Ty::I64, 1);
+        let q = f.push(b, Inst::load(Ty::PTR, p, Mem::plain(3)));
+        let s = f.push(b, Inst::select(Ty::PTR, c, ga, ha));
+        let stores: Vec<Val> = [p, q, s].iter().map(|&x| f.push(b, Inst::store(one, x, Mem::plain(3)))).collect();
+        let mut calls = Vec::new();
+        for y in [quiet, other] {
+            let to = f.sym_addr(y, 0);
+            let a = f.add_extra_vals(&[to]);
+            calls.push(f.push(b, Inst::new(Op::Call, Ty::VOID, a, 0, none.0)));
+        }
+        let x = f.push(b, Inst::load(Ty::I64, ga, Mem::plain(3)));
+        let y = f.push(b, Inst::load(Ty::I64, ha, Mem::plain(3)));
+        f.push(b, Inst::ret(Val::NONE));
+        let mut a = Alias::new(&ctx, &f, &Cfg::new(&f));
+        a.quiet = vec![false, false, true, false];
+        let hit = |by: Val, of: Val| a.mod_ref(&ctx, &f, by, &a.loc(&f, of), true).writes;
+        // g: only the select can reach it, and only the unknown call.
+        assert_eq!(stores.iter().map(|&s| hit(s, x)).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!([hit(calls[0], x), hit(calls[1], x)], [false, true]);
+        // h: anything can.
+        assert_eq!(stores.iter().map(|&s| hit(s, y)).collect::<Vec<_>>(), [true, true, true]);
+        assert_eq!([hit(calls[0], y), hit(calls[1], y)], [true, true]);
+    }
 }

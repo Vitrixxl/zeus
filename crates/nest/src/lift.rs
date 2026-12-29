@@ -144,6 +144,17 @@ pub struct Nest {
     pub scoped: bool,
     /// By polynomial: nodes among its atoms.
     pub poly_nodes: Vec<Vec<u32>>,
+    /// Ways out of a lone loop besides the end of its count. See [`lift_search`].
+    pub breaks: Vec<Break>,
+}
+
+/// The loop is left when `cond` holds, if `pred` does.
+#[derive(Clone, Copy, Debug)]
+pub struct Break {
+    pub cond: R,
+    pub pred: R,
+    /// Nodes made before the test.
+    pub at: u32,
 }
 
 pub struct Lifter<'a> {
@@ -160,6 +171,8 @@ pub struct Lifter<'a> {
     edges: Map<(Block, Block), (R, u64)>,
     /// Conditions that only skip a loop which would not iterate.
     guards: Map<R, u32>,
+    /// Several exits are fine.
+    search: bool,
 }
 
 const MAX_NODES: usize = 1500;
@@ -178,14 +191,45 @@ pub fn lift<'a>(
     root: u32,
 ) -> Option<Nest> {
     // Only the counters of this nest are known as such.
-    polys.clear();
-    let nest = Nest { nodes: Vec::new(), loops: Vec::new(), polys: Vec::new(), node_of: Map::default(), lives: Vec::new(), scoped: false, poly_nodes: Vec::new() };
-    let mut l =
-        Lifter { ctx, f, cfg, dom, loops, polys, nest, pred: Map::default(), edges: Map::default(), guards: Map::default() };
+    let mut l = lifter(ctx, f, cfg, dom, loops, polys);
     l.lift_loop(root, u32::MAX, NOR)?;
     l.live_out(root)?;
     l.edges_of_loops();
     l.same_place();
+    let mut nest = l.nest;
+    nest.poly_nodes = nest.polys.iter().map(|p| crate::leaf::atom_nodes(&nest, l.polys, p)).collect();
+    Some(nest)
+}
+
+fn lifter<'a>(ctx: &'a Ctx, f: &'a Func, cfg: &'a Cfg, dom: &'a Dom, loops: &'a Loops, polys: &'a mut Polys) -> Lifter<'a> {
+    polys.clear();
+    let nest = Nest {
+        nodes: Vec::new(),
+        loops: Vec::new(),
+        polys: Vec::new(),
+        node_of: Map::default(),
+        lives: Vec::new(),
+        scoped: false,
+        poly_nodes: Vec::new(),
+        breaks: Vec::new(),
+    };
+    Lifter { ctx, f, cfg, dom, loops, polys, nest, pred: Map::default(), edges: Map::default(), guards: Map::default(), search: false }
+}
+
+/// A lone loop that may be left from the middle, or that has no count at all (then `exiting` is none). What it computes for the code after
+/// it is not looked at.
+pub fn lift_search<'a>(
+    ctx: &'a Ctx,
+    f: &'a Func,
+    cfg: &'a Cfg,
+    dom: &'a Dom,
+    loops: &'a Loops,
+    polys: &'a mut Polys,
+    root: u32,
+) -> Option<Nest> {
+    let mut l = lifter(ctx, f, cfg, dom, loops, polys);
+    l.search = true;
+    l.lift_loop(root, u32::MAX, NOR)?;
     let mut nest = l.nest;
     nest.poly_nodes = nest.polys.iter().map(|p| crate::leaf::atom_nodes(&nest, l.polys, p)).collect();
     Some(nest)
@@ -294,17 +338,25 @@ impl Lifter<'_> {
         }
         let from = if preds[0] == latch { preds[1] } else { preds[0] };
         let (mut exiting, mut exit) = (Block::NONE, Block::NONE);
+        let mut exits: Vec<(Block, Block)> = Vec::new();
         for &b in &lp.blocks {
             for &s in self.cfg.succs(b) {
                 if !self.loops.contains(l, s) {
-                    if !exit.is_none() {
+                    if !exit.is_none() && !self.search {
                         return no(line!());
                     }
                     (exiting, exit) = (b, s);
+                    exits.push((b, s));
                 }
             }
         }
-        if exit.is_none() || exiting != h && exiting != latch || self.loops.of[exiting.ix()] != l || self.loops.of[latch.ix()] != l {
+        if self.search {
+            // Which one ends the count is found below.
+            if exits.is_empty() || exits.len() > 4 {
+                return no(line!());
+            }
+            (exiting, exit) = (Block::NONE, Block::NONE);
+        } else if exit.is_none() || exiting != h && exiting != latch || self.loops.of[exiting.ix()] != l || self.loops.of[latch.ix()] != l {
             return no(line!());
         }
         let top_test = exiting != latch;
@@ -368,7 +420,26 @@ impl Lifter<'_> {
                 others.push(p);
             }
         }
-        let trip = self.trip(l, id, from, latch, top_test, &loose)?;
+        let trip = if self.search {
+            let mut found = None;
+            for &(b, to) in exits.iter().filter(|e| e.0 == h || e.0 == latch) {
+                let lp = &mut self.nest.loops[id as usize];
+                (lp.exiting, lp.exit, lp.top_test) = (b, to, b != latch);
+                found = self.trip(l, id, from, latch, b != latch, &loose);
+                if found.is_some() {
+                    break;
+                }
+            }
+            found.unwrap_or_else(|| {
+                // No count: until something is found.
+                let lp = &mut self.nest.loops[id as usize];
+                (lp.exiting, lp.exit, lp.top_test) = (Block::NONE, Block::NONE, false);
+                Trip { num: Poly::default(), den: 1, divides: true, test: None, least: 1, nonzero: true, exact: None }
+            })
+        } else {
+            self.trip(l, id, from, latch, top_test, &loose)?
+        };
+        exiting = self.nest.loops[id as usize].exiting;
         let most = trip.exact.map(|n| n as i128).or_else(|| self.range(&trip.num).map(|r| r.1.max(trip.least as i128)));
         self.nest.loops[id as usize].most = most;
         self.nest.loops[id as usize].trip = trip;
@@ -380,6 +451,36 @@ impl Lifter<'_> {
             let exact = self.f.ty(p).bits() < 64 && self.polys.known(p, Ext::S).is_some();
             self.nest.nodes[n as usize].flags = if exact { Fl::NSW } else { Fl::NONE };
             self.nest.node_of.insert(p, n);
+        }
+        // What a counter was one iteration before is a counter too, if it starts one step behind.
+        for i in (0..others.len()).rev() {
+            let p = others[i];
+            let ty = self.f.ty(p);
+            if !ty.is_int_or_ptr() || ty.bits() > 64 || ty == Ty::I1 {
+                continue;
+            }
+            let (init, next) = (self.f.phi_from(p, from)?, self.f.phi_from(p, latch)?);
+            let Some((q, dist, ..)) = self.chain(next, h, l) else { continue };
+            let Some(c) = self.nest.loops[id as usize].ivs.iter().find(|i| i.phi == q).cloned() else { continue };
+            let start = self.polys.ext(self.f, init, Ext::S);
+            if start != c.start.sub(&c.step).add(&dist) {
+                continue;
+            }
+            let value = start.add(&iv.mul(&c.step).unwrap());
+            let still = dist.as_const() == Some(0);
+            if still && self.polys.known(q, Ext::S).is_some() {
+                self.polys.set(p, Ext::S, value.clone());
+            }
+            let z = self.polys.ext(self.f, init, Ext::Z);
+            if still && ty.bits() < 64 && z == start && self.polys.known(q, Ext::Z).is_some() {
+                self.polys.set(p, Ext::Z, value.clone());
+            }
+            let n = self.affine(p, value, id);
+            let exact = ty.bits() < 64 && self.polys.known(p, Ext::S).is_some();
+            self.nest.nodes[n as usize].flags = if exact { Fl::NSW } else { Fl::NONE };
+            self.nest.node_of.insert(p, n);
+            self.nest.loops[id as usize].ivs.push(Iv { phi: p, start, step: c.step });
+            others.remove(i);
         }
         // Recurrences. They are taken to change in every loop around.
         for p in others {
@@ -439,6 +540,15 @@ impl Lifter<'_> {
                     }
                 }
                 Op::CondBr if t.b == t.c => return no(line!()),
+                Op::CondBr if self.search && (!self.loops.contains(l, Block(t.b)) || !self.loops.contains(l, Block(t.c))) => {
+                    let c = self.operand(t.va())?;
+                    let (cond, stay) = if self.loops.contains(l, Block(t.b)) { (self.not(c, id), Block(t.b)) } else { (c, Block(t.c)) };
+                    let at = self.nest.nodes.len() as u32;
+                    self.nest.breaks.push(Break { cond, pred: r, at });
+                    if stay != h {
+                        self.edges.insert((b, stay), (r, w));
+                    }
+                }
                 Op::CondBr => {
                     if w & 1 != 0 {
                         return no(line!());
@@ -1238,7 +1348,11 @@ impl Lifter<'_> {
                 let v = s as i128 + dist as i128;
                 let (lo, hi) = if signed { (-(1i128 << (bits - 1)), 1i128 << (bits - 1)) } else { (0, 1i128 << bits.min(127)) };
                 v >= lo && v < hi
-            }) || dist == 1 && up && self.below_top(init, signed, from, &facts, 0);
+            }) || dist == 1 && up && self.below_top(init, signed, from, &facts, 0)
+                || self.range(&first).is_some_and(|(a, b)| {
+                    let (lo, hi) = if signed { (-(1i128 << (bits - 1)), 1i128 << (bits - 1)) } else { (0, 1i128 << bits) };
+                    a >= lo && b < hi
+                });
             if !toward || !exact {
                 return no(line!());
             }

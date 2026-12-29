@@ -300,3 +300,38 @@ fn words() {
 fn same_width() {
     check(seed(0x4234_5678_9abc), times(4000), &[Ty::I1, Ty::I32], 3);
 }
+
+/// Clamps written in every way, right or nearly right: `x pred k ? c : minmax(x, l)`, on all the values of x.
+#[test]
+fn clamps() {
+    use Intrinsic::*;
+    let t = Ty::int(4);
+    let mut ctx = Ctx::default();
+    let sig = ctx.sig(Sig { ret: Ty::I64, params: [t].into(), ..Default::default() });
+    let name = ctx.str(b"f");
+    ctx.add_sym(Symbol::new(name, SymKind::Func { sig, body: Some(0), attrs: FnAttr::NONE }));
+    let mut r = Rng(seed(0x5234_5678_9abc));
+    let (mut c1, mut merged) = (Combine::default(), 0);
+    for _ in 0..times(30_000) {
+        let mut f = Func::new(&ctx, Sym(0), sig);
+        let b = f.add_block();
+        let c = r.next() & 15;
+        // Limits that touch the constant, often.
+        let k = if r.below(2) == 0 { c.wrapping_add(r.below(3) as u64).wrapping_sub(1) & 15 } else { r.next() & 15 };
+        let (kc, cc, lc) = (f.iconst(t, k), f.iconst(t, c), f.iconst(t, r.next() & 15));
+        let test = f.push(b, Inst::icmp(r.pick(IPred::ALL), Val(0), kc));
+        let at = f.add_extra_vals(&[Val(0), lc]);
+        let n = r.pick(&[SMin, SMax, UMin, UMax]);
+        let m = f.push(b, Inst { sub: n as u16, ..Inst::new(Op::Intrin, t, at, 2, 0) });
+        let s = f.push(b, if r.below(2) == 0 { Inst::select(t, test, cc, m) } else { Inst::select(t, test, m, cc) });
+        let z = f.push(b, Inst::un(Op::ZExt, Ty::I64, s));
+        f.push(b, Inst::ret(z));
+        let mut g = f.clone();
+        c1.run_many(&ctx, &mut g, Options::default(), 2, &mut Clean::default());
+        merged += !g.block_insts(b).any(|v| g.op(v) == Op::Select) as u32;
+        for x in 0..16 {
+            assert_eq!(compute(&ctx, &f, &[x]), compute(&ctx, &g, &[x]), "x = {x}\n{}\n{}", print_func(&ctx, &f), print_func(&ctx, &g));
+        }
+    }
+    assert!(merged > 2000, "only {merged} became a clamp or simpler");
+}

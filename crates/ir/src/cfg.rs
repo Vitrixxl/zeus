@@ -13,6 +13,7 @@ pub struct Cfg {
     pub rpo: Vec<Block>,
     /// Position in `rpo`, or `u32::MAX` when unreachable.
     pub order: Vec<u32>,
+    stack: Vec<(Block, u32)>,
 }
 
 impl Cfg {
@@ -40,7 +41,8 @@ impl Cfg {
         self.rpo.clear();
         self.order.clear();
         self.order.resize(n, NONE);
-        let mut stack = vec![(f.entry(), 0u32)];
+        let mut stack = std::mem::take(&mut self.stack);
+        stack.push((f.entry(), 0u32));
         self.order[f.entry().ix()] = 0;
         while let Some(top) = stack.last_mut() {
             let (b, i) = *top;
@@ -59,6 +61,7 @@ impl Cfg {
                 stack.pop();
             }
         }
+        self.stack = stack;
         self.rpo.reverse();
         for (i, b) in self.rpo.iter().enumerate() {
             self.order[b.ix()] = i as u32;
@@ -110,13 +113,25 @@ pub struct Dom {
     leave: Vec<u32>,
     /// Blocks in a preorder walk of the dominator tree.
     pub preorder: Vec<Block>,
+    // Kept for their allocations.
+    up: Vec<u32>,
+    child: Vec<u32>,
+    sibling: Vec<u32>,
 }
 
 impl Dom {
     /// Cooper, Harvey and Kennedy's algorithm.
     pub fn new(cfg: &Cfg) -> Dom {
+        let mut d = Dom::default();
+        d.compute(cfg);
+        d
+    }
+    /// Recomputes everything, reusing the allocations.
+    pub fn compute(&mut self, cfg: &Cfg) {
         let n = cfg.order.len();
-        let mut idom = vec![NONE; cfg.rpo.len()];
+        let mut idom = std::mem::take(&mut self.up);
+        idom.clear();
+        idom.resize(cfg.rpo.len(), NONE);
         idom[0] = 0;
         loop {
             let mut changed = false;
@@ -150,36 +165,47 @@ impl Dom {
             }
         }
         // Children lists, then a numbering of the tree.
-        let (mut child, mut sibling) = (vec![NONE; idom.len()], vec![NONE; idom.len()]);
+        let (mut child, mut sibling) = (std::mem::take(&mut self.child), std::mem::take(&mut self.sibling));
+        for l in [&mut child, &mut sibling] {
+            l.clear();
+            l.resize(idom.len(), NONE);
+        }
         for i in (1..idom.len()).rev() {
             let p = idom[i] as usize;
             sibling[i] = child[p];
             child[p] = i as u32;
         }
-        let mut d = Dom {
-            idom: vec![Block::NONE; n],
-            enter: vec![NONE; n],
-            leave: vec![0; n],
-            preorder: Vec::with_capacity(idom.len()),
-        };
-        let mut stack = vec![0u32];
-        while let Some(&i) = stack.last() {
+        self.idom.clear();
+        self.idom.resize(n, Block::NONE);
+        self.enter.clear();
+        self.enter.resize(n, NONE);
+        self.leave.clear();
+        self.leave.resize(n, 0);
+        self.preorder.clear();
+        // Down to the first child, along the siblings, back up.
+        let mut i = 0u32;
+        loop {
             let b = cfg.rpo[i as usize];
-            if d.enter[b.ix()] == NONE {
-                d.enter[b.ix()] = d.preorder.len() as u32;
-                d.idom[b.ix()] = cfg.rpo[idom[i as usize] as usize];
-                d.preorder.push(b);
+            self.enter[b.ix()] = self.preorder.len() as u32;
+            self.idom[b.ix()] = cfg.rpo[idom[i as usize] as usize];
+            self.preorder.push(b);
+            if child[i as usize] != NONE {
+                i = child[i as usize];
+                continue;
             }
-            let c = child[i as usize];
-            if c != NONE {
-                child[i as usize] = sibling[c as usize];
-                stack.push(c);
-            } else {
-                d.leave[b.ix()] = d.preorder.len() as u32;
-                stack.pop();
+            loop {
+                self.leave[cfg.rpo[i as usize].ix()] = self.preorder.len() as u32;
+                if i == 0 || sibling[i as usize] != NONE {
+                    break;
+                }
+                i = idom[i as usize];
             }
+            if i == 0 {
+                break;
+            }
+            i = sibling[i as usize];
         }
-        d
+        (self.up, self.child, self.sibling) = (idom, child, sibling);
     }
     /// Does every path to `b` go through `a`? (A block dominates itself.) False if one is unreachable.
     #[inline]
@@ -302,6 +328,54 @@ mod tests {
         let l = Loops::new(&cfg, &dom);
         assert_eq!(b.iter().map(|&b| l.depth(b)).collect::<Vec<_>>(), [0, 1, 2, 1, 0]);
         assert!(l.contains(0, b[2]) && !l.contains(1, b[3]) && !l.irreducible);
+    }
+
+    /// Against the definition: `a` dominates `b` when removing `a` cuts `b` off.
+    #[test]
+    fn dominators_of_random_graphs() {
+        let mut ctx = Ctx::default();
+        let sig = ctx.sig(Sig { params: [Ty::I1].into(), ..Default::default() });
+        let mut x = 88172645463325252u64;
+        let mut next = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 33) as usize % n
+        };
+        let (mut cfg, mut dom) = (Cfg::default(), Dom::default());
+        for _ in 0..400 {
+            let n = 1 + next(12);
+            let mut f = Func::new(&ctx, Sym(0), sig);
+            let b: Vec<Block> = (0..n).map(|_| f.add_block()).collect();
+            for &p in &b {
+                // Never back to the entry.
+                let mut to = || b[if n > 1 { 1 + next(n - 1) } else { 0 }];
+                let (s, t) = (to(), to());
+                let i = if n == 1 || next(5) == 0 { Inst::ret(Val::NONE) } else { Inst::cond_br(Val(0), s, t) };
+                f.push(p, i);
+            }
+            cfg.compute(&f);
+            dom.compute(&cfg);
+            let reach = |without: Option<Block>| {
+                let mut seen = vec![false; n];
+                let mut todo = vec![b[0]];
+                while let Some(p) = todo.pop() {
+                    if Some(p) != without && !std::mem::replace(&mut seen[p.ix()], true) {
+                        f.each_succ(f.term(p), |s| todo.push(s));
+                    }
+                }
+                seen
+            };
+            let all = reach(None);
+            assert_eq!(dom.preorder.len(), all.iter().filter(|&&r| r).count());
+            for &p in &b {
+                let left = reach(Some(p));
+                for &q in &b {
+                    let want = all[p.ix()] && all[q.ix()] && !left[q.ix()];
+                    assert_eq!(dom.dominates(p, q), want, "{p:?} {q:?}");
+                }
+            }
+        }
     }
 
     #[test]

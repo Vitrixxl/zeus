@@ -158,6 +158,15 @@ impl Case {
         if let Some(o) = panicked(why) {
             return Found { owner: o, pass: "crash".into() };
         }
+        // Zeus's own verifier knows best: a pass that leaves invalid IR is at fault whatever comes out in the end.
+        let mut a = self.line(&self.units[unit], &self.dir.join("verify.o"), None);
+        a.push("--verify".into());
+        let t = Run::new(a).limit(120).go().text();
+        if let Some((_, r)) = t.split_once("invalid IR after ") {
+            let r = r.lines().next().unwrap_or("");
+            say!("invalid IR after {r}");
+            return Found { owner: r.split([' ', ':']).next().unwrap_or("?").into(), pass: format!("invalid IR after {}", r.split(':').next().unwrap_or("")) };
+        }
         let none = |owner: &str, pass: &str| Found { owner: owner.into(), pass: pass.into() };
 
         // The pass. `lo` is right, `hi` is wrong.

@@ -10,6 +10,7 @@ mod attrs;
 mod big;
 mod bitcode;
 mod consts;
+mod finish;
 mod fold;
 mod graph;
 mod intrin;

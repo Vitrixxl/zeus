@@ -81,7 +81,7 @@ fn parse_to(c: C, b: &Buffer, out: *mut M, err: Option<*mut *mut c_char>) -> Boo
 
 /// What LLVMWriteBitcode* write: the text form, which every LLVM tool also reads where it reads bitcode.
 fn bitcode(m: M) -> Vec<u8> {
-    crate::pipeline::finish(m);
+    crate::finish::module(m);
     crate::print::module(m, false)
 }
 

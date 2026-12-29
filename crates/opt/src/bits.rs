@@ -73,6 +73,10 @@ impl Bits {
     pub fn tidy(mut self, w: u32) -> Bits {
         let mask = m(w);
         let sign = 1u64 << (w - 1);
+        // Nothing to spread: common for loads, calls and what comes from them.
+        if self.zero | self.one == 0 && self.lo == 0 && self.hi == mask && self.slo == !((mask >> 1) as i64) && self.shi == (mask >> 1) as i64 {
+            return self;
+        }
         for _ in 0..2 {
             self.lo = self.lo.max(self.one);
             self.hi = self.hi.min(!self.zero & mask);
@@ -184,6 +188,14 @@ impl Bits {
 /// Number of bits of the integers `Bits` can describe, `None` for the other types.
 #[inline]
 pub fn width(t: Ty) -> Option<u32> {
+    if t.is_int() {
+        let w = t.0 >> 3;
+        return if w <= 64 { Some(w) } else { None };
+    }
+    if t.is_ptr() { Some(64) } else { width_of_lanes(t) }
+}
+#[inline(never)]
+fn width_of_lanes(t: Ty) -> Option<u32> {
     let s = t.scalar();
     (s.is_int_or_ptr() && s.bits() <= 64).then(|| s.bits())
 }

@@ -119,6 +119,10 @@ impl Libs {
         let (a, b) = (ctx.get_sig(sig), ctx.get_sig(SigId(f.inst(call).c)));
         (sig == SigId(f.inst(call).c) || a.params == b.params && a.ret == b.ret && a.vararg == b.vararg).then_some(l)
     }
+    /// Does this function never call one of the program? `exit` runs what `atexit` was given, `new` a handler.
+    pub fn never_calls_back(&self, s: Sym) -> bool {
+        self.of_sym(s).is_some_and(|l| !matches!(l, Lib::Exit | Lib::New | Lib::NewArray))
+    }
     /// The symbol of a function, when the module names it.
     pub fn sym(&self, l: Lib) -> Option<Sym> {
         self.of.iter().position(|&o| o == Some(l)).map(|n| Sym(n as u32))

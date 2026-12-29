@@ -54,3 +54,21 @@ fn scratch_does_not_show() {
         }
     });
 }
+
+/// The counter that replaces a 32-bit one keeps what is known of it: the loop vectorizer counts iterations from that.
+#[test]
+fn widened_counters_keep_their_flags() {
+    use zeus_ir::{Fl, Op, Ty};
+    let text = include_bytes!("../../../tests/ll/loops_widen_flags.ll");
+    let mut m = zeus_ll::read(text).unwrap();
+    let i = m.funcs.iter().position(|f| m.ctx.name(f.sym) == b"by3").unwrap();
+    let f = &mut m.funcs[i];
+    LoopOpt::default().run(&m.ctx, f, &Target::default(), Phase::Canon);
+    let wide: Vec<_> = f.layout.iter().flat_map(|&b| f.block_insts(b)).map(|v| *f.inst(v)).filter(|i| i.op == Op::Add && i.ty == Ty::I64).collect();
+    assert!(!wide.is_empty() && wide.iter().all(|i| i.flags.has(Fl::NUW | Fl::NSW)), "{}", print_func(&m.ctx, f));
+    let an = zeus_loops::Analyses::new(f);
+    let cx = zeus_loops::Cx { ctx: &m.ctx, f, an: &an };
+    let mut se = zeus_loops::Scev::default();
+    se.reset(f);
+    assert!(se.trip(cx, 0).exact.is_some());
+}

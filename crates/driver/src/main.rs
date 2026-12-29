@@ -89,6 +89,7 @@ fn compile(args: Vec<String>) -> Result<i32, String> {
         } else if a == "--exe" {
             keep.get_or_insert_default().push(b"main".to_vec());
             o.exe = true;
+            o.whole = true;
         } else if let Some(names) = a.strip_prefix("--keep=") {
             keep.get_or_insert_default().extend(names.split(',').map(|n| n.as_bytes().to_vec()));
         } else if a.starts_with('-') && a != "-" {

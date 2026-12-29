@@ -11,6 +11,7 @@ pub mod narrow;
 pub mod order;
 pub mod poly;
 pub mod sched;
+pub mod search;
 pub mod slp;
 pub mod system;
 pub mod version;
@@ -90,13 +91,29 @@ impl Nest {
     }
 
     fn leaf(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
-        let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
-            leaf::why("not lifted");
-            return false;
-        };
+        let exits = g.loops.loops[l as usize].blocks.iter().flat_map(|&b| g.cfg.succs(b)).filter(|&&s| !g.loops.contains(l, s)).count();
+        let lifted = if exits > 1 { None } else { lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) };
+        let Some(mut nest) = lifted else { return self.search(ctx, f, g, cost, l) };
         let Some(plan) = leaf::Leaf { ctx, f, polys: &self.polys, mem, cost }.plan(&mut nest, 0) else { return false };
         let before = f.clone();
         match leaf::emit(ctx, f, &nest, &self.polys, cost.feat, &plan) {
+            Ok(()) => true,
+            Err(what) => undo(f, before, what),
+        }
+    }
+
+    fn search(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, cost: Cost, l: u32) -> bool {
+        let Some(nest) = lift::lift_search(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
+            leaf::why("not lifted");
+            return false;
+        };
+        let Some(plan) = search::plan(ctx, f, &nest, &self.polys, cost) else {
+            leaf::why("not a search that vectors can do");
+            return false;
+        };
+        leaf::why(&format!("search by {} lanes: {:.2} instead of {}", plan.vf, plan.each, plan.scalar));
+        let before = f.clone();
+        match search::emit(ctx, f, &nest, &self.polys, cost, &plan) {
             Ok(()) => true,
             Err(what) => undo(f, before, what),
         }

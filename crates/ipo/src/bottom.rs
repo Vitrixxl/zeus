@@ -33,7 +33,9 @@ const MAX_CALLER: u32 = 250_000;
 /// that only small bodies go in, and past twice that nothing does. Counts what is copied, not what we hope is left of it: code
 /// whose objects stay in memory hardly shrinks.
 const GROWTH: u32 = 3;
-const ROOM: u32 = 2000;
+const ROOM: u32 = 3000;
+/// A large function does not move into its only caller if both make more instructions than that: passes would take too long.
+const MOVED: u32 = 25_000;
 /// All reasons to pay more for a call, together, do not go past that many times the usual limit.
 const MOST: f32 = 2.6;
 /// A body so small that it is hardly more than the call.
@@ -483,7 +485,8 @@ impl<S: Default> Worker<S> {
         if size > MAX_CALLER && s.size > SMALL {
             limit = limit.min(25);
         }
-        let only = p.original && !cold && moves(sh, p.callee) && size < MAX_CALLER;
+        let fits = s.insts < ROOM || f.insts.len() as u32 + s.insts < MOVED;
+        let only = p.original && !cold && moves(sh, p.callee) && size < MAX_CALLER && fits;
         match full {
             Full::Nothing if !only => return None,
             Full::Small if !only && s.size > SMALL => limit = limit.min(25),

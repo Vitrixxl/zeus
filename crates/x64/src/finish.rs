@@ -42,6 +42,8 @@ pub struct Fin {
     pub blocks: Vec<FBlock>,
     /// The final block each edge leads to.
     pub edge_to: Vec<u32>,
+    /// Blocks that nothing reaches any more: not to be written.
+    pub dead: Vec<bool>,
     /// Vregs whose slot is used.
     pub slots: Vec<bool>,
     /// A place to save a register for a moment.
@@ -702,6 +704,96 @@ impl Fin {
         }
         i.imm = 0;
         self.insts.push(i);
+    }
+
+    /// Removes the instructions that do nothing.
+    pub fn squeeze(&mut self) {
+        let mut n = 0;
+        for bl in &mut self.blocks {
+            let first = n;
+            for k in bl.first..bl.end {
+                let i = self.insts[k as usize];
+                if i.op != O::NOP {
+                    self.insts[n as usize] = i;
+                    n += 1;
+                }
+            }
+            (bl.first, bl.end) = (first, n);
+        }
+        self.insts.truncate(n as usize);
+    }
+    /// Copies short ends of the function (returns, jumps to an address) in place of the jumps that lead to them. `framed`: whether
+    /// each block runs with the frame, and how many instructions leaving it takes.
+    pub fn duplicate_ends(&mut self, m: &MFunc, named: &[zeus_ir::Block], framed: impl Fn(usize) -> bool, leave: usize) {
+        let n = self.blocks.len();
+        let mut grown = 0;
+        // Ways into each block.
+        let mut preds = vec![0u32; n];
+        for (b, bl) in self.blocks.iter().enumerate() {
+            match bl.term {
+                Term::End if b < m.blocks.len() => {
+                    (m.blocks[b].succs.0..m.blocks[b].succs.1).for_each(|e| preds[self.edge_to[e as usize] as usize] += 1);
+                }
+                Term::End => {}
+                Term::Jmp => preds[bl.to[0] as usize] += 1,
+                _ => bl.to.iter().filter(|&&t| t != NONE).for_each(|&t| preds[t as usize] += 1),
+            }
+        }
+        self.dead.clear();
+        self.dead.resize(n, false);
+        for b in 0..n {
+            let bl = self.blocks[b];
+            if bl.term != Term::Jmp || self.dead[b] {
+                continue;
+            }
+            // Through blocks with nothing in them.
+            let mut t = bl.to[0] as usize;
+            for _ in 0..4 {
+                let x = &self.blocks[t];
+                if x.first == x.end && x.term == Term::Jmp && x.pad.is_none() && x.to[0] as usize != t {
+                    t = x.to[0] as usize;
+                }
+            }
+            let x = self.blocks[t];
+            let len = (x.end - x.first) as usize;
+            if x.term != Term::End || len == 0 || t == b || x.pad.is_some() || bl.pad.is_some() && bl.first == bl.end {
+                continue;
+            }
+            let last = &self.insts[x.end as usize - 1];
+            let table = self.insts[x.first as usize..x.end as usize].iter().any(|i| i.idx.as_sym().is_some() && i.op == O::LEA);
+            let ok = match last.op {
+                // One less jump on every return.
+                O::RET => len <= 3 && (!framed(t) || leave <= 3),
+                O::TAILCALL => len <= 2 && !framed(t),
+                // The processor also predicts each copy by itself.
+                O::JMPR => len <= 8 && !table && bl.freq >= 0.001 * x.freq,
+                _ => false,
+            };
+            // A block whose only way in is this one follows it anyway.
+            if !ok || grown > 4000 || preds[t] == 1 && bl.to[0] as usize == t {
+                continue;
+            }
+            grown += len;
+            // The new block goes at the end of the array: what is before stays where it is.
+            let first = self.insts.len() as u32;
+            self.insts.extend_from_within(bl.first as usize..bl.end as usize);
+            self.insts.extend_from_within(x.first as usize..x.end as usize);
+            let y = &mut self.blocks[b];
+            (y.first, y.end, y.term) = (first, self.insts.len() as u32, Term::End);
+            // Whatever nothing leads to any more goes (blocks whose address is known stay).
+            let mut u = bl.to[0] as usize;
+            loop {
+                preds[u] -= 1;
+                if preds[u] > 0 || named.iter().any(|b| b.0 == self.blocks[u].ir) || self.blocks[u].pad.is_some() || u == 0 {
+                    break;
+                }
+                self.dead[u] = true;
+                if u == t {
+                    break;
+                }
+                u = self.blocks[u].to[0] as usize;
+            }
+        }
     }
 
     /// Adds the prologues and epilogues where the frame starts and ends to be needed. Returns the state of each block, the new ones

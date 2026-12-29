@@ -256,7 +256,10 @@ impl Out<'_> {
                 debug_assert_eq!(d, a);
                 if i.has(MFl::IMM) {
                     // One byte shorter, and what the flags say does not change but for the carry.
-                    if i.op == O::ADD && i.imm == 128 && !i.has(MFl::FLAGS) {
+                    if i.imm.unsigned_abs() == 1 && matches!(i.op, O::ADD | O::SUB) && !i.has(MFl::FLAGS) {
+                        let up = (i.op == O::ADD) == (i.imm == 1);
+                        self.a.un(if up { Un::Inc } else { Un::Dec }, sz, d);
+                    } else if i.op == O::ADD && i.imm == 128 && !i.has(MFl::FLAGS) {
                         self.a.alu_i(Alu::Sub, sz, d, -128);
                     } else if i.op == O::SUB && i.imm == 128 && !i.has(MFl::FLAGS) {
                         self.a.alu_i(Alu::Add, sz, d, -128);
@@ -292,7 +295,10 @@ impl Out<'_> {
                 if i.has(MFl::LOCK) {
                     self.a.lock();
                 }
-                if i.has(MFl::IMM) {
+                if i.has(MFl::IMM) && i.imm.unsigned_abs() == 1 && matches!(i.op, O::ADDM | O::SUBM) && !i.has(MFl::FLAGS) {
+                    let up = (i.op == O::ADDM) == (i.imm == 1);
+                    self.a.un(if up { Un::Inc } else { Un::Dec }, sz, m);
+                } else if i.has(MFl::IMM) {
                     self.a.alu_i(alu(i.op), sz, m, i.imm);
                 } else {
                     self.a.alu_mr(alu(i.op), sz, m, a);
@@ -884,6 +890,7 @@ impl Emit {
             crate::wrap::plan(m, fin, needs, !under)
         };
         let wrap = wrap.map(|w| fin.wrap(m, w));
+        fin.duplicate_ends(m, &f.addr_taken, |b| wrap.as_ref().is_none_or(|w| w[b]), pushed as usize + (size != 0 && !red_zone) as usize);
         self.place(m, fin);
         fin.edge_to.iter_mut().for_each(|t| *t = self.forward[*t as usize]);
         let labels = a.labels(fin.blocks.len() as u32);
@@ -952,6 +959,10 @@ impl Emit {
                         }
                     } else if t == next {
                         o.a.jcc(cc.inverse(), o.label(e));
+                    } else if e != next && bl.prob < 0.5 {
+                        // Neither follows: the likely one in a single jump.
+                        o.a.jcc(cc.inverse(), o.label(e));
+                        o.a.jmp(o.label(t));
                     } else {
                         o.a.jcc(cc, o.label(t));
                         if e != next {
@@ -1027,7 +1038,7 @@ impl Emit {
         by_source.extend_from_slice(&fin.wrapped);
         by_source.sort_by_key(|x| x.0);
         for b in 0..first_extra {
-            if self.forward[b] != b as u32 && b != 0 {
+            if self.forward[b] != b as u32 && b != 0 || fin.dead[b] {
                 continue;
             }
             self.order.push(b as u32);
@@ -1043,11 +1054,11 @@ impl Emit {
             }
         }
         // What follows an edge block, or a block that was skipped.
-        self.order.extend(late);
+        self.order.extend(late.iter().filter(|&&b| !fin.dead[b as usize]));
         let mut placed = vec![false; n];
         self.order.iter().for_each(|&b| placed[b as usize] = true);
         for b in first_extra..n {
-            if !placed[b] && self.forward[b] == b as u32 {
+            if !placed[b] && self.forward[b] == b as u32 && !fin.dead[b] {
                 self.order.push(b as u32);
             }
         }

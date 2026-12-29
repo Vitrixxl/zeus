@@ -36,5 +36,5 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 ## Tests and measures
 - `crates/loops/tests/`: `go.sh ["-real" | "-canon -unroll -final"]` small programs (builds first), `random.sh SEED COUNT [passes]` random ones, `big.py [--perf] regex...`
   the C programs of corpus/programs.txt. Try both pass lists: `-real` is the compiler's order, the other hides nothing behind `opt`.
-- Compile time, SQLite after SROA, one thread: 700 M instructions (canon 415, unroll 94, final 188), 75 to 95 ms on the loaded machine. Flat profile.
+- Compile time, SQLite after SROA, one thread: 663 M instructions, 323 M cycles. Measured 118 ms at 2.75 GHz (loaded machine); 63 ms if at 5.1 GHz.
 - Not done: strlen/memchr loops, splitting a sum in several when unrolling, checks whose counter moves by a variable step, irreducible cycles.

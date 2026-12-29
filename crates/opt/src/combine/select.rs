@@ -379,6 +379,11 @@ impl Cx<'_> {
                 }
             }
         }
+        if int && vt == ty
+            && let Some(r) = self.clamp(q, t, e, ty)
+        {
+            return Some(r);
+        }
         let zero = fold::splat(self.f, b) == Some(0);
         let ones = fold::splat(self.f, b) == Some(fold::mask(vt.scalar().bits()));
         // Absolute value.
@@ -498,6 +503,51 @@ impl Cx<'_> {
             }
         }
         None
+    }
+
+    /// `x > C ? C : max(x, L)` is `min(max(x, L), C)`, and the like: a clamp whose second test looks at the original value.
+    fn clamp(&mut self, q: &Inst, t: Val, e: Val, ty: Ty) -> R {
+        use Intrinsic::*;
+        let w = ty.scalar().bits();
+        let all = fold::mask(w);
+        let x = q.va();
+        let k = fold::splat(self.f, q.vb())?;
+        // The constant when the test holds, whatever the way it is written.
+        let (p, c, other) = if let Some(c) = fold::splat(self.f, t) {
+            (q.ipred(), c, e)
+        } else {
+            (q.ipred().inverse(), fold::splat(self.f, e)?, t)
+        };
+        let (n, args) = as_intrin(self.f, other)?;
+        if !matches!(n, SMin | SMax | UMin | UMax) || args[0] != x {
+            return None;
+        }
+        let l = fold::splat(self.f, args[1])?;
+        // In the order of the comparison: from the smallest number up.
+        let flip = if p.is_signed() { 1u128 << (w - 1) } else { 0 };
+        let (k, l, c0) = (k ^ flip, l ^ flip, c ^ flip);
+        // As x > k or x < k.
+        let (up, k) = match p {
+            IPred::Sgt | IPred::Ugt => (true, k),
+            IPred::Sge | IPred::Uge if k > 0 => (true, k - 1),
+            IPred::Slt | IPred::Ult => (false, k),
+            IPred::Sle | IPred::Ule if k < all => (false, k + 1),
+            _ => return None,
+        };
+        let want = match (p.is_signed(), up) {
+            (true, true) => (SMax, SMin),
+            (true, false) => (SMin, SMax),
+            (false, true) => (UMax, UMin),
+            (false, false) => (UMin, UMax),
+        };
+        // At the limit itself both arms agree, so the test may include it or not.
+        let limit = if up { k == c0 || k + 1 == c0 } else { k == c0 || k == c0 + 1 };
+        let inside = if up { l <= c0 } else { l >= c0 };
+        if n != want.0 || !limit || !inside {
+            return None;
+        }
+        let c = self.int(ty, c);
+        Some(To::Inst(self.intrin(want.1, ty, &[other, c])))
     }
 
     /// `c ? x op z : y op z`

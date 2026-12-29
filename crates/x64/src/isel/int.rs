@@ -136,6 +136,10 @@ impl Isel<'_> {
             return self.reg(v);
         }
         let d = self.gpr(Size::D);
+        if bits >= 8 && let Some(m) = self.foldable_load(v, bits / 8) {
+            self.emit(MInst::new(O::MOVZX, exact(self.f.ty(v))).d(d).mem(m));
+            return Ok(d);
+        }
         let a = self.reg(v)?;
         self.zext_reg(d, a, bits);
         Ok(d)
@@ -160,6 +164,10 @@ impl Isel<'_> {
             return Ok(d);
         }
         let d = self.gpr(to);
+        if bits >= 8 && let Some(m) = self.foldable_load(v, bits / 8) {
+            self.emit(MInst::new(O::MOVSX, exact(self.f.ty(v))).d(d).mem(m).sz2(to));
+            return Ok(d);
+        }
         let a = self.reg(v)?;
         if bits == 1 {
             self.emit(MInst::new(O::NEG, to).d(d).a(a));

@@ -9,7 +9,7 @@ fn main() {
         let at = args.iter().position(|a| a == n);
         at.map(|i| args.remove(i)).is_some()
     };
-    let (bench, early, dump, flag_r, idle) = (flag("-b"), flag("-e"), flag("-d"), flag("-r"), flag("-z"));
+    let (bench, early, dump, flag_r, idle, per_func) = (flag("-b"), flag("-e"), flag("-d"), flag("-r"), flag("-z"), flag("-t"));
     let mut value = |n: &str| {
         let i = args.iter().position(|a| a == n)?;
         args.remove(i);
@@ -26,17 +26,50 @@ fn main() {
             std::process::exit(2);
         })
     };
+    if per_func {
+        // Where the time goes: the slowest functions, best of 5.
+        let base = read();
+        let mut o = Opt::default();
+        let mut all: Vec<(f64, usize, String)> = Vec::new();
+        for f in &base.funcs {
+            let n: usize = f.layout.iter().map(|&b| f.block_insts(b).count()).sum();
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let mut f = f.clone();
+                let t = Instant::now();
+                o.run(&base.ctx, &mut f, Phase::Main);
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            all.push((best, n, String::from_utf8_lossy(base.ctx.name(f.sym)).into_owned()));
+        }
+        let (t, n) = all.iter().fold((0.0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
+        println!("{:.1} ms, {n} instructions, {:.0} ns each", t * 1e3, t * 1e9 / n as f64);
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (t, n, name) in all.iter().take(25) {
+            println!("{:8.0} us {n:7} instructions {:6.0} ns each  {name}", t * 1e6, t * 1e9 / *n as f64);
+        }
+        return;
+    }
     if flag_r {
         // For `perf`: the passes only, a few times over the cost of reading. `-z` too: without them, to subtract.
         let base = read();
-        for _ in 0..3 {
-            let mut o = Opt::default();
+        let mut o = Opt::default();
+        o.timing = only.is_some();
+        for _ in 0..if only.is_some() { 60 } else { 3 } {
             for f in &base.funcs {
+                if only.as_ref().is_some_and(|o| o.as_bytes() != base.ctx.name(f.sym)) {
+                    continue;
+                }
                 let mut f = f.clone();
                 if !idle {
+                    // With `-p N`: only the first N steps, to know what each one costs.
+                    o.budget = budget;
                     o.run(&base.ctx, &mut f, Phase::Main);
                 }
             }
+        }
+        for (n, t) in &o.times {
+            println!("{:8.2} ms  {n}", t * 1e3 / 60.0);
         }
         return;
     }
@@ -99,6 +132,7 @@ fn main() {
             o.trace = dump;
             if p == phases[0] {
                 o.budget = budget;
+                o.report = true;
             }
             if dump {
                 eprintln!("before {p:?}\n{}", zeus_ir::print_func(&m.ctx, f));

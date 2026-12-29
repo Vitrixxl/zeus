@@ -537,6 +537,8 @@ impl Weave<'_> {
             self.g.dims.pop();
         }
         self.g.close(more);
+        // This code may be under a test that what follows is not under.
+        let mark = self.g.mark();
         self.slots = sunk;
         self.flush(|_| true);
         self.slots.clear();
@@ -568,6 +570,7 @@ impl Weave<'_> {
             }
             outs.push(Sum { val: v[0], ..*x });
         }
+        self.g.forget(mark);
         outs
     }
 

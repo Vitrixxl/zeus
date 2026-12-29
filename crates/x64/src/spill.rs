@@ -8,8 +8,10 @@ use zeus_obj::{Size, V, vec::VFl};
 const DEAD: u32 = u32::MAX;
 /// Distance to a use that is never met.
 const FAR: f32 = 1_000_000.0;
-/// Values met later than this are not used by the loop they cross.
+/// Values met later than this are not used by the loop they cross, when it has registers to spare...
 const NOT_IN_LOOP: f32 = 0.6 * FAR;
+/// ... and when it has not: a value that some turns do without is better brought back where it is used than at every turn.
+const NOT_EVERY_TURN: f32 = 0.15 * FAR;
 
 #[derive(Copy, Clone)]
 struct Edit {
@@ -65,6 +67,11 @@ pub struct Spill {
     out: Vec<MInst>,
     lazy: Vec<bool>,
     pub active: bool,
+    /// Trying: nothing is written into the function.
+    dry: bool,
+    /// What the ends of the blocks held at the first try.
+    tried: Lists,
+    kept: Vec<f32>,
 }
 
 /// One small list of registers per block.
@@ -168,6 +175,12 @@ impl Spill {
         self.cur.resize(nv, DEAD);
         self.stamp.clear();
         self.stamp.resize(nv, NONE);
+        self.start(m);
+    }
+
+    /// Nothing decided yet.
+    fn start(&mut self, m: &MFunc) {
+        let nv = m.vregs.len();
         self.inw.clear();
         self.inw.resize(nv, false);
         self.clean.clear();
@@ -187,6 +200,8 @@ impl Spill {
         self.edge_stores.clear();
         self.has.clear();
         self.has.resize(nv, 0.0);
+        self.kept.clear();
+        self.kept.resize(nv, 0.0);
         self.w[0].clear();
         self.w[1].clear();
     }
@@ -306,8 +321,12 @@ impl Spill {
         }
         let k: [usize; 2] = std::array::from_fn(|x| 16 - count(l.fixed[2 * bl.first as usize], x));
         let mut chosen: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        let again = bl.header && !self.dry && !self.tried.at.is_empty();
+        let turns = if again { self.end_of_turn(m, l, b) } else { 0.0 };
         for x in 0..2 {
             cand.clear();
+            let tight = bl.header && m.loops[bl.lp as usize].room[x] < 0;
+            let used = if tight { NOT_EVERY_TURN } else { NOT_IN_LOOP };
             // Phis first: they are defined here.
             for p in bl.phis.0..bl.phis.1 {
                 let v = m.phis[p as usize].v() as u32;
@@ -330,7 +349,7 @@ impl Spill {
                     }
                     let has = self.has[v as usize];
                     if bl.header {
-                        if d < NOT_IN_LOOP {
+                        if d < used {
                             cand.push((d, v));
                         } else {
                             crossing += 1;
@@ -343,6 +362,17 @@ impl Spill {
                     }
                 }
             }
+            if again {
+                // To hold it at the start of each turn costs a reload on every turn that ends without it; to leave it in memory, one
+                // on every turn that uses it (and for a phi, a store on every turn that computes it).
+                cand.retain(|&(d, v)| {
+                    let used = 1.0 - (d.min(FAR) / FAR).sqrt();
+                    let kept = self.kept[v as usize];
+                    let phi = l.def_block[v as usize] == b as u32;
+                    if std::env::var_os("ZX_H").is_some() { eprintln!("b{b} f{:.1} v{v} d{:.0} used {:.3} kept {:.3} phi{phi} tight{tight}", bl.freq, d, used, kept/turns); }
+                    turns - kept <= used * bl.freq + if phi { kept } else { 0.0 }
+                });
+            }
             cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             let mut keep = k[x];
             if bl.header {
@@ -352,6 +382,9 @@ impl Spill {
                 keep = keep.min(used + allowed);
             }
             chosen[x].extend(cand.iter().take(keep).map(|c| c.1));
+        }
+        if again {
+            self.forget_turn(m, l, b);
         }
         for &e in m.pred_edges(b) {
             let from = m.edges[e as usize].from as usize;
@@ -375,6 +408,45 @@ impl Spill {
                 self.mem_phi[v] = true;
                 self.in_slot[v] = true;
                 self.clean[v] = b as u32;
+            }
+        }
+    }
+
+    /// How often each value was still in its register when a turn of the loop of header `b` ended, at the first try; returns how
+    /// often a turn ends.
+    fn end_of_turn(&mut self, m: &MFunc, l: &Live, b: usize) -> f32 {
+        let mut turns = 0.0;
+        let phis = &m.phis[m.blocks[b].phis.0 as usize..m.blocks[b].phis.1 as usize];
+        for &tag in m.pred_edges(b) {
+            let e = &m.edges[tag as usize];
+            if l.order[e.from as usize] < l.order[b] || l.order[e.from as usize] == NONE {
+                continue;
+            }
+            let f = e.prob * m.blocks[e.from as usize].freq;
+            turns += f;
+            for i in self.tried.at[e.from as usize].0..self.tried.at[e.from as usize].1 {
+                let v = self.tried.all[i as usize] as usize;
+                self.kept[v] += f;
+                self.stamp[v] = tag;
+            }
+            for (p, a) in phis.iter().zip(edge_args(m, e)) {
+                if !a.is_v() || self.stamp[a.v()] == tag || m.vregs[a.v()].remat != 0 {
+                    self.kept[p.v()] += f;
+                }
+            }
+        }
+        turns
+    }
+    fn forget_turn(&mut self, m: &MFunc, l: &Live, b: usize) {
+        for p in &m.phis[m.blocks[b].phis.0 as usize..m.blocks[b].phis.1 as usize] {
+            self.kept[p.v()] = 0.0;
+        }
+        for &e in m.pred_edges(b) {
+            let from = m.edges[e as usize].from as usize;
+            if l.order[from] != NONE {
+                for i in self.tried.at[from].0..self.tried.at[from].1 {
+                    self.kept[self.tried.all[i as usize] as usize] = 0.0;
+                }
             }
         }
     }
@@ -447,7 +519,9 @@ impl Spill {
                     } else {
                         // Straight from memory.
                         let rem = m.vregs[r.v()].remat;
-                        m.extra[k] = if rem != 0 { R::remat(rem - 1).0 } else { R::slot_of(r.v()).0 };
+                        if !self.dry {
+                            m.extra[k] = if rem != 0 { R::remat(rem - 1).0 } else { R::slot_of(r.v()).0 };
+                        }
                         self.in_slot[r.v()] |= rem == 0;
                     }
                 }
@@ -464,7 +538,9 @@ impl Spill {
                     let far = nx[k] == DEAD || full && self.w[x].iter().all(|&o| self.cur[o as usize] <= nx[k]);
                     if far && let Some(swapped) = fold(m, &mut i, k, r) {
                         self.in_slot[r.v()] |= m.vregs[r.v()].remat == 0;
-                        m.insts[n as usize] = i;
+                        if !self.dry {
+                            m.insts[n as usize] = i;
+                        }
                         if swapped {
                             nx.swap(1, 2);
                         }
@@ -562,6 +638,24 @@ impl Spill {
                 self.scan(m, l, b as usize);
             }
         }
+        // With loops, a first try says what their turns end with.
+        self.tried.at.clear();
+        if !m.loops.is_empty() {
+            self.dry = true;
+            self.turn(m, l)?;
+            self.dry = false;
+            std::mem::swap(&mut self.tried, &mut self.exit);
+            self.start(m);
+        }
+        self.turn(m, l)?;
+        self.edges(m, l);
+        self.rewrite(m, l);
+        self.active = true;
+        Ok(())
+    }
+
+    fn turn(&mut self, m: &mut MFunc, l: &Live) -> Result<(), String> {
+        self.stamp.fill(NONE);
         for &b in &l.rpo {
             let b = b as usize;
             self.choose_entry(m, l, b);
@@ -569,9 +663,6 @@ impl Spill {
             self.entry.set(b, w.into_iter());
             self.walk(m, l, b)?;
         }
-        self.edges(m, l);
-        self.rewrite(m, l);
-        self.active = true;
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 //! This crate inside of Zeus's own pipeline, up to text that `llc` can take over: errors of the code generator stay out of the way.
 //!
 //! `nestopt [options] in.{bc,ll} out.ll`
-//! -before: only what runs before this crate. -alone: the input is ready, run nothing else. -none: everything but this crate. -v: say why. -t: time spent here.
+//! -before, -after: only what runs before this crate, or after it. -alone: the input is ready, run nothing else. -none: everything but this crate. -v: say why. -t: time spent here.
 //! -v3, -mattr=+avx2,...: target. -mv: second versions for AVX2. -slp, -loops: only that part. -only=name: one function.
 use std::time::Instant;
 use zeus_ir::{Ctx, Feat, Func, Module, Target};
@@ -16,17 +16,21 @@ struct S {
 
 fn main() {
     let (mut files, mut slp, mut loops, mut time, mut target, mut only) = (Vec::new(), true, true, false, Target::default(), None);
-    let (mut versions, mut alone, mut none, mut only_before) = (false, false, false, false);
+    let (mut versions, mut alone, mut none, mut only_before, mut only_after) = (false, false, false, false, false);
     for a in std::env::args().skip(1) {
         match a.as_str() {
             "-v" => zeus_nest::VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed),
             "-slp" => loops = false,
             "-loops" => slp = false,
-            "-t" => time = true,
+            "-t" => {
+                time = true;
+                QUICK.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             "-mv" => versions = true,
             "-alone" => alone = true,
             "-none" => none = true,
             "-before" => only_before = true,
+            "-after" => only_after = true,
             "-v3" => target.feat = Feat::V3,
             _ if a.starts_with("-mattr=") => target.feat = Feat::NONE.parse(&a[7..]),
             _ if a.starts_with("-only=") => only = Some(a[6..].to_string()),
@@ -35,7 +39,8 @@ fn main() {
     }
     let data = std::fs::read(&files[0]).expect("input");
     let mut m = if zeus_bc::is_bitcode(&data) { zeus_bc::read(&data) } else { zeus_ll::read(&data) }.unwrap_or_else(|e| panic!("{}: {e}", files[0]));
-    if !alone {
+    none |= only_after;
+    if !alone && !only_after {
         before(&mut m, &target);
     }
     if only_before {
@@ -105,7 +110,13 @@ fn after(m: &mut Module, target: &Target) {
     }
 }
 
+/// Timing: no verification.
+static QUICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn check(ctx: &Ctx, f: &Func, step: &str) {
+    if QUICK.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if let Err(e) = zeus_ir::verify_func(ctx, f) {
         eprintln!("{}", zeus_ir::print_func(ctx, f));
         panic!("after {step}, in {}: {e}", String::from_utf8_lossy(ctx.name(f.sym)));

@@ -2,7 +2,7 @@
 //! more of them fit in a register.
 use crate::lift::{Kind, NOR, Nest, OUT, R, outer};
 use zeus_ir::util::Map;
-use zeus_ir::{Fl, Func, Op, Ty};
+use zeus_ir::{Fl, Func, IPred, Intrinsic, Op, Ty};
 
 /// Amount of a shift by a constant.
 fn amount(f: &Func, nest: &Nest, r: R) -> Option<u32> {
@@ -15,7 +15,153 @@ fn amount(f: &Func, nest: &Nest, r: R) -> Option<u32> {
     }
 }
 
+/// Smallest and largest value of each integer node, as signed numbers.
+fn ranges(f: &Func, nest: &Nest, nodes: &[u32]) -> Vec<(i128, i128)> {
+    let full = |ty: Ty| {
+        let b = if ty.is_int() { ty.bits().clamp(1, 64) } else { 64 };
+        (-(1i128 << (b - 1)), (1i128 << (b - 1)) - 1)
+    };
+    let mut out: Vec<(i128, i128)> = nest.nodes.iter().map(|n| full(n.ty)).collect();
+    for &id in nodes {
+        let n = &nest.nodes[id as usize];
+        if n.kind != Kind::Op || !n.ty.is_int() || n.ty.bits() > 64 {
+            continue;
+        }
+        let of = |r: R| -> (i128, i128) {
+            match outer(r) {
+                Some(v) => f.as_sconst(v).map_or_else(|| full(f.ty(v)), |c| (c as i128, c as i128)),
+                None if r == NOR => (0, 0),
+                None => match nest.nodes[r as usize].kind {
+                    Kind::Affine => nest.poly(&nest.nodes[r as usize]).as_const().map_or(out[r as usize], |c| (c as i128, c as i128)),
+                    _ => out[r as usize],
+                },
+            }
+        };
+        let (a, b, c) = (of(n.args[0]), of(n.args[1]), of(n.args[2]));
+        let fixed = (b.0 == b.1).then_some(b.0);
+        let from = || outer(n.args[0]).map_or_else(|| nest.nodes[n.args[0] as usize].ty, |v| f.ty(v)).bits();
+        let pow = |v: i128| (v as u128 + 1).next_power_of_two() as i128 - 1;
+        let r = match n.op {
+            Op::ZExt if a.0 >= 0 => a,
+            Op::ZExt => (0, (1i128 << from()) - 1),
+            Op::SExt | Op::Trunc | Op::Freeze => a,
+            Op::Add => (a.0 + b.0, a.1 + b.1),
+            Op::Sub => (a.0 - b.1, a.1 - b.0),
+            Op::Mul => {
+                let p = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
+                (*p.iter().min().unwrap(), *p.iter().max().unwrap())
+            }
+            Op::And if b.0 >= 0 || a.0 >= 0 => (0, if b.0 >= 0 && a.0 >= 0 { a.1.min(b.1) } else if b.0 >= 0 { b.1 } else { a.1 }),
+            Op::Or | Op::Xor if a.0 >= 0 && b.0 >= 0 => (0, pow(a.1.max(b.1))),
+            Op::LShr if a.0 >= 0 && fixed.is_some_and(|s| (0..64).contains(&s)) => (a.0 >> b.0, a.1 >> b.0),
+            Op::AShr if fixed.is_some_and(|s| (0..64).contains(&s)) => (a.0 >> b.0, a.1 >> b.0),
+            Op::Shl if fixed.is_some_and(|s| (0..32).contains(&s)) => (a.0 << b.0, a.1 << b.0),
+            Op::UDiv | Op::SDiv if a.0 >= 0 && fixed.is_some_and(|d| d > 0) => (a.0 / b.0, a.1 / b.0),
+            Op::URem | Op::SRem if a.0 >= 0 && fixed.is_some_and(|d| d > 0) => (0, a.1.min(b.0 - 1)),
+            Op::Select => (b.0.min(c.0), b.1.max(c.1)),
+            Op::Intrin => match Intrinsic::from(n.sub) {
+                Intrinsic::SMin => (a.0.min(b.0), a.1.min(b.1)),
+                Intrinsic::SMax => (a.0.max(b.0), a.1.max(b.1)),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let all = full(n.ty);
+        if r.0 >= all.0 && r.1 <= all.1 {
+            out[id as usize] = r;
+        }
+    }
+    out
+}
+
+/// Comparisons of widened values are done before widening, and sums cut to the limits of a type are saturating ones.
+fn shorten(f: &Func, nest: &mut Nest, nodes: &[u32]) {
+    let ty_of = |nest: &Nest, r: R| outer(r).map_or_else(|| nest.nodes[r as usize].ty, |v| f.ty(v));
+    let konst = |nest: &Nest, r: R| match outer(r) {
+        Some(v) => f.as_sconst(v),
+        None if r == NOR => None,
+        None => (nest.nodes[r as usize].kind == Kind::Affine).then(|| nest.poly(&nest.nodes[r as usize]).as_const()).flatten(),
+    };
+    let widened = |nest: &Nest, r: R| {
+        let n = nest.node(r)?;
+        (n.kind == Kind::Op && matches!(n.op, Op::ZExt | Op::SExt) && ty_of(nest, n.args[0]).bits() >= 8).then_some((n.op, n.args[0]))
+    };
+    for &id in nodes {
+        let n = nest.nodes[id as usize];
+        if n.kind != Kind::Op {
+            continue;
+        }
+        if n.op == Op::ICmp {
+            let p = IPred::from(n.sub);
+            let Some((op, x)) = widened(nest, n.args[0]) else { continue };
+            let ty = ty_of(nest, x);
+            let y = match (widened(nest, n.args[1]), konst(nest, n.args[1])) {
+                (Some((o, y)), _) if o == op && ty_of(nest, y) == ty => y,
+                (_, Some(c)) => {
+                    let (lo, hi) = if op == Op::ZExt { (0, (1i128 << ty.bits()) - 1) } else { (-(1i128 << (ty.bits() - 1)), (1i128 << (ty.bits() - 1)) - 1) };
+                    if (c as i128) < lo || c as i128 > hi {
+                        continue;
+                    }
+                    nest.constant(ty, c)
+                }
+                _ => continue,
+            };
+            // Zero-extended numbers compare as unsigned; sign-extended ones keep both orders.
+            let p = match (op, p) {
+                (Op::ZExt, IPred::Slt) => IPred::Ult,
+                (Op::ZExt, IPred::Sle) => IPred::Ule,
+                (Op::ZExt, IPred::Sgt) => IPred::Ugt,
+                (Op::ZExt, IPred::Sge) => IPred::Uge,
+                _ => p,
+            };
+            let n = &mut nest.nodes[id as usize];
+            (n.args[0], n.args[1], n.sub) = (x, y, p as u16);
+            continue;
+        }
+        // trunc(clamp(widen a + widen b, limits of the narrow type))
+        if n.op != Op::Trunc || !matches!(n.ty.bits(), 8 | 16) {
+            continue;
+        }
+        let half = 1i64 << (n.ty.bits() - 1);
+        let bound = |nest: &Nest, r: R, i: Intrinsic| {
+            let m = nest.node(r)?;
+            if m.kind != Kind::Op || m.op != Op::Intrin || m.sub != i as u16 {
+                return None;
+            }
+            Some((m.args[0], konst(nest, m.args[1])?))
+        };
+        let (x, lo, hi) = match (bound(nest, n.args[0], Intrinsic::SMin), bound(nest, n.args[0], Intrinsic::SMax)) {
+            (Some((y, hi)), _) => match bound(nest, y, Intrinsic::SMax) {
+                Some((x, lo)) => (x, Some(lo), hi),
+                None => (y, None, hi),
+            },
+            (_, Some((y, lo))) => match bound(nest, y, Intrinsic::SMin) {
+                Some((x, hi)) => (x, Some(lo), hi),
+                None => (y, Some(lo), i64::MAX),
+            },
+            _ => continue,
+        };
+        let Some(s) = nest.node(x).copied().filter(|s| s.kind == Kind::Op && matches!(s.op, Op::Add | Op::Sub) && s.ty.bits() > n.ty.bits()) else {
+            continue;
+        };
+        let (Some((o, a)), Some((q, b))) = (widened(nest, s.args[0]), widened(nest, s.args[1])) else { continue };
+        if o != q || ty_of(nest, a) != n.ty || ty_of(nest, b) != n.ty {
+            continue;
+        }
+        let i = match (o, s.op) {
+            (Op::SExt, op) if lo == Some(-half) && hi == half - 1 => if op == Op::Add { Intrinsic::SAddSat } else { Intrinsic::SSubSat },
+            // Unsigned sums only go over, differences only under.
+            (Op::ZExt, Op::Add) if hi == 2 * half - 1 && lo.is_none_or(|l| l <= 0) => Intrinsic::UAddSat,
+            (Op::ZExt, Op::Sub) if lo == Some(0) && hi >= 2 * half - 1 => Intrinsic::USubSat,
+            _ => continue,
+        };
+        let n = &mut nest.nodes[id as usize];
+        (n.op, n.sub, n.args, n.flags) = (Op::Intrin, i as u16, [a, b, NOR], Fl::NONE);
+    }
+}
+
 pub fn run(f: &Func, nest: &mut Nest, l: u32, nodes: &[u32]) {
+    shorten(f, nest, nodes);
     let is_int = |ty: Ty| ty.is_int() && matches!(ty.bits(), 16 | 32 | 64);
     if !nodes.iter().any(|&n| nest.nodes[n as usize].op == Op::Trunc) {
         return;
@@ -41,6 +187,18 @@ pub fn run(f: &Func, nest: &mut Nest, l: u32, nodes: &[u32]) {
             want(&mut wanted, nest, r, 64);
         }
     }
+    let range = ranges(f, nest, nodes);
+    // Bits that hold every value of this, as an unsigned number.
+    let holds = |r: R| -> Option<u32> {
+        let (lo, hi) = match outer(r) {
+            Some(v) => f.as_sconst(v).map(|c| (c as i128, c as i128))?,
+            None if r == NOR => return None,
+            None if nest.nodes[r as usize].kind == Kind::Affine => nest.poly(&nest.nodes[r as usize]).as_const().map(|c| (c as i128, c as i128))?,
+            None => range[r as usize],
+        };
+        (lo >= 0).then(|| 128 - hi.leading_zeros())
+    };
+    let mut unsigned = vec![false; n];
     // Shifts right need more of what they work on than they give.
     let mut needs = vec![0u32; n];
     let mut movable = vec![false; n];
@@ -85,6 +243,16 @@ pub fn run(f: &Func, nest: &mut Nest, l: u32, nodes: &[u32]) {
             Op::LShr | Op::AShr if shift.is_some_and(|s| s < 16) => {
                 needs[i] = (d + shift.unwrap()).max(16);
                 want(&mut wanted, nest, node.args[0], d + shift.unwrap());
+            }
+            Op::UDiv | Op::URem | Op::SDiv | Op::SRem
+                if holds(node.args[1]).is_some_and(|b| b > 0) && holds(node.args[0]).is_some() && amount(f, nest, node.args[1]).is_some() =>
+            {
+                // Both numbers fit: so does the result.
+                let b = holds(node.args[0]).unwrap().max(holds(node.args[1]).unwrap()).max(d).max(16);
+                needs[i] = b;
+                want(&mut wanted, nest, node.args[0], b);
+                want(&mut wanted, nest, node.args[1], b);
+                unsigned[i] = true;
             }
             Op::Trunc => {
                 want(&mut wanted, nest, node.args[0], d);
@@ -152,8 +320,8 @@ pub fn run(f: &Func, nest: &mut Nest, l: u32, nodes: &[u32]) {
                 if from == node.ty.bits() {
                     forward.insert(id, node.args[0]);
                 } else if from < node.ty.bits() {
-                    // Cannot happen: this many bits were asked for.
-                    debug_assert!(false);
+                    // Fewer bits than it gives are looked at in the end: the others can be anything.
+                    nest.nodes[id as usize].op = Op::ZExt;
                 }
             }
             continue;
@@ -175,6 +343,13 @@ pub fn run(f: &Func, nest: &mut Nest, l: u32, nodes: &[u32]) {
         if changes {
             n.ty = ty;
             n.flags = Fl::NONE;
+            if unsigned[id as usize] {
+                n.op = match n.op {
+                    Op::SDiv => Op::UDiv,
+                    Op::SRem => Op::URem,
+                    op => op,
+                };
+            }
         }
     }
     for r in &mut nest.loops[l as usize].recs {

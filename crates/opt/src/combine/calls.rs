@@ -36,7 +36,8 @@ impl Cx<'_> {
         let mut limit = 16;
         while n != NONE && limit > 0 {
             let w = Val(n);
-            if w != v
+            if self.s.tag[w.ix()] == h as u32
+                && w != v
                 && self.f.op(w) == Op::Call
                 && self.same(v, w)
                 && self.s.mem.before[w.ix()] == ver

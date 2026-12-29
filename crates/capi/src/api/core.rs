@@ -65,16 +65,16 @@ capi! {
     fn LLVMGetTypeByName2(c: C, name: *const c_char) -> T { c.types.named.get(cstr(name)).copied().unwrap_or(T::NULL) }
 
     fn LLVMDumpModule(m: M) {
-        crate::pipeline::finish(m);
+        crate::finish::module(m);
         eprint!("{}", text(&crate::print::module(m, true)));
     }
     fn LLVMPrintModuleToString(m: M) -> *mut c_char {
-        crate::pipeline::finish(m);
+        crate::finish::module(m);
         message(crate::print::module(m, false))
     }
     /// True on failure.
     fn LLVMPrintModuleToFile(m: M, file: *const c_char, err: *mut *mut c_char) -> Bool {
-        crate::pipeline::finish(m);
+        crate::finish::module(m);
         match io::write_file(cstr(file), &crate::print::module(m, false)) {
             Ok(()) => 0,
             Err(e) => {

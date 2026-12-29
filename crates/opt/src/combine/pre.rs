@@ -32,6 +32,10 @@ impl Cx<'_> {
         if i.ty.is_agg() || i.flags.any(Fl::VOLATILE | Fl::INVARIANT) || i.mem().order != Order::NotAtomic {
             return;
         }
+        // Before looking at them one by one.
+        if self.s.cfg.preds(m).len() > 24 {
+            return;
+        }
         let preds: Vec<Block> = {
             let mut l: Vec<Block> = Vec::new();
             for &p in self.s.cfg.preds(m) {

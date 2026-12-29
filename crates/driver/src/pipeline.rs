@@ -23,6 +23,8 @@ pub struct Options {
     pub attrs: String,
     pub pic: bool,
     pub exe: bool,
+    /// Nothing else is in the executable but shared libraries: no object compiled elsewhere can call us or see our variables.
+    pub whole: bool,
     pub threads: usize,
     pub time: bool,
     pub verify: bool,
@@ -45,6 +47,7 @@ impl Default for Options {
             attrs: String::new(),
             pic: true,
             exe: false,
+            whole: false,
             threads: 0,
             time: false,
             verify: false,
@@ -277,7 +280,7 @@ fn optimize(
     guard: &Guard,
     clock: &mut Clock,
 ) -> Result<(), String> {
-    let ipo = zeus_ipo::Options { level: o.level, threads, ..Default::default() };
+    let ipo = zeus_ipo::Options { level: o.level, threads, whole: o.whole, ..Default::default() };
     let early = |ctx: &Ctx, f: &mut Func, s: &mut Scratch| {
         guard.pass(ctx, f, "opt early", |f| {
             s.opt.run(ctx, f, opt::Phase::Early);

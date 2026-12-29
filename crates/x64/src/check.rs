@@ -58,7 +58,7 @@ impl Names<'_> {
     }
     /// A copy, load or store of a slot, or exchange.
     fn step(&mut self, i: &MInst) -> bool {
-        let slot = |i: &MInst| (i.base == R::SLOT && i.has(MFl::MEM)).then_some(32 + i.disp as u32);
+        let slot = |i: &MInst| (i.base == R::SLOT && i.has(MFl::MEM)).then(|| 32 + i.disp as u32);
         match i.op {
             O::COPY => {
                 let n = self.of(place(i.a));

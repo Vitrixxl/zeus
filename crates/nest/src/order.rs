@@ -211,6 +211,17 @@ impl Deps {
             });
         }
         d.subscripts(f, nest, polys, facts);
+        // Pointers of which everything that is accessed can be bounded before the nest.
+        let bounded = |base: u32| {
+            d.refs.iter().filter(|r| r.base == Some(base)).all(|r| {
+                let p = nest.poly(&nest.nodes[r.node as usize]);
+                atom_nodes(nest, polys, p).is_empty() && bounds.extreme(p, true).is_some() && bounds.extreme(p, false).is_some()
+            })
+        };
+        let mut bases: Vec<u32> = d.refs.iter().filter_map(|r| r.base).collect();
+        bases.sort_unstable();
+        bases.dedup();
+        bases.retain(|&b| bounded(b));
         for a in 0..d.refs.len() {
             for b in a..d.refs.len() {
                 let (x, y) = (&d.refs[a], &d.refs[b]);
@@ -224,12 +235,7 @@ impl Deps {
                     if let (Some(p), Some(q)) = (x.base, y.base)
                         && p != q
                     {
-                        // Can both ranges be computed before the nest?
-                        let fine = |r: &MemRef| {
-                            let p = nest.poly(&nest.nodes[r.node as usize]);
-                            atom_nodes(nest, polys, p).is_empty() && bounds.extreme(p, true).is_some() && bounds.extreme(p, false).is_some()
-                        };
-                        if fine(x) && fine(y) {
+                        if bases.contains(&p) && bases.contains(&q) {
                             let pair = (p.min(q), p.max(q));
                             if !d.apart.contains(&pair) {
                                 d.apart.push(pair);

@@ -19,7 +19,7 @@ profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Prof
 ```
 
 - **`Options.whole`**: set it when the module is the whole executable (all code but shared libraries). It lets main's variables become locals
-  and math functions be pure when nothing can read errno. Wrong for a `.o`, a shared library, or if some objects were not bitcode.
+  and math functions be pure when nothing can read errno. Wrong for a `.o`, a shared library, or if some objects were not bitcode. **The driver does not set it yet.**
 - **`native`** (call `link` even for one module): our weak/linkonce definitions of these names become `available_externally` (ODR) or declarations.
 - **A symbol with a body** takes nothing from the libc table: `link` also takes back what the table had put on the direct calls to it.
 - **Block frequency** is `zeus_ir::Freq::new(&Ctx, &Func, &Cfg, &Loops)`: `.of(b)` runs of `b` per call, `.prob(&Cfg, b, i)` of the i-th edge.
@@ -27,6 +27,8 @@ profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Prof
   A pass that gives a function an address it got as an argument must drop its `ARGMEMONLY`, on the calls too.
 - **Alias scopes**: inlining turns `noalias` parameters into scopes, each declared by a `NoAliasScope` where the body starts.
 - **A removed symbol** becomes an unused external declaration: the object writer must not emit symbols nothing refers to.
+- **Growth**: a caller copies in at most 3 times its own instructions (3000 if small), then small bodies only; see the constants of `bottom.rs`.
+- **`Stats.times`**: (step, elapsed ms, ms spent in the three function pipelines over all threads).
 - **Order**: `run` leaves `m.funcs` in the order to emit them, cold ones last. `X.rest`, `X.cold` and `X.specN` are pieces and copies of X.
 - **Debugging**: `cargo run -p zeus-ipo --example ipo -- -whole -internalize -run a.ll b.ll > out.ll` (or any passes, in order); it
   verifies after each pass. `NOOPT=1` turns the function passes off, `TIME=1` prints times.

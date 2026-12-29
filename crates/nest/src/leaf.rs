@@ -18,6 +18,30 @@ pub enum Sort {
     Before,
     /// A counter, noted when a condition held: its last note. Done as a maximum; no note is the smallest number.
     Last,
+    /// Sum of products of 16-bit numbers: one instruction multiplies and adds two by two (pmaddwd).
+    Dot(R, R),
+    /// Sum of bytes, or of distances between bytes: eight by eight (psadbw).
+    Bytes(R, R),
+}
+
+impl Sort {
+    /// Type of the lanes it is added in, and how many iterations each one takes.
+    pub fn lanes(&self, ty: Ty) -> (Ty, u32) {
+        match self {
+            Sort::Dot(..) => (Ty::I32, 2),
+            Sort::Bytes(..) => (Ty::I64, 8),
+            _ => (ty, 1),
+        }
+    }
+    /// Its operands fill registers exactly with that many iterations.
+    fn fits(&self, vf: u32, width: u32) -> bool {
+        let bits = match self {
+            Sort::Dot(..) => vf * 16,
+            Sort::Bytes(..) => vf * 8,
+            _ => return true,
+        };
+        bits == 128 || bits == 256 && width == 256
+    }
 }
 
 /// How the partial results of a recurrence are put together.
@@ -67,7 +91,7 @@ impl Red {
     }
     pub fn latency(&self, ty: Ty) -> i32 {
         match self.op {
-            _ if self.sort != Sort::Sum => 1,
+            _ if matches!(self.sort, Sort::Before | Sort::Last) => 1,
             Op::FAdd | Op::FMul => 4,
             Op::Mul => if ty.bits() == 32 { 8 } else { 4 },
             Op::Intrin if ty.is_float() => 4,
@@ -202,6 +226,68 @@ pub fn reduction(nest: &Nest, l: u32, k: usize, nodes: &[u32]) -> Option<Red> {
         if n.poly != u32::MAX && poly_nodes(nest, n.poly).iter().any(|a| dep.contains_key(a)) {
             return None;
         }
+    }
+    red
+}
+
+/// Sums that have an instruction of their own. Adds the nodes it takes.
+fn special_sum(f: &Func, nest: &mut Nest, l: u32, k: usize, red: Red) -> Red {
+    let rec = &nest.loops[l as usize].recs[k];
+    let (next, node) = (rec.next, rec.node);
+    let Some(n) = nest.node(next).copied() else { return red };
+    if red.op != Op::Add || red.sort != Sort::Sum || n.op != Op::Add || n.ty != Ty::I32 && n.ty != Ty::I64 {
+        return red;
+    }
+    let term = if n.args[0] == node { n.args[1] } else if n.args[1] == node { n.args[0] } else { return red };
+    let ty_of = |nest: &Nest, r: R| crate::lift::outer(r).map_or_else(|| nest.nodes[r as usize].ty, |v| f.ty(v));
+    let varies = |nest: &Nest, r: R| nest.node(r).is_some_and(|n| n.vary >> l & 1 != 0);
+    let Some(t) = nest.node(term).copied().filter(|t| t.kind == Kind::Op) else { return red };
+    let bytes = |nest: &Nest, r: R| {
+        let n = nest.node(r)?;
+        (n.kind == Kind::Op && n.op == Op::ZExt && ty_of(nest, n.args[0]) == Ty::I8).then_some(n.args[0])
+    };
+    // Bytes, and distances between bytes.
+    if let Some(a) = bytes(nest, term) {
+        let zero = nest.constant(Ty::I8, 0);
+        return Red { sort: Sort::Bytes(a, zero), ..red };
+    }
+    let inner = if t.op == Op::ZExt || t.op == Op::SExt { nest.node(t.args[0]).copied().unwrap_or(t) } else { t };
+    if inner.op == Op::Intrin
+        && Intrinsic::from(inner.sub) == Intrinsic::Abs
+        && let Some(d) = nest.node(inner.args[0]).filter(|d| d.kind == Kind::Op && d.op == Op::Sub)
+        && let (Some(a), Some(b)) = (bytes(nest, d.args[0]), bytes(nest, d.args[1]))
+    {
+        return Red { sort: Sort::Bytes(a, b), ..red };
+    }
+    if n.ty != Ty::I32 {
+        return red;
+    }
+    // Products of numbers that fit in 16 bits with their sign.
+    let short = |nest: &mut Nest, r: R| -> Option<R> {
+        let c = match crate::lift::outer(r) {
+            Some(v) => f.as_sconst(v),
+            None => (nest.nodes[r as usize].kind == Kind::Affine).then(|| nest.poly(&nest.nodes[r as usize]).as_const()).flatten(),
+        };
+        if let Some(c) = c {
+            return (i16::MIN as i64..=i16::MAX as i64).contains(&c).then(|| nest.constant(Ty::I16, c));
+        }
+        let n = nest.node(r).copied().filter(|n| n.kind == Kind::Op && matches!(n.op, Op::SExt | Op::ZExt))?;
+        match (n.op, ty_of(nest, n.args[0])) {
+            (Op::SExt, Ty::I16) => Some(n.args[0]),
+            (_, Ty::I8) => {
+                nest.nodes.push(crate::lift::Node { ty: Ty::I16, flags: Fl::NONE, ..n });
+                Some(nest.nodes.len() as u32 - 1)
+            }
+            _ => None,
+        }
+    };
+    if t.op == Op::Mul && (varies(nest, t.args[0]) || varies(nest, t.args[1])) {
+        if let (Some(a), Some(b)) = (short(nest, t.args[0]), short(nest, t.args[1])) {
+            return Red { sort: Sort::Dot(a, b), ..red };
+        }
+    } else if t.op == Op::SExt && ty_of(nest, t.args[0]) == Ty::I16 {
+        let one = nest.constant(Ty::I16, 1);
+        return Red { sort: Sort::Dot(t.args[0], one), ..red };
     }
     red
 }
@@ -342,6 +428,7 @@ impl Leaf<'_> {
             }
         }
         let most = nest.loops[l as usize].trip.exact.map(|n| n as i64);
+        self.merge_arms(nest, l, &mut nodes, most);
         if reds.iter().any(|r| r.sort == Sort::Before) && !self.bring_forward(nest, l, &reds, &mut nodes, most) {
             why("a value carried to the next iteration is made too late");
             return None;
@@ -353,7 +440,6 @@ impl Leaf<'_> {
         // Dependences.
         let mut width = i64::MAX;
         let mut checks: Vec<(usize, usize)> = Vec::new();
-        let mut flows: Vec<i64> = Vec::new();
         for (j, b) in accs.iter().enumerate() {
             for (i, a) in accs[..j].iter().enumerate() {
                 if !a.write && !b.write {
@@ -363,7 +449,6 @@ impl Leaf<'_> {
                     Pair::Free => {}
                     Pair::Under(k) => {
                         width = width.min(k);
-                        flows.push(k);
                     }
                     Pair::Check => checks.push((i, j)),
                     Pair::No => {
@@ -404,8 +489,11 @@ impl Leaf<'_> {
         }
         let accs = accesses(self.f, nest, self.polys, l, &nodes);
         let scalar = self.scalar_cost(nest, l, &nodes, &reds);
-        self.masked_sums(nest, l, &nodes, &reds);
         crate::narrow::run(self.f, nest, l, &nodes);
+        self.masked_sums(nest, l, &nodes, &reds);
+        for k in 0..reds.len() {
+            reds[k] = special_sum(self.f, nest, l, k, reds[k]);
+        }
 
         for &(i, j) in &checks {
             if [i, j].iter().any(|&k| accs[k].coef.as_ref().and_then(|c| c.as_const()).is_none()) {
@@ -420,16 +508,15 @@ impl Leaf<'_> {
         let mut best_cost = i32::MAX;
         let mut vf = 2;
         while vf <= self.cost.width() / small && vf as i64 <= width && nest.loops[l as usize].trip.exact.is_none_or(|n| n >= vf as u64) {
-            // A vector read across two vectors just written waits for both to reach the cache.
-            if flows.iter().any(|&k| k % vf as i64 != 0 && k / (vf as i64) < 8) {
-                break;
-            }
             let mut p = Plan {
                 l,
                 vf,
                 uf: 1,
                 tail: 0,
-                reds: reds.clone(),
+                reds: reds
+                    .iter()
+                    .map(|r| if r.sort.fits(vf, self.cost.width()) { *r } else { Red { sort: Sort::Sum, ..*r } })
+                    .collect(),
                 ways: Map::default(),
                 groups: Vec::new(),
                 checks: Vec::new(),
@@ -441,7 +528,7 @@ impl Leaf<'_> {
             };
             self.arrange(nest, &accs, &checks, &mut p, width);
             self.mark(nest, &accs, &mut p);
-            let c = self.vector_cost(nest, &p);
+            let c = self.vector_cost(nest, &p).saturating_add(waits(&accs, vf));
             if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
                 eprintln!("  nest: {vf} lanes cost {c}, scalar {scalar} (x{vf} = {})", scalar * vf as i32);
             }
@@ -480,7 +567,7 @@ impl Leaf<'_> {
         p.uf = uf;
         p.tail = if uf > 1 {
             p.vf
-        } else if p.vf >= 16 {
+        } else if p.vf >= 16 && p.reds.iter().all(|r| !matches!(r.sort, Sort::Dot(..) | Sort::Bytes(..))) {
             p.vf / 2
         } else {
             0
@@ -586,6 +673,69 @@ impl Leaf<'_> {
         Some(near.chain(far.into_iter().map(|(a, b)| Check::Far(spans[a].clone(), spans[b].clone()))).collect())
     }
 
+    /// Stores to one place on both sides of a condition are one store of a chosen value.
+    fn merge_arms(&mut self, nest: &mut Nest, l: u32, nodes: &mut Vec<u32>, most: Option<i64>) {
+        // A predicate as (what was known already, the condition, negated).
+        let split = |nest: &Nest, p: R| {
+            let made = |r: R, op: Op| nest.node(r).filter(|n| n.kind == Kind::Op && n.op == op && n.src.is_none()).copied();
+            let (around, mut c) = made(p, Op::And).map_or((NOR, p), |n| (n.args[0], n.args[1]));
+            let mut not = false;
+            for _ in 0..3 {
+                if let Some(n) = made(c, Op::Freeze) {
+                    c = n.args[0];
+                } else if let Some(n) = made(c, Op::Xor) {
+                    (c, not) = (n.args[0], !not);
+                }
+            }
+            (around, c, not)
+        };
+        let mut j = 0;
+        while j < nodes.len() {
+            let b = nest.nodes[nodes[j] as usize];
+            if b.kind == Kind::Store && b.pred != NOR {
+                let (rb, cb, nb) = split(nest, b.pred);
+                let twin = (0..j).rev().find(|&i| {
+                    let a = &nest.nodes[nodes[i] as usize];
+                    a.kind == Kind::Store && a.pred != NOR && a.ty == b.ty && nest.poly(a) == nest.poly(&b) && {
+                        let (ra, ca, na) = split(nest, a.pred);
+                        ra == rb && ca == cb && na != nb
+                    }
+                });
+                if let Some(i) = twin {
+                    // The first one moves down to the second one: nothing in between may touch that place.
+                    let accs = accesses(self.f, nest, self.polys, l, &nodes[i..j]);
+                    let clear = accs[1..].iter().all(|x| crate::dep::apart(self.ctx, self.f, self.mem, nest.scoped, most, &accs[0], x));
+                    if clear {
+                        let a = nest.nodes[nodes[i] as usize];
+                        let args = if nb { [cb, a.args[0], b.args[0]] } else { [cb, b.args[0], a.args[0]] };
+                        let vary = args.iter().fold(0, |m, &r| m | nest.node(r).map_or(0, |n| n.vary));
+                        nest.nodes.push(crate::lift::Node {
+                            kind: Kind::Op,
+                            op: Op::Select,
+                            flags: Fl::NONE,
+                            sub: 0,
+                            args,
+                            vary,
+                            pred: NOR,
+                            poly: u32::MAX,
+                            ..b
+                        });
+                        let pick = nest.nodes.len() as u32 - 1;
+                        let at = nodes[j];
+                        nest.nodes[at as usize].args[0] = pick;
+                        nest.nodes[at as usize].pred = rb;
+                        nodes.insert(j, pick);
+                        // Gone: a value nobody asks for.
+                        let first = nodes.remove(i);
+                        let n = &mut nest.nodes[first as usize];
+                        (n.kind, n.op, n.args, n.pred, n.poly) = (Kind::Op, Op::Nop, [NOR; 3], NOR, u32::MAX);
+                    }
+                }
+            }
+            j += 1;
+        }
+    }
+
     /// A value carried to the next iteration is wanted there as soon as the group of iterations begins: what it is loaded from comes
     /// first, if no store before it could change that.
     fn bring_forward(&mut self, nest: &Nest, l: u32, reds: &[Red], nodes: &mut Vec<u32>, most: Option<i64>) -> bool {
@@ -630,6 +780,7 @@ impl Leaf<'_> {
     /// Chooses how each access is made.
     fn arrange(&mut self, nest: &Nest, accs: &[Acc], checks: &[(usize, usize)], p: &mut Plan, width: i64) {
         let bit = 1u32 << p.l;
+        let most = nest.loops[p.l as usize].trip.exact.map(|n| n as i64);
         let mut open: Vec<(Vec<usize>, i64)> = Vec::new();
         for (i, a) in accs.iter().enumerate() {
             let n = &nest.nodes[a.node as usize];
@@ -689,8 +840,7 @@ impl Leaf<'_> {
                             none &= first_hit(c, d, a.size, b.size).is_none_or(|t| t >= width.min(1 << 20));
                             none
                         }
-                        (None, ..) => self.mem.distinct(self.ctx, self.f, a.ptr, b.ptr) || !crate::dep::may_overlap(self.ctx, self.f, nest.scoped, a.src, b.src),
-                        _ => false,
+                        _ => crate::dep::apart(self.ctx, self.f, self.mem, nest.scoped, most, a, b),
                     };
                     if !clear {
                         continue 'group;
@@ -854,8 +1004,11 @@ impl Leaf<'_> {
                 }
             }
         }
-        for r in &nest.loops[p.l as usize].recs {
-            todo.push((r.next, VECTOR));
+        for (r, red) in nest.loops[p.l as usize].recs.iter().zip(&p.reds) {
+            match red.sort {
+                Sort::Dot(a, b) | Sort::Bytes(a, b) => todo.extend([(a, VECTOR), (b, VECTOR)]),
+                _ => todo.push((r.next, VECTOR)),
+            }
         }
         for v in &nest.lives {
             if v.last && nest.node(v.node).is_some_and(|n| n.kind != Kind::Affine) {
@@ -921,9 +1074,10 @@ impl Leaf<'_> {
         let from = if n.op == Op::Intrin || n.args[0] == NOR { n.ty } else { ty_of(n.args[0]) };
         let arg = match n.args[1] {
             NOR => Arg::Any,
-            a => match crate::lift::outer(a) {
-                Some(v) => self.f.as_iconst(v).map_or(Arg::Uniform, Arg::Splat),
-                None => Arg::Any,
+            a => match (crate::lift::outer(a), nest.node(a)) {
+                (Some(v), _) => self.f.as_iconst(v).map_or(Arg::Uniform, Arg::Splat),
+                (_, Some(x)) if x.kind == Kind::Affine => nest.poly(x).as_const().map_or(Arg::Any, |c| Arg::Splat(c as u64)),
+                _ => Arg::Any,
             },
         };
         Shape { op: n.op, sub: n.sub, ty: n.ty, from, n: lanes, arg }
@@ -952,6 +1106,9 @@ impl Leaf<'_> {
             }
         }
         for (r, x) in p.reds.iter().zip(&nest.loops[p.l as usize].recs) {
+            if matches!(r.sort, Sort::Dot(..) | Sort::Bytes(..)) {
+                c += 4;
+            }
             if r.sort == Sort::Before {
                 c += self.cost.shuffle2(nest.nodes[x.node as usize].ty, vf).min(4 * self.cost.regs(nest.nodes[x.node as usize].ty, vf));
             }
@@ -1061,6 +1218,27 @@ impl Leaf<'_> {
             .max()
             .unwrap_or(32)
     }
+}
+
+/// A vector read across two vectors written shortly before waits for both to reach the cache: some fifteen cycles, of which other work
+/// hides a part.
+fn waits(accs: &[Acc], vf: u32) -> i32 {
+    let mut total = 0;
+    for (j, l) in accs.iter().enumerate().filter(|a| !a.1.write) {
+        let stall = accs.iter().enumerate().filter(|a| a.1.write).any(|(i, s)| {
+            let row = |a: &Acc| a.coef.as_ref().and_then(|c| c.as_const()) == Some(a.size);
+            let (true, true, Some(d)) = (row(l), row(s), l.rest.distance(&s.rest)) else { return false };
+            // In elements; vectors of the store made a few turns before, or earlier in this one.
+            let (d, n) = (d.div_euclid(s.size), vf as i64);
+            let newest = d.div_euclid(n) + (d.rem_euclid(n) != 0) as i64;
+            let last = if i < j { 0 } else { -1 };
+            d.rem_euclid(n) != 0 && newest - 1 <= last && newest >= -6
+        });
+        if stall {
+            total += 80;
+        }
+    }
+    total
 }
 
 // ---- output ----
@@ -1382,7 +1560,9 @@ fn stage(g: &mut Gen, nest: &Nest, p: &Plan, vf: u32, uf: u32, start: Val, end: 
     let mut firsts: Vec<Vec<Val>> = Vec::new();
     for (k, r) in p.reds.iter().enumerate() {
         let ty = g.f.ty(inits[k]);
-        let vt = g.vty(ty);
+        let (ty, by) = r.sort.lanes(ty);
+        let vt = Ty::vec(vf / by, ty).unwrap();
+        let init = if g.f.ty(inits[k]).bits() < ty.bits() { g.here(Inst::un(Op::ZExt, ty, inits[k])) } else { inits[k] };
         if r.sort == Sort::Before {
             // Only the last lane counts.
             let (none, lane) = (g.f.poison(vt), g.f.iconst(Ty::I32, vf as u64 - 1));
@@ -1391,9 +1571,9 @@ fn stage(g: &mut Gen, nest: &Nest, p: &Plan, vf: u32, uf: u32, start: Val, end: 
         }
         let v = match r.neutral(g.f, ty) {
             Some(z) => {
-                let zeros = const_vector(g.f, vt, &vec![z; vf as usize]);
+                let zeros = const_vector(g.f, vt, &vec![z; (vf / by) as usize]);
                 let lane = g.f.iconst(Ty::I32, 0);
-                let first = if inits[k] == z || r.sort == Sort::Last { zeros } else { g.here(Inst::new(Op::InsertElt, vt, zeros.0, inits[k].0, lane.0)) };
+                let first = if inits[k] == z || r.sort == Sort::Last { zeros } else { g.here(Inst::new(Op::InsertElt, vt, zeros.0, init.0, lane.0)) };
                 (0..uf).map(|u| if u == 0 { first } else { zeros }).collect()
             }
             None => {
@@ -1429,7 +1609,10 @@ fn stage(g: &mut Gen, nest: &Nest, p: &Plan, vf: u32, uf: u32, start: Val, end: 
     }
     let mut nexts: Vec<Vec<Val>> = Vec::new();
     for (k, r) in recs.iter().enumerate() {
-        let mut v: Vec<Val> = parts.iter().map(|&c| g.vector(r.next, c)).collect();
+        let mut v: Vec<Val> = match p.reds[k].sort {
+            Sort::Dot(a, b) | Sort::Bytes(a, b) => (0..uf as usize).map(|u| special(g, p.reds[k].sort, phis[k][u], a, b, parts[u])).collect(),
+            _ => parts.iter().map(|&c| g.vector(r.next, c)).collect(),
+        };
         if p.reds[k].sort == Sort::Before {
             v = vec![v[uf as usize - 1]];
         }
@@ -1465,6 +1648,10 @@ fn stage(g: &mut Gen, nest: &Nest, p: &Plan, vf: u32, uf: u32, start: Val, end: 
             continue;
         }
         let mut x = across(g, r, v[0]);
+        let ty = g.f.ty(inits[k]);
+        if g.f.ty(x).bits() > ty.bits() {
+            x = g.here(Inst::un(Op::Trunc, ty, x));
+        }
         if r.sort == Sort::Last {
             // Nothing noted: what it was before.
             let ty = g.f.ty(x);
@@ -1487,6 +1674,23 @@ fn stage(g: &mut Gen, nest: &Nest, p: &Plan, vf: u32, uf: u32, start: Val, end: 
     (out, last)
 }
 
+/// `sum` and the terms of one group of iterations, by an instruction made for it.
+fn special(g: &mut Gen, sort: Sort, sum: Val, a: R, b: R, c: Copy4) -> Val {
+    use Intrinsic::*;
+    let (x, y) = (g.vector(a, c), g.vector(b, c));
+    let wide = g.f.ty(x).bits() == 256;
+    let i = match (sort, wide) {
+        (Sort::Dot(..), false) => X86Pmaddwd128,
+        (Sort::Dot(..), true) => X86Pmaddwd256,
+        (_, false) => X86Psadbw128,
+        (_, true) => X86Psadbw256,
+    };
+    let ty = g.f.ty(sum);
+    let args = g.f.add_extra_vals(&[x, y]);
+    let t = g.here(Inst { sub: i as u16, ..Inst::new(Op::Intrin, ty, args, 2, 0) });
+    g.here(Inst::bin(Op::Add, ty, sum, t))
+}
+
 pub fn combine(g: &mut Gen, r: &Red, a: Val, b: Val) -> Val {
     let ty = g.f.ty(a);
     if r.op == Op::Intrin {
@@ -1504,6 +1708,14 @@ pub fn across(g: &mut Gen, r: &Red, v: Val) -> Val {
     }
     let at = g.f.add_extra_vals(&args);
     g.here(Inst { sub: r.across() as u16, ..Inst::new(Op::Intrin, ty, at, args.len() as u32, 0) }.with(r.flags))
+}
+
+/// Cost of an operation on `vf` lanes.
+pub fn accesses_of(f: &Func, nest: &Nest, cost: Cost, n: &crate::lift::Node, vf: u32) -> i32 {
+    let mut mem = Mem::default();
+    let polys = Polys::default();
+    let l = Leaf { ctx: &Ctx::default(), f, polys: &polys, mem: &mut mem, cost };
+    l.op_cost(nest, n, vf)
 }
 
 /// Atoms of a polynomial that are nodes of the nest.

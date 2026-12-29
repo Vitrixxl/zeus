@@ -174,10 +174,11 @@ pub fn split_off(m: &mut Module, found: &[(usize, Vec<Block>)]) -> Changed {
     out
 }
 
-/// Values made outside of a loop and used in there, constants left out; and values it makes that are used after it.
-fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> Option<(Vec<Val>, Vec<Val>)> {
+/// Values made outside of a loop and used in there, constants left out; values it makes that are used after it; and those of the outside that
+/// are better made again: a widened number says how small it is, a 64-bit parameter does not.
+fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> Option<(Vec<Val>, Vec<Val>, Vec<Val>)> {
     let inner = |v: Val| !f.block_of(v).is_none() && blocks.contains(&f.block_of(v));
-    let (mut ins, mut outs) = (Vec::new(), Vec::new());
+    let (mut ins, mut outs, mut again) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = vec![false; f.insts.len()];
     let mut set = vec![false; f.blocks.len()];
     blocks.iter().for_each(|b| set[b.ix()] = true);
@@ -186,7 +187,15 @@ fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> 
             if set[b.ix()] {
                 f.each_operand(v, |o| {
                     if !f.op(o).is_const() && !inner(o) && !std::mem::replace(&mut seen[o.ix()], true) {
-                        ins.push(o);
+                        let x = f.inst(o).va();
+                        if matches!(f.op(o), Op::ZExt | Op::SExt) && !f.op(x).is_const() && !f.ty(x).is_vec() && f.ty(x) != Ty::I1 {
+                            again.push(o);
+                            if !std::mem::replace(&mut seen[x.ix()], true) {
+                                ins.push(x);
+                            }
+                        } else {
+                            ins.push(o);
+                        }
                     }
                 });
             } else if f.op(v) == Op::Phi {
@@ -224,7 +233,7 @@ fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> 
         let t = f.ty(v);
         !t.is_agg() && !t.is_void() && t.bits() <= 256 && t.scalar() != Ty::I1 || t == Ty::I1
     });
-    (ok && ins.len() <= 24 && outs.len() <= 12).then_some((ins, outs))
+    (ok && ins.len() <= 24 && outs.len() <= 12).then_some((ins, outs, again))
 }
 
 fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -> Option<()> {
@@ -252,7 +261,7 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -
         b.sort_unstable_by_key(|b| cfg.order[b.ix()]);
         b
     };
-    let (ins, outs) = crossing(f, &cfg, &blocks, &exits)?;
+    let (ins, outs, again) = crossing(f, &cfg, &blocks, &exits)?;
     // Values also live in the first version after the loop: one place where both meet, or phis there already.
     let from = *cfg.preds(header).iter().find(|p| !blocks.contains(p))?;
 
@@ -316,7 +325,7 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -
     g.attrs = fattrs;
     g.alias = f.alias.clone();
     g.nscopes = f.nscopes;
-    copy_loop(f, &mut g, &cfg, &dom, &blocks, from, header, &ins, &outs, &exits, ptrs);
+    copy_loop(f, &mut g, &cfg, &dom, &blocks, from, header, &ins, &again, &outs, &exits, ptrs);
     m.funcs.push(g);
 
     // The call.
@@ -437,6 +446,7 @@ fn copy_loop(
     from: Block,
     header: Block,
     ins: &[Val],
+    again: &[Val],
     outs: &[Val],
     exits: &[(Block, Block)],
     ptrs: usize,
@@ -446,6 +456,12 @@ fn copy_loop(
         vals.insert(v, Val(i as u32));
     }
     let entry = g.add_block();
+    for &v in again {
+        let i = *f.inst(v);
+        let x = vals[&i.va()];
+        let n = g.push(entry, Inst { a: x.0, ..i });
+        vals.insert(v, n);
+    }
     let mut place: Map<Block, Block> = Map::default();
     place.insert(from, entry);
     for &b in blocks {

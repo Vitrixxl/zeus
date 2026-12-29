@@ -119,16 +119,15 @@ pub struct Printer {
     debug: bool,
     /// For our own reader: numbers instead of the names of local values, no comment, no debug information.
     short: bool,
+    /// No definition may be dropped: those nobody else could see are printed as external.
+    open: bool,
+    /// The numbers of another function, for tables of its blocks.
+    foreign: (V, Map<V, u32>),
+    /// The only function whose body is printed, and what it uses.
+    only: Option<(V, Set<V>)>,
     kinds: C,
 }
 
-/// Number of a value in its own function, when it is not the one being printed.
-fn foreign_slot(v: V) -> Option<u32> {
-    let f = v.function().some()?;
-    let mut p = Printer::new(v.ctx());
-    p.function(f);
-    p.locals.get(&v).copied()
-}
 
 /// Collects struct types in the order LLVM finds them.
 struct TypeFinder {
@@ -242,6 +241,9 @@ impl Printer {
             group_list: Vec::new(),
             debug: false,
             short: false,
+            open: false,
+            foreign: (V::NULL, Map::default()),
+            only: None,
             kinds: c,
         }
     }
@@ -272,6 +274,17 @@ impl Printer {
             p.group(&f.glob().attrs.func);
         }
         p
+    }
+    /// Number of a value in its own function, when it is not the one being printed.
+    fn foreign_slot(&mut self, v: V) -> Option<u32> {
+        let f = v.function().some()?;
+        if self.foreign.0 != f {
+            let mut p = Printer::new(self.kinds);
+            p.short = self.short;
+            p.function(f);
+            self.foreign = (f, p.locals);
+        }
+        self.foreign.1.get(&v).copied()
     }
     fn shows(short: bool, n: &NamedMd) -> bool {
         !short || !n.name.bytes().starts_with(b"llvm.dbg.")
@@ -517,7 +530,7 @@ impl Printer {
                 if !v.name.is_empty() && !self.short {
                     self.s("%");
                     name(&mut self.out, v.name.bytes());
-                } else if let Some(n) = self.locals.get(&v).copied().or_else(|| foreign_slot(v)) {
+                } else if let Some(n) = self.locals.get(&v).copied().or_else(|| self.foreign_slot(v)) {
                     w!(self.out, "%{n}");
                 } else {
                     self.s("<badref>");
@@ -1125,9 +1138,31 @@ impl Printer {
 
     // ---- globals ----
 
+    /// Defined in the module, but declared in this text.
+    fn elsewhere(&self, g: V) -> bool {
+        self.only.as_ref().is_some_and(|(f, _)| {
+            *f != g
+                && match g.kind {
+                    vk::FUNC => !g.glob().first.is_null(),
+                    // Other functions may write a variable; a constant stays what it is.
+                    vk::GLOBAL => g.nops > 0 && !g.glob().constant,
+                    _ => true,
+                }
+        })
+    }
+    fn needs(&self, g: V) -> bool {
+        self.only.as_ref().is_none_or(|(_, s)| s.contains(&g))
+    }
     fn global_head(&mut self, g: V) {
         let x = g.glob();
-        self.s(LINKAGE[x.linkage as usize]);
+        if !self.elsewhere(g) {
+            self.s(LINKAGE[match x.linkage {
+                2 if self.open => 5,
+                3 | 4 if self.open => 6,
+                8 | 9 if self.open => 0,
+                n => n as usize,
+            }]);
+        }
         let implied = matches!(x.linkage, 8 | 9 | 15 | 16) || x.visibility != 0 && x.linkage != 12;
         if x.dso_local && !implied {
             self.s("dso_local ");
@@ -1156,11 +1191,21 @@ impl Printer {
         let x = g.glob();
         self.operand(g, false);
         self.s(" = ");
-        if g.kind == vk::GLOBAL && g.nops == 0 && x.linkage == 0 {
+        let elsewhere = self.elsewhere(g);
+        if elsewhere || g.kind == vk::GLOBAL && g.nops == 0 && x.linkage == 0 {
             self.s("external ");
         }
         self.global_head(g);
         self.tls_unnamed(g);
+        if elsewhere {
+            if g.ty.n != 0 {
+                w!(self.out, "addrspace({}) ", g.ty.n);
+            }
+            self.s("global ");
+            // An alias can stand for a function, which no variable can hold.
+            if x.ty.kind == tk::FUNC { self.s("i8") } else { self.ty(x.ty) }
+            return self.align(g);
+        }
         if g.kind != vk::GLOBAL {
             self.s(if g.kind == vk::ALIAS { "alias " } else { "ifunc " });
             self.ty(x.ty);
@@ -1203,7 +1248,8 @@ impl Printer {
     }
     pub fn func(&mut self, f: V) {
         let x = f.glob();
-        let decl = x.first.is_null();
+        let elsewhere = self.elsewhere(f);
+        let decl = x.first.is_null() || elsewhere;
         let shown: Vec<A> = x.attrs.func.iter().copied().filter(|a| a.kind != STRING).collect();
         if !shown.is_empty() && !self.short {
             self.s("; Function Attrs: ");
@@ -1213,10 +1259,14 @@ impl Printer {
         if f.name.bytes().starts_with(b"llvm.") && x.intrinsic == 0 {
             self.s("; Unknown intrinsic\n");
         }
-        self.function(f);
+        if !elsewhere {
+            self.function(f);
+        }
         if decl {
             self.s("declare");
-            self.attachments(f, " ");
+            if !elsewhere {
+                self.attachments(f, " ");
+            }
             self.s(" ");
         } else {
             self.s("define ");
@@ -1262,6 +1312,9 @@ impl Printer {
         if !x.attrs.func.is_empty() {
             let n = self.group(&x.attrs.func);
             w!(self.out, " #{n}");
+        }
+        if elsewhere {
+            return self.s("\n");
         }
         if !x.section.is_empty() {
             self.s(" section ");
@@ -1313,7 +1366,7 @@ impl Printer {
                 self.s("\"\n");
             }
         }
-        if !m.asm.is_empty() {
+        if !m.asm.is_empty() && self.only.is_none() {
             self.s("\n");
             for (target, text) in &m.asm {
                 self.s("module asm");
@@ -1360,12 +1413,12 @@ impl Printer {
             if !l.first.is_null() {
                 self.s("\n");
             }
-            for g in l.iter() {
+            for g in l.iter().filter(|&g| self.needs(g)).collect::<Vec<_>>() {
                 self.global(g);
                 self.s("\n");
             }
         }
-        for f in m.funcs.iter() {
+        for f in m.funcs.iter().filter(|&f| self.needs(f)).collect::<Vec<_>>() {
             self.s("\n");
             self.func(f);
         }
@@ -1413,9 +1466,39 @@ pub fn module(m: M, debug: bool) -> Vec<u8> {
     p.out
 }
 
-/// For our own reader.
-pub fn short(m: M) -> Vec<u8> {
+/// For our own reader. `open`: no definition may be dropped.
+pub fn short(m: M, open: bool) -> Vec<u8> {
     let mut p = Printer::of(m, true);
+    p.open = open;
+    p.whole(m);
+    p.out
+}
+/// For our own reader: one function, and declarations of what it uses.
+pub fn short_one(f: V) -> Vec<u8> {
+    let m = f.module();
+    let mut p = Printer::of(m, true);
+    let mut needed: Set<V> = Set::default();
+    let mut work: Vec<V> = f.operands().collect();
+    f.blocks().flat_map(|b| b.insts()).for_each(|i| work.extend(i.operands()));
+    needed.insert(f);
+    let mut seen: Set<V> = Set::default();
+    while let Some(v) = work.pop() {
+        if v.is_null() {
+            continue;
+        }
+        if v.is_global() {
+            if needed.insert(v) && v.kind == vk::GLOBAL && v.glob().constant {
+                work.extend(v.operands());
+            }
+        } else if let X::Md(m) = v.x {
+            if let MX::Val(v) = m.x {
+                work.push(v);
+            }
+        } else if v.is_const() && seen.insert(v) {
+            work.extend(v.operands());
+        }
+    }
+    (p.open, p.only) = (true, Some((f, needed)));
     p.whole(m);
     p.out
 }

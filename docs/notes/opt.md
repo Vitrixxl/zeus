@@ -48,6 +48,7 @@ Rules for callers: a `Val` keeps its meaning over these passes only if it is sti
 - Ordered atomics in `Alias::mod_ref`: fixed at 13:56, own bytes included (`alias_ordered_own_bytes.ll`). Workarounds can go.
 - Shuffles made by `nest` are only merged when the result is one instruction for sure.
 - *nest*: `zeus -O3 --verify` on QuickJS and c-testsuite 00176.c panics in lift.rs:1297 (index u32::MAX: probably `Val::NONE`, a Gep without index).
+- *loops*: `crash-dce-index.ll` is not ours: "loops canon" leaves `lshr %v9, 12` where it removed %v9 (func_8, `--passes=7 --emit-ll`).
 - *loops*: `trunc i64 to ptr` after "loops final" on monocypher's main (seen at 14:43).
 - torture 941014-2.c reads uninitialized `malloc` memory: its output changes from run to run, not a bug.
 - **SQLite, where the extra instructions come from** (speedtest1 --size 8 --testset main, 14:40, M instructions): clang -O3 991; Zeus's final IR through

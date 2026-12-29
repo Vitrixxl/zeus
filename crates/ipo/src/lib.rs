@@ -27,6 +27,7 @@ pub use copy::compact;
 pub use dead::remove_dead;
 pub use link::{internalize, link};
 pub use par::{for_each_func, map_funcs, threads};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use zeus_ir::{Ctx, Func, Module, Sym};
 
 /// What the module passes may do.
@@ -60,25 +61,31 @@ pub struct Pipelines<'a, S> {
     pub late: Pass<'a, S>,
 }
 
-/// What [`run`] did, and the milliseconds of each step.
+/// What [`run`] did, and the milliseconds of each step: (step, elapsed, spent in the function passes, all threads together).
 #[derive(Default, Debug, Clone)]
 pub struct Stats {
     pub inline: InlineStats,
-    pub times: Vec<(&'static str, f64)>,
+    pub times: Vec<(&'static str, f64, f64)>,
 }
 
 /// The whole middle end over a module that is linked and internalized.
 pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Result<Stats, String> {
     let mut stats = Stats::default();
     let mut last = std::time::Instant::now();
+    let inside = AtomicU64::new(0);
+    let timed = |pass: Pass<S>, ctx: &Ctx, f: &mut Func, s: &mut S| {
+        let start = std::time::Instant::now();
+        pass(ctx, f, s);
+        inside.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+    };
     let mut step = |what| {
-        stats.times.push((what, last.elapsed().as_secs_f64() * 1e3));
+        stats.times.push((what, last.elapsed().as_secs_f64() * 1e3, inside.swap(0, Relaxed) as f64 / 1e6));
         last = std::time::Instant::now();
     };
     remove_dead(m);
     libc::annotate(m, opts.whole, opts.threads);
     step("prepare");
-    for_each_func(m, opts.threads, |ctx, f, s: &mut S| (p.early)(ctx, f, s));
+    for_each_func(m, opts.threads, |ctx, f, s: &mut S| timed(p.early, ctx, f, s));
     step("early");
     globals::merge_constants(m, opts);
     if merge::run(m, opts) {
@@ -114,9 +121,9 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
         step("specialize, split");
     }
     let (inline, calls) = bottom::bottom_up_with(m, opts, &cg, |ctx, f, s: &mut S| {
-        (p.simplify)(ctx, f, s);
+        timed(p.simplify, ctx, f, s);
         if heap::run(ctx, f) {
-            (p.simplify)(ctx, f, s);
+            timed(p.simplify, ctx, f, s);
         }
     });
     stats.inline = inline;
@@ -127,11 +134,11 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     let changed: zeus_ir::util::Set<Sym> = between(m, &mut cg).into_iter().collect();
     for_each_func(m, opts.threads, |ctx, f, s: &mut S| {
         if changed.contains(&f.sym) {
-            (p.simplify)(ctx, f, s);
+            timed(p.simplify, ctx, f, s);
         }
     });
     step("second round");
-    for_each_func(m, opts.threads, |ctx, f, s: &mut S| (p.late)(ctx, f, s));
+    for_each_func(m, opts.threads, |ctx, f, s: &mut S| timed(p.late, ctx, f, s));
     step("late");
     order::run_with(m, &calls);
     step("order");

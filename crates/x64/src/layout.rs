@@ -69,6 +69,7 @@ impl Layout {
             self.prev[b as usize] = a;
             self.chain[y as usize] = x;
         }
+        self.rotate(m, &blocks, &reached);
         // Chains one after the other: from what is placed, the hottest way out leads to the next one.
         self.order.clear();
         let mut placed = vec![false; n];
@@ -108,6 +109,65 @@ impl Layout {
                     Some(h) => head = h,
                     None => break,
                 }
+            }
+        }
+    }
+    /// A chain that is a loop can start anywhere: cuts it where jumps cost the least.
+    fn rotate(&mut self, m: &MFunc, blocks: &[(f32, Term, (u32, u32))], reached: &[bool]) {
+        let mut c: Vec<u32> = Vec::new();
+        for h in 1..blocks.len() as u32 {
+            if !reached[h as usize] || self.prev[h as usize] != NONE || self.next[h as usize] == NONE {
+                continue;
+            }
+            c.clear();
+            let mut b = h;
+            while b != NONE && c.len() <= 48 {
+                c.push(b);
+                b = self.next[b as usize];
+            }
+            let last = *c.last().unwrap();
+            let (s, e) = blocks[last as usize].2;
+            // Only when its end leads back to its start: the other cuts would break what was joined for nothing.
+            if c.len() > 48 || c.contains(&0) || !m.edges[s as usize..e as usize].iter().any(|x| x.to == h) {
+                continue;
+            }
+            // Cost of the end of a block given what follows: a taken branch is 1, a jump of its own 2.
+            let cost = |b: u32, next: u32| -> f32 {
+                let (f, term, (s, e)) = blocks[b as usize];
+                let to = &m.edges[s as usize..e as usize];
+                let inside = |t: u32| c.contains(&t);
+                match term {
+                    Term::End => 0.0,
+                    Term::Jmp | Term::Invoke => if to[0].to == next { 0.0 } else { 2.0 * f },
+                    Term::If(_) | Term::IfOeq => {
+                        let (a, b) = (to[0], to[1]);
+                        if a.to == next || next == NONE && !inside(a.to) {
+                            f * b.prob
+                        } else if b.to == next || next == NONE && !inside(b.to) {
+                            f * a.prob
+                        } else {
+                            f * (a.prob.max(b.prob) + 2.0 * a.prob.min(b.prob))
+                        }
+                    }
+                }
+            };
+            let n = c.len();
+            // What each block costs in the ring, and what it costs as the last one.
+            let ring: Vec<f32> = (0..n).map(|k| cost(c[k], c[(k + 1) % n])).collect();
+            let total: f32 = ring.iter().sum();
+            let at = |k: usize| total - ring[k] + cost(c[k], NONE);
+            let mut best = (at(n - 1), n - 1);
+            for k in 0..n - 1 {
+                if at(k) < 0.98 * best.0 {
+                    best = (at(k), k);
+                }
+            }
+            if best.1 != n - 1 {
+                let (tail, head) = (c[best.1], c[best.1 + 1]);
+                self.next[last as usize] = h;
+                self.prev[h as usize] = last;
+                self.next[tail as usize] = NONE;
+                self.prev[head as usize] = NONE;
             }
         }
     }

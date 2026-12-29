@@ -11,7 +11,9 @@ pub mod fold;
 pub mod fwd;
 pub mod libc;
 pub mod memory;
+pub mod merge;
 pub mod simplify;
+pub mod sink;
 mod soft;
 pub mod sroa;
 pub mod ssa;
@@ -51,15 +53,18 @@ pub struct Opt {
     threader: thread::Threader,
     flow: flow::Flow,
     dse: dse::Dse,
+    sink: sink::Sink,
+    merge: merge::Merge,
     uses: Vec<u32>,
     stack: Vec<Val>,
     cfg: Cfg,
-    alias: alias::Alias,
-    libs: libc::Libs,
+    dom: Dom,
     /// Fill `times`.
     pub timing: bool,
     /// Steps to run before doing nothing any more, to find the one that breaks a program. `None`: all of them.
     pub budget: Option<u64>,
+    /// Print the function before and after the last of them.
+    pub report: bool,
     /// Print the function after each step.
     pub trace: bool,
     /// Seconds spent in each step.
@@ -73,7 +78,7 @@ impl Opt {
                 return T::default();
             }
             *n -= 1;
-            if *n == 0 {
+            if *n == 0 && self.report {
                 let before = print_func(ctx, f);
                 let r = g(self, f);
                 eprintln!("last step: {name}\n{before}\n---- becomes\n{}", print_func(ctx, f));
@@ -126,10 +131,14 @@ impl Opt {
             self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 1, &mut o.clean));
         }
         if phase != Phase::Early {
-            self.step("dse", ctx, f, |o, f| o.dead_stores(ctx, f));
+            self.step("dse", ctx, f, |o, f| o.dead_stores(ctx, f, phase == Phase::Late));
         }
         let last = phase == Phase::Late;
-        for _ in 0..2 {
+        for round in 0..2 {
+            // A second time only when the first one opened something.
+            if round == 1 && self.combine.changes < 3 {
+                break;
+            }
             let mut changed = self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f));
             changed |= self.step("flow", ctx, f, |o, f| o.flow.run(ctx, f, last));
             if !changed {
@@ -140,16 +149,19 @@ impl Opt {
         }
         self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
         self.step("clean", ctx, f, |o, f| o.clean.run(f));
+        if phase != Phase::Early {
+            self.step("sink", ctx, f, |o, f| o.sink.run(f));
+        }
         self.flow.take_tables()
     }
 
-    fn dead_stores(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
+    fn dead_stores(&mut self, ctx: &Ctx, f: &mut Func, last: bool) -> bool {
+        // The combiner has just run: what it knows of the pointers still holds, only the blocks may have been merged since.
         self.cfg.compute(f);
-        self.alias.compute(ctx, f, &self.cfg);
-        self.libs.update(ctx);
-        let changed = self.dse.run(ctx, f, &self.cfg, &self.alias, &self.libs);
-        tailrec::mark(ctx, f, &self.cfg, &self.alias);
-        changed
+        let changed = self.dse.run(ctx, f, &self.cfg, &self.combine.alias, &self.combine.libs);
+        tailrec::mark(ctx, f, &self.cfg, &self.combine.alias);
+        // After the others had their say: a wide store hides the fields from them.
+        changed | (last && self.merge.run(ctx, f, &self.combine.alias))
     }
 
     fn split_allocas(&mut self, ctx: &Ctx, f: &mut Func) -> bool {
@@ -157,8 +169,8 @@ impl Opt {
             return false;
         }
         self.cfg.compute(f);
-        let dom = Dom::new(&self.cfg);
-        self.sroa.run(ctx, f, &self.cfg, &dom)
+        self.dom.compute(&self.cfg);
+        self.sroa.run(ctx, f, &self.cfg, &self.dom)
     }
 }
 
@@ -176,6 +188,12 @@ pub fn add_pending(m: &mut Module, func: usize, tables: Vec<Pending>) {
         let size = t.bytes.len() as u64;
         m.ctx.data.extend_from_slice(&t.bytes);
         let first = m.ctx.relocs.len() as u32;
+        // Their address is in memory now.
+        for &(_, s, _) in &t.addresses {
+            if let Some(s) = m.ctx.syms.get_mut(s.0 as usize) {
+                s.unescaped = false;
+            }
+        }
         m.ctx.relocs.extend(t.addresses.iter().map(|&(at, sym, addend)| DataReloc { at, sym, addend, kind: DataRelocKind::Abs64 }));
         let init = Init::Bytes { off, relocs: (first, m.ctx.relocs.len() as u32) };
         let mut s = Symbol::new(name, SymKind::Data { size, init, constant: true });

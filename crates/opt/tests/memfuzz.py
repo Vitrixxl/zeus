@@ -48,10 +48,44 @@ class Gen:
         if k == 6: return f"({s.expr(d+1)} {r.choice(['<', '==', '!=', '>'])} {s.expr(d+1)} ? {s.expr(d+1)} : {s.expr(d+1)})"
         return f"({s.expr(d+1)} {r.choice(['+', '-', '*', '^', '&', '|'])} {s.expr(d+1)})"
     def ptr(s): return s.r.choice([f"&G[{s.r.randrange(8)}]", f"&G[{s.idx(8)}]", f"&l[{s.idx(4)}]", "&t.k", "&t.s.a", "&o.a", "&P.a", "&m", "p", "q"])
+    def bytes(s, pad):
+        """One number written or read byte by byte, in one order or the other, sometimes with something in the way."""
+        r = s.r
+        n = r.choice([2, 4, 4, 8])
+        at = r.choice([f"(u8 *)G + {r.randrange(24)}", f"(u8 *)W + {r.randrange(24)}", f"B + {r.randrange(8)}", f"b + {r.randrange(8)}", f"(u8 *)l + {r.randrange(8)}", f"(u8 *)&G[{s.idx(4)}]"])
+        q = r.choice(["B + 3", "b + 1", "(u8 *)G + 5", "(u8 *)&t.k", "(u8 *)l + 2"])
+        val = r.choice(["x", "y", "m", "W[1]", "t.s.d", "0x0102030405060708ul"])
+        order = [(i, i) for i in range(n)] if r.random() < 0.5 else [(i, n - 1 - i) for i in range(n)]
+        if r.random() < 0.3: r.shuffle(order)
+        if r.random() < 0.2: order[r.randrange(n)] = (r.randrange(n), r.randrange(n))
+        way = r.choice([f"{q}[0] = 7;".replace(q, f"({q})"), f"sum += ({q})[1];", "poke(1);", f"{r.choice(s.vars)}++;"]) if r.random() < 0.35 else ""
+        t = f"{pad}{{ u8 *e = {at}; "
+        if r.random() < 0.5:
+            t += f"u64 o1 = {val}; "
+            for k, (i, j) in enumerate(order): t += f"e[{i}] = o1 >> {8*j}; " + (way + " " if k == n // 2 else "")
+        elif way:
+            t += "u8 c0[8]; "
+            for k, (i, j) in enumerate(order): t += f"c0[{k}] = e[{i}]; " + (way + " " if k == n // 2 else "")
+            t += "sum ^= " + " | ".join(f"(u64)c0[{k}] << {8*j}" for k, (i, j) in enumerate(order)) + ";"
+        else:
+            ty = "u32" if n <= 4 else "u64"
+            t += f"{r.choice(['sum ^=', 'm =', 'n +='])} " + " | ".join(f"({ty})e[{i}] << {8*j}" for i, j in order) + ";"
+        return t + " }\n"
+    def fields(s, pad):
+        """Fields in a row, from constants or from another struct."""
+        r = s.r
+        a, c = r.sample(["P", "Q", "o", "t.s", "(*w)"], 2)
+        fs = r.sample(["a", "b", "c", "d", "e[0]", "e[1]", "e[2]", "e[3]"], r.randrange(2, 7))
+        if r.random() < 0.6: fs.sort()
+        if r.random() < 0.5: return pad + " ".join(f"{a}.{x} = {r.choice([0, 0, 1, 255, 4000000000])};" for x in fs) + "\n"
+        return pad + " ".join(f"{a}.{x} = {c}.{x};" for x in fs) + "\n"
     def stmt(s, d):
         r = s.r
-        k = r.randrange(22)
+        k = r.randrange(25)
         pad = "  " * (d + 1)
+        if k == 22: return s.bytes(pad)
+        if k == 23: return s.bytes(pad)
+        if k == 24: return s.fields(pad)
         if k < 8: return f"{pad}{s.place()} = {s.expr()};\n"
         if k < 10: return f"{pad}{r.choice(s.vars)} = {s.expr()};\n"
         if k == 10: return f"{pad}{r.choice('pq')} = {s.ptr()};\n"

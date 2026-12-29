@@ -3,6 +3,7 @@
 use crate::an::{Analyses, Cx, NO_LOOP};
 use crate::expr::{Ex, Scev};
 use crate::form::drop_unreachable;
+use crate::range::{mask, smax_of, smin_of};
 use crate::scev::always_goes_on;
 use zeus_ir::{Block, Ctx, Fl, FnAttr, Func, IPred, Inst, Op, Order, Ty, Val};
 use zeus_opt::fwd::Fwd;
@@ -188,9 +189,25 @@ fn counters(cx: Cx, se: &mut Scev, l: u32) -> Vec<Counter> {
     out
 }
 
+/// The flags of `a + b`, when the ranges alone tell that it is exact. A range holds as long as the narrow value it comes from is not
+/// poison; past that, what replaces that value may be poison as well.
+fn exact_sum(cx: Cx, se: &mut Scev, a: Ex, b: Ex) -> Fl {
+    let bits = se.bits(a);
+    let (x, y) = (se.range(cx, a), se.range(cx, b));
+    let mut fl = Fl::NONE;
+    let (lo, hi) = (x.smin() as i128 + y.smin() as i128, x.smax() as i128 + y.smax() as i128);
+    if lo >= smin_of(bits) as i128 && hi <= smax_of(bits) as i128 {
+        fl |= Fl::NSW;
+    }
+    if x.umax() as u128 + y.umax() as u128 <= mask(bits) as u128 {
+        fl |= Fl::NUW;
+    }
+    fl
+}
+
 /// A value equal to `e` before `at`, from a counter at a constant distance.
-fn from_counter(ctx: &Ctx, f: &mut Func, se: &Scev, list: &[Counter], e: Ex, at: Val) -> Option<Val> {
-    let (c, d) = list.iter().filter_map(|c| Some((c, se.const_distance(e, c.e)?))).min_by_key(|x| x.1 != 0)?;
+fn from_counter(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, list: &[Counter], e: Ex, at: Val) -> Option<Val> {
+    let (c, d) = list.iter().filter_map(|c| Some((*c, se.const_distance(e, c.e)?))).min_by_key(|x| x.1 != 0)?;
     if d == 0 {
         return Some(c.phi);
     }
@@ -199,8 +216,13 @@ fn from_counter(ctx: &Ctx, f: &mut Func, se: &Scev, list: &[Counter], e: Ex, at:
         let d = d as i64;
         return (d as i32 as i64 == d).then(|| emit(ctx, f, at, Inst::offset(c.phi, d as i32)));
     }
+    let fl = {
+        let cx = Cx { ctx, f, an };
+        let d = se.konst(cx, d, se.bits(c.e));
+        exact_sum(cx, se, c.e, d)
+    };
     let k = f.iconst(ty, d);
-    Some(emit(ctx, f, at, Inst::bin(Op::Add, ty, c.phi, k)))
+    Some(emit(ctx, f, at, Inst::bin(Op::Add, ty, c.phi, k).with(fl)))
 }
 
 /// The addition that moves a counter, if it gives `e` and is in the block of `at` or before.
@@ -278,7 +300,14 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mu
             if !can_start(cx, se, base, l) {
                 continue;
             }
-            let (phi, _) = se.expand_rec(ctx, f, an, base);
+            let fl = match se.affine_in(base, h) {
+                Some((_, step)) => exact_sum(cx, se, base, step),
+                None => Fl::NONE,
+            };
+            let (phi, next) = se.expand_rec(ctx, f, an, base);
+            if f.op(next) == Op::Add {
+                f.inst_mut(next).flags = fl;
+            }
             wide.push(Counter { phi, e: base });
             if let Some(k) = from {
                 // The narrow one is now the low part of the wide one.
@@ -288,7 +317,7 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mu
                 fwd.set(c.phi, t);
             }
         }
-        if let Some(x) = from_counter(ctx, f, se, &wide, e, v)
+        if let Some(x) = from_counter(ctx, f, an, se, &wide, e, v)
             && x != v {
                 fwd.set(v, x);
                 replaced = true;
@@ -332,8 +361,8 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
             // Both move: both wide, or nothing.
             let signed = p.is_signed() || matches!(p, IPred::Eq | IPred::Ne);
             let (wa, wc) = (se.resize(cx, a, 64, signed), se.resize(cx, c, 64, signed));
-            if let Some(m) = from_counter(ctx, f, se, wide, wa, v)
-                && let Some(n) = from_counter(ctx, f, se, wide, wc, v)
+            if let Some(m) = from_counter(ctx, f, an, se, wide, wa, v)
+                && let Some(n) = from_counter(ctx, f, an, se, wide, wc, v)
             {
                 *f.inst_mut(v) = Inst::icmp(p, m, n);
             }
@@ -363,7 +392,7 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
                     f.move_before(v, n);
                 }
                 *f.inst_mut(v) = Inst::icmp(p, n, k);
-            } else if let Some(n) = from_counter(ctx, f, se, wide, wa, v) {
+            } else if let Some(n) = from_counter(ctx, f, an, se, wide, wa, v) {
                 *f.inst_mut(v) = Inst::icmp(p, n, k);
             }
             break;

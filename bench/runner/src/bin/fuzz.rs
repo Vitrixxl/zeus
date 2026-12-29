@@ -14,7 +14,7 @@ usage: zeus-fuzz [run] [options]      look for failures
   --time SECONDS     default 60
   --jobs N           default: half of the cores
   --gen G,G          csmith yarpgen ir stress (default: all; stress only looks for crashes of the compiler)
-  --config C,C       default zeus-O0,zeus-O1,zeus-O2,zeus,zeus-native (names of zeus-bench, or label=command {in} {out})
+  --config C,C       default: every level, two with --verify (names of zeus-bench, or label=command {in} {out})
   --seed N           first seed (default: from the clock)
   --out DIR          default tests/fuzz
   --no-reduce        keep failures whole
@@ -94,7 +94,15 @@ fn compile(c: &Config, file: &Path, out: &Path) -> Result<(), Bad> {
         return Ok(());
     }
     let t = o.text();
-    Err(if o.timed_out() {
+    // With --verify: `invalid IR after PASS (pass n) in f: …`. The pass is the failure, the rest varies.
+    let broken = t.split_once("invalid IR after ").map(|(_, r)| {
+        // The names of values change while a program shrinks, the kind of mistake must not.
+        let kind = ["not computed on every path", "is removed, in no block"].iter().find(|k| r.contains(**k)).unwrap_or(&"");
+        format!("{}: {kind}", r.split(" (pass").next().unwrap_or(""))
+    });
+    Err(if let Some(pass) = broken {
+        Bad::Crash(format!("invalid IR after {pass}"))
+    } else if o.timed_out() {
         Bad::Crash("compiler: time limit".into())
     } else if o.code < 0 || o.code == 101 || t.contains("panicked at") {
         let l: Vec<&str> = t.lines().skip_while(|l| !l.contains("panicked at")).take(2).collect();
@@ -169,11 +177,12 @@ fn generate(t: &Tools, which: &str, seed: u64, dir: &Path) -> Option<PathBuf> {
             let src = dir.join("case.c");
             let std = "-std=gnu17";
             let mut files = vec![src.clone()];
+            // Not --builtins: it writes __builtin_clz(0), which is undefined.
             if which == "csmith" {
                 let mut a: Vec<OsString> = vec![t.bin.join("csmith").into(), "-s".into(), (seed as u32).to_string().into(), "-o".into(), src.clone().into()];
                 let sizes = [["--max-funcs", "3"], ["--max-funcs", "6"], ["--max-block-size", "7"], ["--max-expr-complexity", "4"]];
                 a.extend(r.pick(&sizes).map(OsString::from));
-                for f in ["--no-packed-struct", "--no-volatiles", "--builtins", "--float", "--inline-function", "--no-bitfields", "--no-unions", "--strict-float"] {
+                for f in ["--no-packed-struct", "--no-volatiles", "--float", "--inline-function", "--no-bitfields", "--no-unions", "--strict-float"] {
                     if r.chance(if f == "--float" { 25 } else { 30 }) {
                         a.push(f.into());
                     }
@@ -238,7 +247,7 @@ fn main() {
     }
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
-    let (mut time, mut configs, mut gens) = (0, "zeus-O0,zeus-O1,zeus-O2,zeus,zeus-native".to_string(), "csmith,yarpgen,ir,ir,stress".to_string());
+    let (mut time, mut configs, mut gens) = (0, "zeus-O0,zeus:-O1 --verify,zeus-O2,zeus:-O3 --verify,zeus-native".to_string(), "csmith,yarpgen,ir,ir,stress".to_string());
     let mut o = Opts { time: 60, jobs: cpus / 2, gens: vec![], configs: vec![], seed: clock >> 20 & 0xffff_ffff, out: runner::root().join("tests/fuzz"), reduce: true, max: 40 };
     let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -551,6 +560,8 @@ fn reduce(file: &Path, c: &Config, bad: &Bad, limit: u64) -> Option<PathBuf> {
         "basic-blocks,simplify-cfg,instructions,simplify-instructions,arguments,operands-zero,operands-one,operands-to-args",
         "instructions,operands-skip,operands-zero,attributes,module-data,instruction-flags,functions,global-variables,simplify-cfg",
     ];
+    // One pass at a time: what a pass has not finished when the time is up is lost.
+    let stages: Vec<&str> = stages.iter().flat_map(|s| s.split(',')).collect();
     let mut size = u64::MAX;
     'again: for round in 0..3 {
         for (i, s) in stages.iter().enumerate() {
