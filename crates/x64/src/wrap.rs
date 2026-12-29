@@ -70,8 +70,49 @@ fn solve(g: &Graph, needs: &[bool]) -> Option<(Vec<bool>, f32)> {
     (cost < 0.8 * usual && places <= 12).then_some((on, cost))
 }
 
-/// The plan for the final code.
-pub fn plan(m: &MFunc, f: &Fin, needs: &[bool]) -> Option<Vec<bool>> {
+/// Blocks that memory of the frame must survive: between two accesses to an alloca (`touches`), or between the store of a slot and
+/// a later load. Adds them to `needs`.
+fn keep_memory(n: usize, edges: &[(u32, u32, f32)], touches: &[bool], slots: Option<(&[u64], &[u64])>, needs: &mut [bool]) {
+    if touches.iter().any(|&t| t) {
+        let (mut after, mut before) = (touches.to_vec(), touches.to_vec());
+        loop {
+            let mut changed = false;
+            for &(a, b, _) in edges {
+                let (a, b) = (a as usize, b as usize);
+                if after[a] && !after[b] {
+                    (after[b], changed) = (true, true);
+                }
+                if before[b] && !before[a] {
+                    (before[a], changed) = (true, true);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        (0..n).for_each(|b| needs[b] |= after[b] && before[b]);
+    }
+    // Slots that some path from here loads before any store.
+    if let Some((load, store)) = slots {
+        let mut live = load.to_vec();
+        loop {
+            let mut changed = false;
+            for &(a, b, _) in edges.iter().rev() {
+                let (a, b) = (a as usize, b as usize);
+                let new = live[a] | live[b] & !store[a];
+                changed |= new != live[a];
+                live[a] = new;
+            }
+            if !changed {
+                break;
+            }
+        }
+        (0..n).for_each(|b| needs[b] |= live[b] != 0);
+    }
+}
+
+/// The plan for the final code. `memory`: the frame holds things (it is not all under rsp).
+pub fn plan(m: &MFunc, f: &Fin, mut needs: Vec<bool>, memory: bool) -> Option<Vec<bool>> {
     let n = f.blocks.len();
     let mut g = Graph { edges: Vec::new(), freq: f.blocks.iter().map(|b| b.freq).collect(), ret: vec![false; n] };
     let mut preds = vec![0u32; n];
@@ -94,7 +135,35 @@ pub fn plan(m: &MFunc, f: &Fin, needs: &[bool]) -> Option<Vec<bool>> {
         }
         g.edges[s..].iter().for_each(|e| preds[e.1 as usize] += 1);
     }
-    let (on, _) = solve(&g, needs)?;
+    if memory {
+        // One bit per slot; past 64 they share.
+        let mut names: Vec<i32> = Vec::new();
+        let (mut load, mut store, mut touches) = (vec![0u64; n], vec![0u64; n], vec![false; n]);
+        for b in 0..n {
+            for i in &f.insts[f.blocks[b].first as usize..f.blocks[b].end as usize] {
+                touches[b] |= i.base == R::FRAME;
+                if i.base != R::SLOT {
+                    continue;
+                }
+                let k = names.iter().position(|&x| x == i.disp).unwrap_or_else(|| {
+                    names.push(i.disp);
+                    names.len() - 1
+                });
+                let writes = i.op == O::ST || i.op.is_vec() && i.op.shape() == Shape::Store;
+                if !writes {
+                    load[b] |= 1 << (k % 64) & !store[b];
+                } else if k < 63 {
+                    store[b] |= 1 << k;
+                }
+            }
+        }
+        // (A shared bit is never known to be stored.)
+        if names.len() > 63 {
+            store.iter_mut().for_each(|s| *s = 0);
+        }
+        keep_memory(n, &g.edges, &touches, Some((&load, &store)), &mut needs);
+    }
+    let (on, _) = solve(&g, &needs)?;
     // Nothing can be put on the way to a landing pad, or to a block whose address is in a table shared with others.
     let blocked = g.edges.iter().any(|&(a, b, _)| {
         let (a, b) = (a as usize, b as usize);
@@ -110,6 +179,7 @@ pub fn early(m: &MFunc, l: &Live) -> Option<(Vec<bool>, f32)> {
     }
     let mut g = Graph { edges: Vec::with_capacity(m.edges.len()), freq: m.blocks.iter().map(|b| b.freq).collect(), ret: Vec::new() };
     let mut needs = Vec::with_capacity(m.blocks.len());
+    let mut touches = Vec::with_capacity(m.blocks.len());
     for (b, bl) in m.blocks.iter().enumerate() {
         let insts = &m.insts[bl.first as usize..bl.end as usize];
         g.ret.push(insts.last().is_some_and(|i| matches!(i.op, O::RET | O::TAILCALL)));
@@ -120,7 +190,9 @@ pub fn early(m: &MFunc, l: &Live) -> Option<(Vec<bool>, f32)> {
                     matches!(i.op, O::CALL | O::TLSGD | O::TLSLD | O::FRAMEADDR | O::VASAVE) || matches!(i.base, R::FRAME | R::ARGS)
                 }),
         );
+        touches.push(insts.iter().any(|i| i.base == R::FRAME));
         g.edges.extend(m.succs(b).iter().map(|e| (e.from, e.to, bl.freq * e.prob)));
     }
+    keep_memory(m.blocks.len(), &g.edges, &touches, None, &mut needs);
     solve(&g, &needs)
 }

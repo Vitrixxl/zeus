@@ -103,33 +103,42 @@ impl Nest {
     }
 
     fn nest(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
-        let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, &mut self.polys, l) else {
-            leaf::why("nest: not lifted");
-            return false;
-        };
-        if !weave::ends_well(&nest) {
-            leaf::why("nest: a value of the last iteration is used after it");
-            return false;
-        }
-        let facts = facts::Facts::at(f, &g.cfg, &g.dom, &mut self.polys, g.loops.loops[l as usize].header);
-        let Some(deps) = order::Deps::new(ctx, f, &nest, &self.polys, mem, &facts) else {
-            leaf::why("nest: too many accesses");
-            return false;
-        };
-        let calm = sched::calm(f, &nest, &self.polys, cost, &deps);
-        nest.settle(&calm);
-        let e = sched::Estimator::new(f, &nest, &self.polys, cost, &deps);
-        let Some((s, _)) = sched::choose(&e, &deps, 0) else { return false };
-        if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
-            eprintln!("{nest:?}");
-        }
-        let moves = e.moves;
+        let Some((nest, deps, moves, choice)) = plan_nest(ctx, f, g, &mut self.polys, mem, cost, l) else { return false };
+        let Some((s, _)) = choice.best else { return false };
         let before = f.clone();
         match weave::emit(ctx, f, &nest, &self.polys, &moves, &deps, cost, &s) {
             Ok(()) => true,
             Err(what) => undo(f, before, what),
         }
     }
+}
+
+type NestPlan = (lift::Nest, order::Deps, sched::Moves, sched::Choice);
+
+/// What would be done of the nest under loop `l`.
+fn plan_nest(ctx: &Ctx, f: &Func, g: &Graph, polys: &mut Polys, mem: &mut Mem, cost: Cost, l: u32) -> Option<NestPlan> {
+    let Some(mut nest) = lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, polys, l) else {
+        leaf::why("nest: not lifted");
+        return None;
+    };
+    if !weave::ends_well(&nest) {
+        leaf::why("nest: a value of the last iteration is used after it");
+        return None;
+    }
+    let facts = facts::Facts::at(f, &g.cfg, &g.dom, polys, g.loops.loops[l as usize].header);
+    let Some(deps) = order::Deps::new(ctx, f, &nest, polys, mem, &facts) else {
+        leaf::why("nest: too many accesses");
+        return None;
+    };
+    let calm = sched::calm(f, &nest, polys, cost, &deps);
+    nest.settle(&calm);
+    let e = sched::Estimator::new(f, &nest, polys, cost, &deps);
+    if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
+        eprintln!("{nest:?}");
+    }
+    let choice = sched::choose(&e, &deps, 0)?;
+    let moves = e.moves;
+    Some((nest, deps, moves, choice))
 }
 
 struct Graph {

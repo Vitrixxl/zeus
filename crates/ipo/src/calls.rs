@@ -241,6 +241,9 @@ pub(crate) fn may_name(op: Op) -> bool {
         || matches!(op, Op::CondBr | Op::Br | Op::Switch | Op::Alloca | Op::FCmp | Op::FNeg | Op::Fence | Op::Unreachable))
 }
 
+/// Longest table of functions worth a look.
+const TABLE: usize = 64;
+
 fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
     let (mut sites, mut refs) = (Vec::new(), Vec::new());
     let body = |v: Val| {
@@ -250,15 +253,27 @@ fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
         }
         func_kind(ctx, resolve(ctx, Sym(i.a))).and_then(|k| k.1)
     };
+    // The functions of a constant table (a vtable) are as good as named: a load from it may give one of them.
+    let table = |v: Val, refs: &mut Vec<u32>| {
+        let i = f.inst(v);
+        if i.op == Op::SymAddr && matches!(ctx.sym(Sym(i.a)).kind, SymKind::Data { constant: true, .. }) {
+            let relocs = ctx.init_relocs(Sym(i.a));
+            if relocs.len() <= TABLE {
+                refs.extend(relocs.iter().filter_map(|r| func_kind(ctx, r.sym)?.1));
+            }
+        }
+    };
     for &b in &f.layout {
         for v in f.block_insts(b) {
             let i = *f.inst(v);
-            // A load from a function's code is nothing to know about.
-            if !may_name(i.op) || i.op == Op::Load {
+            if !may_name(i.op) {
                 continue;
             }
             let mut skip = false;
-            if matches!(i.op, Op::Call | Op::Invoke)
+            if i.op == Op::Call && i.flags.has(Fl::MUSTTAIL) {
+                // Both signatures are bound to each other: neither may change.
+                refs.extend(func_kind(ctx, f.sym).and_then(|k| k.1));
+            } else if matches!(i.op, Op::Call | Op::Invoke)
                 && let Some((sig, Some(callee), _)) = f.callee_sym(v).and_then(|s| func_kind(ctx, s))
                 && (sig.0 == i.c || same_shape(ctx.get_sig(sig), ctx.get_sig(SigId(i.c))))
             {
@@ -271,7 +286,10 @@ fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
                     return;
                 }
                 match f.op(o) {
-                    Op::SymAddr | Op::BlockAddr => refs.extend(body(o)),
+                    Op::SymAddr | Op::BlockAddr => {
+                        refs.extend(body(o));
+                        table(o, &mut refs);
+                    }
                     Op::AggConst => walk_agg(f, o, &mut |x| refs.extend(body(x))),
                     _ => {}
                 }

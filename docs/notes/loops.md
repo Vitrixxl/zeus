@@ -1,6 +1,6 @@
 # crates/loops: scalar evolution, classic loop passes
 
-**State**: everything below works, tested on about 3000 small programs, 266 whole ones and random ones (`crates/loops/tests/`).
+**State**: everything below works.
 
 ```rust
 let mut l = LoopOpt::default();                       // scratch: one per thread, reused
@@ -10,8 +10,8 @@ l.run(&ctx, &mut f, &target, Phase::Unroll) -> bool;  // after nest: full unroll
 l.run(&ctx, &mut f, &target, Phase::Final) -> bool;   // last before legal/x64: counters and addresses chosen again (LSR). Dead code removed
 ```
 Run `opt` between them. They leave valid SSA and no unreachable block, but empty blocks, one-input phis and dead code.
-A loop that `fork.rs` left with one iteration or a few has it in the branch weight of its latch: `sub` near 0 for the back edge. Do not vectorize or
-unroll it again (`rarely_loops`).
+A loop left with one iteration or a few says so in the branch weight of its latch (`sub`): do not vectorize or unroll it again. `Phase::Unroll` reads the
+same weight, profile counts and `Freq`: nothing under 8 expected turns, nothing in cold blocks.
 
 ## Analysis (`zeus_loops::scev`, names re-exported at the crate root)
 ```rust
@@ -34,6 +34,7 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 - `form::run(&mut f, &mut an) -> bool`: every loop gets a preheader, one latch, exits of its own (`form::dedicated`).
 
 ## Tests and measures
-- `crates/loops/tests/go.sh ["-real" | "-canon -unroll -final" ...]`: small programs, `random.sh SEED COUNT`: random ones, `big.py [--perf] regex...`:
-  the C programs of corpus/programs.txt. References are kept: seconds once they are there. `examples/loopopt.rs` runs steps on a `.ll`.
-- Compile time, SQLite after SROA, one thread: canon 62 ms, unroll 11 ms, final 18 ms (machine at load 46). Counting iterations and LSR cost the most.
+- `crates/loops/tests/`: `go.sh ["-real" | "-canon -unroll -final"]` small programs (builds first), `random.sh SEED COUNT [passes]` random ones, `big.py [--perf] regex...`
+  the C programs of corpus/programs.txt. Try both pass lists: `-real` is the compiler's order, the other hides nothing behind `opt`.
+- Compile time, SQLite after SROA, one thread: 700 M instructions (canon 415, unroll 94, final 188), 75 to 95 ms on the loaded machine. Flat profile.
+- Not done: strlen/memchr loops, splitting a sum in several when unrolling, checks whose counter moves by a variable step, irreducible cycles.

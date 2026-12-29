@@ -1,7 +1,7 @@
 //! Symbolic integer expressions: hash-consed nodes in a flat arena, always in canonical form.
 use crate::an::Cx;
 use crate::range::{Range, mask, smax_of, smin_of};
-use zeus_ir::{Block, Op, Sym, Val, flags, sext, util::Map, util::mix};
+use zeus_ir::{Block, Sym, Val, flags, sext, util::Map, util::mix};
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[repr(transparent)]
@@ -256,7 +256,7 @@ impl Scev {
         let mut n = *self.node(e);
         let is_bare = |s: &Scev, e: Ex| s.node(e).bare == e;
         match n.kind {
-            Ek::Const | Ek::Unknown | Ek::Sym => return e,
+            Ek::Const | Ek::Unknown | Ek::Sym => e,
             Ek::Sum | Ek::Prod => {
                 if n.flags == Nw::NONE && self.terms(e).iter().all(|t| is_bare(self, t.1)) {
                     return e;
@@ -787,7 +787,7 @@ impl Scev {
             }
         }
         // Distribute small sums: (i + 1) * n is then i*n + n, which is what addresses need.
-        let len = |n: &Node| if n.kind == Ek::Sum { n.b as u32 + (n.k != 0) as u32 } else { 1 };
+        let len = |n: &Node| if n.kind == Ek::Sum { n.b + (n.k != 0) as u32 } else { 1 };
         let (la, lb) = (len(&na), len(&nb));
         if la * lb > 1 && la * lb <= 4 || (la == 1 && lb == 1 && (na.kind == Ek::Sum || nb.kind == Ek::Sum)) {
             let (sum, x) = if na.kind == Ek::Sum { (a, b) } else { (b, a) };
@@ -943,8 +943,8 @@ impl Scev {
     pub(crate) fn compare_flagged(&self, p: zeus_ir::IPred, a: Ex, b: Ex) -> Option<bool> {
         let (na, nb) = (self.node(a), self.node(b));
         let bits = na.bits as u32;
-        let split = |e: Ex, n: &Node| -> (u64, Nw) { if n.kind == Ek::Sum { (n.k, n.flags) } else { let _ = e; (0, Nw(7)) } };
-        let ((ka, fa), (kb, fb)) = (split(a, na), split(b, nb));
+        let split = |n: &Node| if n.kind == Ek::Sum { (n.k, n.flags) } else { (0, Nw(7)) };
+        let ((ka, fa), (kb, fb)) = (split(na), split(nb));
         let need = if p.is_signed() { Nw::NSW } else { Nw::NUW };
         if matches!(p, zeus_ir::IPred::Eq | zeus_ir::IPred::Ne) || !fa.has(need) || !fb.has(need) {
             return None;
@@ -1263,9 +1263,4 @@ pub(crate) fn minmax_of(i: zeus_ir::Intrinsic) -> Option<Ek> {
         I::SMax => Ek::SMax,
         _ => return None,
     })
-}
-
-#[allow(dead_code)]
-pub(crate) fn is_int_op(op: Op) -> bool {
-    op.is_int_bin()
 }

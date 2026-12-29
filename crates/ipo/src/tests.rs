@@ -226,7 +226,7 @@ fn escaping_variables() {
          define i32 @f(ptr %p) { %v = load i32, ptr @own  store i32 1, ptr %p  store i32 2, ptr @own  call void @take(ptr @lent)  call void @look(ptr @read)
            store i32 %v, ptr @named  ret i32 %v }",
     );
-    globals::mark_unescaped(&mut m, 1);
+    globals::run(&mut m, &opts());
     let free: Vec<_> = m.ctx.syms.iter().filter(|s| s.unescaped).map(|s| m.ctx.bytes(s.name)).collect();
     assert_eq!(free, [&b"own"[..], b"table"]);
 }
@@ -254,6 +254,46 @@ fn arguments() {
     assert!(args::run(&mut m, &opts()));
     has(&show(&m, "g"), &["@g(i32 %v0)", "mul i32 %v0, 3"]);
     assert_eq!(show(&m, "f").matches("load i32").count(), 2);
+}
+
+#[test]
+fn signatures_bound_by_musttail_stay() {
+    let mut m = read(
+        "define internal i32 @g(i32 %dead) { ret i32 3 }
+         define internal i32 @f(i32 %dead) { %r = musttail call i32 @g(i32 %dead) ret i32 %r }
+         define i32 @h() { %r = call i32 @f(i32 1) %s = call i32 @g(i32 1) %t = add i32 %r, %s ret i32 %t }",
+    );
+    args::run(&mut m, &opts());
+    has(&show(&m, "g"), &["@g(i32 %v0)"]);
+    has(&show(&m, "f"), &["@f(i32 %v0)", "musttail"]);
+}
+
+#[test]
+fn private_objects_become_noalias() {
+    let text = "declare void @opaque(ptr captures(none))
+         define internal i32 @g(ptr %p, ptr %q) noinline { store i32 1, ptr %p  %r = load ptr, ptr %q  store i32 2, ptr %r  call void @opaque(ptr %p)
+           call void @opaque(ptr %q)  %v = load i32, ptr %p ret i32 %v }
+         define i32 @f(ptr noalias captures(none) %x) { %s = alloca ptr  %y = alloca i32  store ptr OTHER, ptr %s  %r = call i32 @g(ptr %x, ptr %s)  ret i32 %r }";
+    let noalias = |text: &str| {
+        let mut m = read(text);
+        attrs::infer(&mut m, &opts());
+        args::run(&mut m, &opts());
+        let g = m.funcs.iter().find(|f| m.ctx.name(f.sym) == b"g").unwrap();
+        m.ctx.get_sig(g.sig).attr(0).attrs.has(ParamAttr::NOALIAS)
+    };
+    assert!(noalias(&text.replace("OTHER", "%y")));
+    // The slot leads to the same object.
+    assert!(!noalias(&text.replace("OTHER", "%x")));
+}
+
+#[test]
+fn naked_functions_say_nothing() {
+    let mut m = read(
+        "define i32 @f() naked { call void asm sideeffect \"ret\", \"\"()
+         unreachable }",
+    );
+    attrs::infer(&mut m, &opts());
+    assert!(!m.funcs[0].attrs.any(FnAttr::NORETURN | FnAttr::NOUNWIND));
 }
 
 #[test]

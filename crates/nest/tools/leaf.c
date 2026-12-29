@@ -67,6 +67,20 @@ K i64 sumsq(const i32 *a, int n) { i64 s = 0; for (int i = 0; i < n; i++) s += (
 K void nested(i32 *a, const i32 *b, int n) { for (int i = 0; i < n; i++) { i32 v = b[i]; if (v > 0) { if (v > 10) v -= 10; else v += 3; } a[i] = v; } }
 K void inval(float *a, const float *s, int n) { for (int i = 0; i < n; i++) a[i] = a[i] * *s; }
 K int fmaxi(const i32 *a, const i32 *b, int n) { int m = 0; for (int i = 0; i < n; i++) { int d = a[i] - b[i]; if (d < 0) d = -d; if (d > m) m = d; } return m; }
+K float before1(float *a, const float *b, int n) { float x = 9; for (int i = 0; i < n; i++) { a[i] = b[i] + x; x = b[i]; } return x; }
+K float before2(float *restrict a, const float *restrict b, int n) { float x = 9, y = 8; for (int i = 0; i < n; i++) { a[i] = (b[i] + x + y) * .333f; y = x; x = b[i]; } return x * 3 + y; }
+K void before3(i32 *restrict a, const i32 *restrict b, const i32 *restrict c, int n) { i32 s, t = 0; for (int i = 0; i < n; i++) { s = b[i] * c[i]; a[i] = s + t; t = s; } }
+K void before4(i32 *restrict a, const i32 *restrict b, int n) { i32 x = 1; for (int i = 0; i < n; i++) { a[i] = x; x = b[i] ^ 7; } }
+K void before5(i32 *a, i32 *b, int n) { i32 x = 1; for (int i = 0; i < n; i++) { a[i] = x; x = b[i] + 1; } }
+K int last_index(const i32 *a, i32 k, int n) { int j = -7; for (int i = 0; i < n; i++) if (a[i] == k) j = i; return j; }
+K long last_index64(const double *a, long n) { long j = 42; for (long i = 0; i < n; i++) if (a[i] > 100) j = i + 1; return j; }
+K void step2(i32 *a, const i32 *b, int n) { for (int i = 0; i + 1 < n; i += 2) { a[i] = b[i] + 1; a[i + 1] = b[i + 1] * 3; } }
+static struct { i32 a[2048], pad[3], b[2048], c[2048]; } G;
+K void known1(void) { for (int i = 0; i < 1000; i++) G.a[2 * i] = G.b[i] * 3 + G.c[i]; }
+K void known2(void) { for (int i = 1; i < 2000; i++) G.a[i] = G.a[0] + G.b[i]; }
+K void known3(void) { for (int i = 0; i < 1000; i++) G.b[i] = G.b[2 * i + 7] + 1; }
+K void known4(void) { for (int i = 0; i < 1000; i++) G.b[2 * i] = G.b[i] + 1; }
+K void known5(void) { for (int i = 0; i < 900; i++) G.c[i + 900] = G.c[i] + G.b[2 * i]; }
 #ifdef CHECK
 #pragma clang fp reassociate(on)
 #else
@@ -77,6 +91,7 @@ K double dsum(const double *a, int n) { double s = 1; for (int i = 0; i < n; i++
 #pragma clang fp reassociate(off)
 
 enum { MAX = 1 << 16 };
+#define NOMIX
 static u64 hash = 14695981039346656037ull;
 static void mix(const void *p, size_t n) { const u8 *b = p; for (size_t i = 0; i < n; i++) hash = (hash ^ b[i]) * 1099511628211ull; }
 static u32 seed;
@@ -109,6 +124,11 @@ static void fill(void) {
   X(uneq, uneq(D.a, D.a + n)) X(step3ne, step3ne(D.a, n / 3)) X(le, le(D.a, n)) X(fsum, fr = fsum(D.f, n)) X(abs32, abs32(D.a, n)) \
   X(selptr, selptr(D.pp, 0, (i32 *)8, D.p, n)) X(dotmask, r = dotmask(D.a, D.p, n)) X(sumsq, r = sumsq(D.a, n)) X(nested, nested(D.a, D.b, n)) \
   X(inval, inval(D.f, D.g, n)) X(fmaxi, r = fmaxi(D.a, D.b, n)) X(fdot, fr = fdot(D.f, D.g, n)) X(dsum, fr = (float)dsum(D.d, n)) \
+  X(before1, fr = before1(D.f, D.g, n)) X(before2, fr = before2(D.f, D.g, n)) X(before3, before3(D.a, D.b, (i32 *)D.t, n)) X(before4, before4(D.a, D.b, n)) \
+  X(before5, before5(D.a, D.b, n)) X(before6, before5(D.a, D.a + 1, n)) X(before7, before5(D.a + 1, D.a, n)) X(before8, fr = before1(D.f + 1, D.f, n)) \
+  X(last_index, r = last_index(D.a, 3 + 20 * o, n)) X(last_64, r = last_index64(D.d, n)) X(step2, step2(D.a, D.b, n)) \
+  X(known1, (memcpy(&G, D.a, 8000), known1(), mix(&G, 8000))) X(known2, (memcpy(&G, D.a, 8000), known2(), mix(&G, 8000))) X(known3, (memcpy(G.b, D.a, 8000), known3(), mix(&G, sizeof G))) \
+  X(known4, (memcpy(G.b, D.a, 8000), known4(), mix(&G, sizeof G))) X(known5, (memcpy(G.b, D.a, 8000), known5(), mix(&G, sizeof G))) \
   X(alias1, stencil(D.f + 1, D.f, n)) X(alias2, saxpy(D.f + 2, D.f, 1.5f, n)) X(alias3, inval(D.f, D.f + (n > 3 ? 3 : 0), n)) X(alias4, ahead(D.a + 3, n)) \
   X(alias5, widen(D.a, (u8 *)D.a + 5, n)) X(alias6, reverse(D.a, D.a + 7, n)) X(alias7, both(D.a + 9, D.a, n))
 

@@ -83,7 +83,7 @@ impl Copier {
         let t = f.detached(i);
         f.map_operands(t, |o| self.get(o));
         if i.op == Op::Phi {
-            for p in f.extra[i.a as usize..(i.a + 2 * i.b) as usize].chunks_exact_mut(2) {
+            for p in f.extra[i.a as usize..(i.a + 2 * i.b) as usize].as_chunks_mut::<2>().0 {
                 p[1] = self.block(Block(p[1])).0;
             }
         }

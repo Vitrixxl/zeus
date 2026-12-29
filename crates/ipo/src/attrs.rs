@@ -26,13 +26,19 @@ pub(crate) fn exact(s: &Symbol) -> bool {
     matches!(s.linkage, Linkage::External | Linkage::Internal | Linkage::Private) && !s.is_decl()
 }
 
+/// Can something be read from the body? A naked function returns, or not, in its assembly.
+fn readable(ctx: &Ctx, f: &Func) -> bool {
+    exact(ctx.sym(f.sym)) && !f.attrs.any(FnAttr::NAKED | FnAttr::OPTNONE)
+}
+
 /// Infers attributes for every function. True if something new was found.
 pub fn infer(m: &mut Module, opts: &Options) -> bool {
+    calls::refresh(m, opts.threads);
     let cg = CallGraph::new(m, opts.threads);
     infer_with(m, opts, &cg)
 }
 
-/// The graph stays right: only attributes change.
+/// Calls must already have what the declarations say ([`calls::refresh`]). The graph stays right: only attributes change.
 pub(crate) fn infer_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
     let n = m.funcs.len();
     let (order, scc) = cg.bottom_up_order();
@@ -57,20 +63,23 @@ pub(crate) fn infer_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool
     }
     let weight: Vec<u32> =
         groups.iter().map(|g| order[g.0..g.1].iter().map(|&f| m.funcs[f as usize].insts.len() as u32 / 4).sum()).collect();
+    // Place of each function in its component.
+    let mut place = vec![0u32; n];
+    for g in &groups {
+        order[g.0..g.1].iter().enumerate().for_each(|(k, &f)| place[f as usize] = k as u32);
+    }
     let mut facts: Vec<Facts> = vec![Facts::default(); n];
     let slots = Slots::new(&mut facts);
     let (ctx, funcs) = (&m.ctx, &m.funcs);
     par::graph(&waits, |i| &after[i as usize], &weight, opts.threads, |g, w: &mut Work| {
         let (a, b) = groups[g as usize];
         // SAFETY: this task writes the facts of its own functions; those it reads are of tasks it waited for.
-        w.component(ctx, funcs, &order[a..b], &slots);
+        w.component(ctx, funcs, cg, &Members { list: &order[a..b], place: &place, scc: &scc }, &slots);
     });
-    drop(slots);
 
     let mut any = false;
     for (f, new) in m.funcs.iter_mut().zip(facts) {
-        let sym = &m.ctx.syms[f.sym.0 as usize];
-        if !exact(sym) {
+        if !readable(&m.ctx, f) {
             continue;
         }
         let attrs = f.attrs | new.attrs;
@@ -111,17 +120,27 @@ fn add(p: &mut Param, q: &Param) {
     }
 }
 
+/// A component of the call graph.
+struct Members<'a> {
+    list: &'a [u32],
+    place: &'a [u32],
+    scc: &'a [u32],
+}
+
 #[derive(Default)]
 struct Work {
     origins: Origins,
     cfg: Cfg,
     /// Blocks that can run, in reverse postorder: a call that never returns ends its path.
     rpo: Vec<Block>,
+    /// The calls of these blocks, up to the one that ends the path, with all that is known of the callee.
+    calls: Vec<(Block, Val, FnAttr)>,
     guess: Vec<Facts>,
 }
 
 impl Work {
-    fn component(&mut self, ctx: &Ctx, funcs: &[Func], members: &[u32], done: &Slots<Facts>) {
+    fn component(&mut self, ctx: &Ctx, funcs: &[Func], cg: &CallGraph, m: &Members, done: &Slots<Facts>) {
+        let members = m.list;
         // Inside a cycle, suppose the best of each other, then check until nothing changes.
         let best = |f: &Func| {
             let sig = ctx.get_sig(f.sig);
@@ -132,22 +151,40 @@ impl Work {
         self.guess.clear();
         if members.len() > 1 || self_calls(funcs, members[0]) {
             for &f in members {
-                let known = exact(ctx.sym(funcs[f as usize].sym));
+                let known = readable(ctx, &funcs[f as usize]);
                 self.guess.push(if known { best(&funcs[f as usize]) } else { Facts::default() });
             }
-            for round in 0.. {
+            // Who must be looked at again when the facts of a member change.
+            let inside = |f: u32| m.scc[f as usize] == m.scc[members[0] as usize];
+            let mut callers: Vec<Vec<u32>> = vec![Vec::new(); members.len()];
+            for (k, &f) in members.iter().enumerate() {
+                for s in cg.sites[f as usize].iter().filter(|s| inside(s.callee)) {
+                    let l = &mut callers[m.place[s.callee as usize] as usize];
+                    if l.last() != Some(&(k as u32)) {
+                        l.push(k as u32);
+                    }
+                }
+            }
+            let mut look: Vec<bool> = members.iter().map(|&f| readable(ctx, &funcs[f as usize])).collect();
+            let mut times = vec![0u8; members.len()];
+            loop {
                 let mut changed = false;
                 for (k, &f) in members.iter().enumerate() {
-                    if !exact(ctx.sym(funcs[f as usize].sym)) {
+                    if !std::mem::replace(&mut look[k], false) {
                         continue;
                     }
-                    let new = if round < 6 { self.function(ctx, funcs, f, members, done) } else { Facts::default() };
+                    times[k] += 1;
+                    // Facts only get weaker; give up on those that take their time.
+                    let new = if times[k] <= 6 { self.function(ctx, funcs, f, m, done) } else { Facts::default() };
                     if new != self.guess[k] {
                         self.guess[k] = new;
                         changed = true;
+                        for &c in &callers[k] {
+                            look[c as usize] = times[c as usize] <= 6 && readable(ctx, &funcs[members[c as usize] as usize]);
+                        }
                     }
                 }
-                if !changed || round == 6 {
+                if !changed {
                     break;
                 }
             }
@@ -157,13 +194,13 @@ impl Work {
             return;
         }
         let f = members[0];
-        if exact(ctx.sym(funcs[f as usize].sym)) {
-            let new = self.function(ctx, funcs, f, members, done);
+        if readable(ctx, &funcs[f as usize]) {
+            let new = self.function(ctx, funcs, f, m, done);
             unsafe { *done.get_mut(f as usize) = new };
         }
     }
 
-    fn function(&mut self, ctx: &Ctx, funcs: &[Func], me: u32, members: &[u32], done: &Slots<Facts>) -> Facts {
+    fn function(&mut self, ctx: &Ctx, funcs: &[Func], me: u32, m: &Members, done: &Slots<Facts>) -> Facts {
         let f = &funcs[me as usize];
         let sig = ctx.get_sig(f.sig);
         self.cfg.compute(f);
@@ -173,19 +210,28 @@ impl Work {
         let of = |v: Val| -> Option<&Facts> {
             let (_, body, _) = func_kind(ctx, f.callee_sym(v)?)?;
             let k = body?;
-            if cycle && let Some(at) = members.iter().position(|&x| x == k) {
-                return guess.get(at);
+            if cycle && m.scc[k as usize] == m.scc[me as usize] {
+                return guess.get(m.place[k as usize] as usize);
             }
             // SAFETY: a task we waited for wrote them.
             Some(unsafe { done.get(k as usize) })
         };
-        let ends = |v: Val| {
-            matches!(f.op(v), Op::Call | Op::Invoke)
-                && (f.inst(v).call_attrs().has(FnAttr::NORETURN)
-                    || of(v).is_some_and(|k| k.attrs.has(FnAttr::NORETURN))
-                    || f.callee_sym(v).and_then(|s| func_kind(ctx, s)).is_some_and(|k| k.2.has(FnAttr::NORETURN)))
-        };
-        reach(f, &self.cfg, &ends, &mut self.rpo);
+        self.calls.clear();
+        for &b in &self.cfg.rpo {
+            for v in f.block_insts(b) {
+                if matches!(f.op(v), Op::Call | Op::Invoke) {
+                    let sym = f.callee_sym(v).and_then(|s| func_kind(ctx, s)).map_or(FnAttr::NONE, |k| k.2);
+                    let a = f.inst(v).call_attrs() | sym | of(v).map_or(FnAttr::NONE, |k| k.attrs);
+                    self.calls.push((b, v, a));
+                    if a.has(FnAttr::NORETURN) {
+                        break;
+                    }
+                }
+            }
+        }
+        reach(f, &self.cfg, &mut self.calls, &mut self.rpo);
+        let effect = self.calls.iter().any(|c| !c.2.any(FnAttr::READNONE | FnAttr::READONLY));
+        let mut next = 0;
         let mut last: (Val, Option<&Facts>) = (Val::NONE, None);
         let mut param = |v: Val, k: usize| {
             if last.0 != v {
@@ -293,8 +339,8 @@ impl Work {
                     }
                     Op::Call | Op::Invoke => {
                         let known = of(v);
-                        let sym = f.callee_sym(v).and_then(|s| func_kind(ctx, s));
-                        let a = i.call_attrs() | known.map_or(FnAttr::NONE, |k| k.attrs) | sym.map_or(FnAttr::NONE, |s| s.2);
+                        let a = self.calls[next].2;
+                        next += 1;
                         // The exception of an invoke still goes on.
                         over = a.has(FnAttr::NORETURN) && i.op == Op::Call;
                         nounwind &= i.op == Op::Invoke || a.has(FnAttr::NOUNWIND);
@@ -348,16 +394,16 @@ impl Work {
         set(FnAttr::WRITEONLY, r == 0 && w != 0);
         set(FnAttr::ARGMEMONLY, (r | w) & !PARAMS == 0 && r | w != 0);
         // Allocating is an effect of its own: two calls give two results.
-        if new.attrs.has(FnAttr::READNONE) && (calls_effect(ctx, f, &self.rpo, &of)) {
+        if new.attrs.has(FnAttr::READNONE) && effect {
             new.attrs = new.attrs.without(FnAttr::READNONE).with(FnAttr::ARGMEMONLY);
-        } else if new.attrs.has(FnAttr::READONLY) && calls_effect(ctx, f, &self.rpo, &of) {
+        } else if new.attrs.has(FnAttr::READONLY) && effect {
             new.attrs = new.attrs.without(FnAttr::READONLY);
         }
         let mut set = |a: FnAttr, yes: bool| if yes { new.attrs |= a };
         set(FnAttr::NOUNWIND, nounwind);
         set(FnAttr::NORETURN, !returns);
         set(FnAttr::NORECURSE, norecurse);
-        set(FnAttr::COLD, all_cold(ctx, f, &self.cfg, &self.rpo, &ends));
+        set(FnAttr::COLD, all_cold(f, &self.cfg, &self.rpo, &self.calls));
         if willreturn {
             let loops = Loops::new(&self.cfg, &Dom::new(&self.cfg));
             let ends = |l: usize| constant_trips(f, &loops, l as u32).is_some_and(|t| t.0 < 4096);
@@ -366,7 +412,7 @@ impl Work {
         }
 
         new.params = self.entry_facts(ctx, f, sig, &of);
-        if calls_effect(ctx, f, &self.rpo, &of) {
+        if effect {
             // The memory may be freed before the end: it is not safe to read at any time.
             new.params.iter_mut().for_each(|p| p.size = 0);
         }
@@ -490,25 +536,21 @@ impl Work {
     }
 }
 
-/// Blocks reached from the entry without going past what `ends` a path, in reverse postorder.
-fn reach(f: &Func, cfg: &Cfg, ends: &impl Fn(Val) -> bool, out: &mut Vec<Block>) {
+/// Blocks reached from the entry without going past a call that never returns, in reverse postorder. Keeps the calls of those only.
+fn reach(f: &Func, cfg: &Cfg, calls: &mut Vec<(Block, Val, FnAttr)>, out: &mut Vec<Block>) {
     out.clear();
     out.extend_from_slice(&cfg.rpo);
-    let mut cut = false;
-    let mut stops: Vec<bool> = Vec::new();
-    for &b in &cfg.rpo {
-        let stop = f.block_insts(b).any(|v| f.op(v) == Op::Call && ends(v));
-        cut |= stop && !cfg.succs(b).is_empty();
-        stops.push(stop);
-    }
-    if !cut {
+    let mut stops: Vec<u32> = calls.iter().filter(|c| c.2.has(FnAttr::NORETURN) && f.op(c.1) == Op::Call).map(|c| cfg.order[c.0.ix()]).collect();
+    stops.retain(|&b| !cfg.succs(cfg.rpo[b as usize]).is_empty());
+    if stops.is_empty() {
         return;
     }
     let mut live = vec![false; cfg.rpo.len()];
     let mut work = vec![0u32];
     live[0] = true;
     while let Some(i) = work.pop() {
-        if stops[i as usize] {
+        // In the order of the blocks, as the calls are.
+        if stops.binary_search(&i).is_ok() {
             continue;
         }
         for s in cfg.succs(cfg.rpo[i as usize]) {
@@ -519,6 +561,7 @@ fn reach(f: &Func, cfg: &Cfg, ends: &impl Fn(Val) -> bool, out: &mut Vec<Block>)
         }
     }
     out.retain(|b| live[cfg.order[b.ix()] as usize]);
+    calls.retain(|c| live[cfg.order[c.0.ix()] as usize]);
 }
 
 /// Cuts what follows the calls that never return. True if something went away.
@@ -554,20 +597,6 @@ fn self_calls(funcs: &[Func], f: u32) -> bool {
     f.layout.iter().any(|&b| f.block_insts(b).any(|v| matches!(f.op(v), Op::Call | Op::Invoke) && f.callee_sym(v) == Some(f.sym)))
 }
 
-/// Is there a call that must run each time although it touches nothing we can see (malloc, a clock...)?
-fn calls_effect<'a>(ctx: &Ctx, f: &Func, rpo: &[Block], of: &impl Fn(Val) -> Option<&'a Facts>) -> bool {
-    rpo.iter().any(|&b| {
-        f.block_insts(b).any(|v| {
-            if !matches!(f.op(v), Op::Call | Op::Invoke) {
-                return false;
-            }
-            let sym = f.callee_sym(v).and_then(|s| func_kind(ctx, s)).map_or(FnAttr::NONE, |k| k.2);
-            let a = f.inst(v).call_attrs() | sym | of(v).map_or(FnAttr::NONE, |k| k.attrs);
-            !a.any(FnAttr::READNONE | FnAttr::READONLY)
-        })
-    })
-}
-
 /// A variable that never changes.
 fn constant_memory(ctx: &Ctx, f: &Func, mut p: Val) -> bool {
     while f.op(p) == Op::Gep {
@@ -577,19 +606,20 @@ fn constant_memory(ctx: &Ctx, f: &Func, mut p: Val) -> bool {
 }
 
 /// Does every path from the start go through a call marked cold?
-fn all_cold(ctx: &Ctx, f: &Func, cfg: &Cfg, rpo: &[Block], ends: &impl Fn(Val) -> bool) -> bool {
+fn all_cold(f: &Func, cfg: &Cfg, rpo: &[Block], calls: &[(Block, Val, FnAttr)]) -> bool {
+    if !calls.iter().any(|c| c.2.has(FnAttr::COLD)) {
+        return false;
+    }
     let mut cold = vec![false; f.blocks.len()];
-    let calls_cold = |b: Block| {
-        f.block_insts(b).any(|v| {
-            matches!(f.op(v), Op::Call | Op::Invoke)
-                && (f.inst(v).call_attrs().has(FnAttr::COLD)
-                    || f.callee_sym(v).and_then(|s| func_kind(ctx, s)).is_some_and(|k| k.2.has(FnAttr::COLD)))
-        })
-    };
-    for &b in rpo.iter().rev() {
+    let mut over = vec![false; f.blocks.len()];
+    for (b, _, a) in calls {
+        cold[b.ix()] |= a.has(FnAttr::COLD);
         // Leaving the program is not a sign of coldness by itself.
-        let s = if f.block_insts(b).any(ends) { &[] } else { cfg.succs(b) };
-        cold[b.ix()] = !s.is_empty() && s.iter().all(|s| cold[s.ix()]) || calls_cold(b);
+        over[b.ix()] |= a.has(FnAttr::NORETURN);
+    }
+    for &b in rpo.iter().rev() {
+        let s = if over[b.ix()] { &[] } else { cfg.succs(b) };
+        cold[b.ix()] |= !s.is_empty() && s.iter().all(|s| cold[s.ix()]);
     }
     cold[f.entry().ix()]
 }

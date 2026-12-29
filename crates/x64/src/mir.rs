@@ -787,6 +787,8 @@ pub struct MFunc {
     /// Size of the static allocas and log2 of their alignment (4 at most: more is made by hand).
     pub alloca_size: u32,
     pub args_size: u32,
+    /// Alignment their area needs, when more than 16: the frame is then addressed from rbp.
+    pub args_align: u32,
     /// Has dynamic allocas: rsp moves, the frame goes through rbp.
     pub dynamic: bool,
     pub frame_pointer: bool,
@@ -820,6 +822,7 @@ impl MFunc {
         self.asms.clear();
         self.alloca_size = 0;
         self.args_size = 0;
+        self.args_align = 16;
         self.dynamic = false;
         self.frame_pointer = false;
         self.calls_any = false;

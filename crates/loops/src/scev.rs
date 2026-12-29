@@ -49,6 +49,8 @@ pub struct State {
     log: Vec<Val>,
     /// Blocks whose facts were read then, for the same reason.
     fact_log: Vec<Block>,
+    /// Loops counted then.
+    trip_log: Vec<Block>,
     counting: u32,
     trips: Map<Block, Option<Trip>>,
     facts: Vec<Fact>,
@@ -68,6 +70,7 @@ impl State {
         self.stack.clear();
         self.log.clear();
         self.fact_log.clear();
+        self.trip_log.clear();
         self.counting = 0;
         self.trips.clear();
         self.facts.clear();
@@ -477,7 +480,7 @@ impl Scev {
             }
             step = e2;
         }
-        if self.kind(step) == Ek::Rec {
+        if self.kind(step) == Ek::Rec && self.node(step).head == at {
             // Only when the whole step is one: its own steps must not change (no cubes).
             if self.as_affine(step).is_none() {
                 return self.unknown(cx, v);
@@ -691,11 +694,9 @@ impl Scev {
                     && self.node(r).flags.has(if p.is_signed() { Nw::NSW } else { Nw::NUW })
                     && self.invariant(cx, x, l)
                     && let Some(first) = self.known(cx, p, start, x, head)
-                {
-                    if self.every_last(cx, p, r, x, l, first) {
+                    && self.every_last(cx, p, r, x, l, first) {
                         return Some(first);
                     }
-                }
             }
         }
         None
@@ -818,11 +819,10 @@ impl Scev {
                             if q == p || p == Ne && matches!(q, Ult | Ugt | Slt | Sgt) {
                                 return true;
                             }
-                        } else if q == Eq && p == Eq && self.const_distance(a, y).is_some() {
-                            if self.const_distance(a, y) == self.const_distance(b, z) {
+                        } else if q == Eq && p == Eq && self.const_distance(a, y).is_some()
+                            && self.const_distance(a, y) == self.const_distance(b, z) {
                                 return true;
                             }
-                        }
                     }
                     _ => {
                         let strict = matches!(p, Ult | Slt);
@@ -941,7 +941,9 @@ impl Scev {
             let t = self.count_trips(cx, l);
             self.s.counting -= 1;
             self.s.trips.insert(head, Some(t));
-            if self.s.counting == 0 {
+            if self.s.counting > 0 {
+                self.s.trip_log.push(head);
+            } else {
                 // Read again what was read without knowing this loop.
                 for v in self.s.log.drain(..) {
                     if self.s.memo[v.ix()] != BUSY {
@@ -950,6 +952,9 @@ impl Scev {
                 }
                 for b in self.s.fact_log.drain(..) {
                     self.s.fact_at[b.ix()] = UNSEEN;
+                }
+                for h in self.s.trip_log.drain(..) {
+                    self.s.trips.remove(&h);
                 }
             }
         }
@@ -993,8 +998,8 @@ impl Scev {
             }
             t.exact = all.filter(|&a| self.node(a).size <= MAX_SIZE);
         }
-        if max.is_none() || t.exact.is_none() {
-            if let Some(n) = crate::brute::count(cx, l) {
+        if (max.is_none() || t.exact.is_none())
+            && let Some(n) = crate::brute::count(cx, l) {
                 max = Some(n);
                 if sole {
                     let c = self.konst(cx, n, 64);
@@ -1002,7 +1007,6 @@ impl Scev {
                     t.exits[0].count = Some(c);
                 }
             }
-        }
         t.max = max;
         t
     }

@@ -8,8 +8,12 @@ use zeus_ir::util::Map;
 
 /// LLVMExecutionEngineRef.
 pub struct Engine {
-    /// Modules, and their code once made.
-    modules: Vec<(M, Option<Image>)>,
+    /// Modules, and whether their code is made.
+    modules: Vec<(M, bool)>,
+    /// Code, which stays when its module is taken back.
+    images: Vec<Image>,
+    /// Made by LLVMCreateInterpreterForModule: the same, but it says it has no target machine.
+    interpreter: bool,
     /// Addresses given by LLVMAddGlobalMapping.
     mapped: Map<Vec<u8>, usize>,
     machine: Machine,
@@ -83,17 +87,15 @@ fn create(m: M, level: c_uint, memory: *mut Memory) -> *mut Engine {
     let mut machine = Machine::host();
     machine.options.level = level as c_int;
     machine.options.reloc = 2;
-    Box::into_raw(Box::new(Engine { modules: vec![(m, None)], mapped: Map::default(), machine, memory, error: None }))
+    Box::into_raw(Box::new(Engine { modules: vec![(m, false)], images: Vec::new(), interpreter: false, mapped: Map::default(), machine, memory, error: None }))
 }
 
 impl Engine {
     /// Compiles and links what is not yet.
     fn finish(&mut self) -> Result<(), String> {
-        let first = self.modules.iter().position(|m| m.1.is_none());
-        let Some(first) = first else { return Ok(()) };
-        let mut fresh = Vec::new();
-        for i in first..self.modules.len() {
-            if self.modules[i].1.is_some() {
+        let start = self.images.len();
+        for i in 0..self.modules.len() {
+            if std::mem::replace(&mut self.modules[i].1, true) {
                 continue;
             }
             let obj = pipeline::emit(self.modules[i].0, &self.machine, false)?;
@@ -104,14 +106,20 @@ impl Engine {
                 let mem = unsafe { *self.memory };
                 Image::place(obj, Some(&mut |c, r, s, a, i, n| mem.place(c, r, s, a, i, n)))?
             };
-            self.modules[i].1 = Some(img);
-            fresh.push(i);
+            self.images.push(img);
         }
-        for i in fresh {
-            let mut img = self.modules[i].1.take().unwrap();
-            let r = img.link(&mut |n| self.find(n).or_else(|| jit::process(n)));
-            self.modules[i].1 = Some(img);
-            r.map_err(|e| match e.strip_prefix("Symbols not found: [ ").and_then(|s| s.strip_suffix(" ]")) {
+        if start == self.images.len() {
+            return Ok(());
+        }
+        // Addresses of all first: they may refer to each other.
+        let known: Map<Vec<u8>, usize> = self.images[start..].iter().rev().flat_map(|i| i.exports().map(|s| (s.0.name.clone(), s.1))).collect();
+        for i in start..self.images.len() {
+            let (old, new) = self.images.split_at_mut(i);
+            let find = |n: &[u8]| {
+                let made = || old.iter().flat_map(|i| i.exports()).find(|s| s.0.name == n).map(|s| s.1);
+                self.mapped.get(n).copied().or_else(|| known.get(n).copied()).or_else(made).or_else(|| jit::process(n))
+            };
+            new[0].link(&mut { find }).map_err(|e| match e.strip_prefix("Symbols not found: [ ").and_then(|s| s.strip_suffix(" ]")) {
                 Some(n) => format!("Program used external function '{n}' which could not be resolved!"),
                 None => e,
             })?;
@@ -126,7 +134,7 @@ impl Engine {
         if let Some(&a) = self.mapped.get(name) {
             return Some(a);
         }
-        self.modules.iter().filter_map(|m| m.1.as_ref()).flat_map(|i| i.exports()).find(|s| s.0.name == name).map(|s| s.1)
+        self.images.iter().flat_map(|i| i.exports()).find(|s| s.0.name == name).map(|s| s.1)
     }
     fn address(&mut self, name: &[u8]) -> usize {
         if let Err(e) = self.finish() {
@@ -139,7 +147,7 @@ impl Engine {
         if let Err(e) = self.finish() {
             error::fatal(&e);
         }
-        let l: Vec<usize> = self.modules.iter().filter_map(|m| m.1.as_ref()).flat_map(|i| i.functions(array)).collect();
+        let l: Vec<usize> = self.images.iter().flat_map(|i| i.functions(array)).collect();
         for f in l {
             let _ = jit::call(f, &[], &[], false);
         }
@@ -193,7 +201,13 @@ capi! {
 
     // ---- engines ----
     fn LLVMCreateExecutionEngineForModule(out: *mut *mut Engine, m: M, err: *mut *mut c_char) -> Bool { LLVMCreateJITCompilerForModule(out, m, 2, err) }
-    fn LLVMCreateInterpreterForModule(out: *mut *mut Engine, m: M, err: *mut *mut c_char) -> Bool { LLVMCreateJITCompilerForModule(out, m, 0, err) }
+    fn LLVMCreateInterpreterForModule(out: *mut *mut Engine, m: M, err: *mut *mut c_char) -> Bool {
+        let bad = LLVMCreateJITCompilerForModule(out, m, 0, err);
+        if bad == 0 {
+            engine(unsafe { *out }).interpreter = true;
+        }
+        bad
+    }
     fn LLVMCreateJITCompilerForModule(out: *mut *mut Engine, m: M, level: c_uint, err: *mut *mut c_char) -> Bool {
         if !check(m, err) {
             return 1;
@@ -224,10 +238,8 @@ capi! {
     fn LLVMDisposeExecutionEngine(e: *mut Engine) {
         let e = unsafe { Box::from_raw(e) };
         let mem = e.memory;
-        for (m, img) in e.modules {
-            drop(img);
-            crate::module::dispose(m);
-        }
+        drop(e.images);
+        e.modules.into_iter().for_each(|m| crate::module::dispose(m.0));
         if !mem.is_null() {
             LLVMDisposeMCJITMemoryManager(mem);
         }
@@ -259,7 +271,7 @@ capi! {
         }
     }
     fn LLVMFreeMachineCodeForFunction(_e: *mut Engine, _f: V) {}
-    fn LLVMAddModule(e: *mut Engine, m: M) { engine(e).modules.push((m, None)); }
+    fn LLVMAddModule(e: *mut Engine, m: M) { engine(e).modules.push((m, false)); }
     fn LLVMRemoveModule(e: *mut Engine, m: M, out: *mut M, _err: *mut *mut c_char) -> Bool {
         engine(e).modules.retain(|x| x.0 != m);
         put(out, m);
@@ -278,7 +290,9 @@ capi! {
         static D: OnceLock<crate::layout::DataLayout> = OnceLock::new();
         D.get_or_init(|| crate::layout::DataLayout::parse(crate::layout::X86_64.as_bytes()).unwrap())
     }
-    fn LLVMGetExecutionEngineTargetMachine(e: *mut Engine) -> *mut Machine { &mut engine(e).machine }
+    fn LLVMGetExecutionEngineTargetMachine(e: *mut Engine) -> *mut Machine {
+        if engine(e).interpreter { std::ptr::null_mut() } else { &mut engine(e).machine }
+    }
     fn LLVMAddGlobalMapping(e: *mut Engine, g: V, p: *mut c_void) { engine(e).mapped.insert(g.name.bytes().to_vec(), p as usize); }
     fn LLVMGetPointerToGlobal(e: *mut Engine, g: V) -> *mut c_void { engine(e).address(g.name.bytes()) as *mut c_void }
     fn LLVMGetGlobalValueAddress(e: *mut Engine, name: *const c_char) -> u64 { engine(e).address(cstr(name)) as u64 }

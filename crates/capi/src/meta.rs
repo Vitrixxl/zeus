@@ -283,7 +283,10 @@ impl Md {
         if let MX::Di(d) = &mut self.x {
             match d.fields.iter_mut().find(|f| f.0 == name) {
                 Some(f) => f.1 = v,
-                None => d.fields.push((name, v)),
+                None => {
+                    d.fields.push((name, v));
+                    crate::api::debuginfo::sort_fields(d);
+                }
             }
         }
     }

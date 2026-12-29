@@ -30,6 +30,8 @@ pub struct Options {
     pub only_func: Option<String>,
     pub profile: Option<String>,
     pub instrument: bool,
+    /// Link Zeus's memory allocator in.
+    pub alloc: bool,
     /// Options given through a linker, parsed late.
     pub extra: Vec<String>,
 }
@@ -50,6 +52,7 @@ impl Default for Options {
             only_func: None,
             profile: None,
             instrument: false,
+            alloc: false,
             extra: Vec::new(),
         }
     }
@@ -82,6 +85,8 @@ impl Options {
             "--only-func" => self.only_func = Some(text()?),
             "--profile" => self.profile = Some(text()?),
             "--instrument" => self.instrument = true,
+            "--alloc" => self.alloc = true,
+            "--no-alloc" => self.alloc = false,
             _ => return Err(format!("unknown option {a}")),
         }
         Ok(())
@@ -310,6 +315,10 @@ fn optimize(
         guard.check()?;
         clock.step("vectorize");
     }
+    if o.alloc {
+        add_allocator(m, &ipo, threads)?;
+        clock.step("allocator");
+    }
     let pending = zeus_ipo::map_funcs(m, threads, |ctx, f, s: &mut Scratch| {
         if o.level > 1 {
             guard.pass(ctx, f, "loops unroll", |f| {
@@ -332,6 +341,30 @@ fn optimize(
     });
     guard.check()?;
     clock.step("late optimizations");
+    Ok(())
+}
+
+/// What the C library's allocator exports: ours replaces all of it, or a block could be freed by the other one.
+pub const ALLOCATOR: &[&[u8]] = &[
+    b"malloc", b"free", b"calloc", b"realloc", b"reallocarray", b"aligned_alloc", b"memalign", b"posix_memalign", b"valloc",
+    b"pvalloc", b"malloc_usable_size", b"cfree",
+];
+
+/// Links the allocator in, once the optimizer has made the most of knowing what `malloc` means, then puts its fast paths at
+/// the calls that run often.
+fn add_allocator(m: &mut Module, ipo: &zeus_ipo::Options, threads: usize) -> Result<(), String> {
+    let mut rt = zeus_bc::read(zeus_rt::ALLOC)?;
+    zeus_ipo::internalize(&mut rt, |n| ALLOCATOR.contains(&n));
+    let opt_run = |phase| move |ctx: &Ctx, f: &mut Func, s: &mut Scratch| drop(s.opt.run(ctx, f, phase));
+    let nothing = |_: &Ctx, _: &mut Func, _: &mut Scratch| {};
+    zeus_ipo::run(
+        &mut rt,
+        ipo,
+        &zeus_ipo::Pipelines { early: &opt_run(opt::Phase::Early), simplify: &opt_run(opt::Phase::Main), late: &nothing },
+    )?;
+    let program = std::mem::take(m);
+    *m = zeus_ipo::link(vec![program, rt], threads, &|_| false)?;
+    zeus_ipo::inline_only(m, ipo, &[b"malloc", b"free", b"calloc", b"realloc"], opt_run(opt::Phase::Main));
     Ok(())
 }
 

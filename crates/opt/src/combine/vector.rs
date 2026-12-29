@@ -218,7 +218,8 @@ impl Cx<'_> {
             y = self.f.poison(self.f.ty(a));
             changed = true;
         }
-        // Through one shuffle of one source, when that leaves at most two sources.
+        // Two shuffles in one, when machines surely do that one in one instruction. Others are what somebody chose with the
+        // target in mind (the vectorizer): what looks simpler here can cost more there.
         if !changed {
             let d = *self.f.inst(x);
             if d.op == Op::Shuffle && !uses(&mask).1 {
@@ -229,6 +230,14 @@ impl Cx<'_> {
                     }
                 }
                 (x, y) = (d.va(), d.vb());
+                let src = self.f.ty(x);
+                let one = !mask.iter().any(|&l| l != u32::MAX && l >= src.lanes());
+                let first = mask.iter().zip(0..).find(|m| *m.0 != u32::MAX).map_or(0, |m| m.0.wrapping_sub(m.1));
+                let run = mask.iter().zip(0..).all(|(&l, k)| l == u32::MAX || l == first.wrapping_add(k));
+                let small = src.scalar().bits() >= 32 && src.bits() <= 128 && i.ty.bits() <= 128;
+                if !(one && (small || run) || mask == inner) {
+                    return None;
+                }
                 changed = true;
             }
         }

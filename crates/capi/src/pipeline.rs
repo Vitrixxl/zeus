@@ -43,7 +43,7 @@ fn options(m: M, t: &Machine) -> Result<driver::Options, String> {
 /// An object file, or its assembly.
 pub fn emit(m: M, t: &Machine, asm: bool) -> Result<Vec<u8>, String> {
     let o = options(m, t)?;
-    let text = crate::print::module(m, false);
+    let text = crate::print::short(m);
     let object = driver::whole_program(&[("module", &text)], &o, &|_| true, &|_| false)?;
     if asm { crate::asm::from_object(&object) } else { Ok(object) }
 }
@@ -58,7 +58,7 @@ pub fn finish(mut m: M) {
         // Whoever reads the text must be able to run it anywhere.
         o.attrs.clear();
         o.emit = driver::Emit::Ll;
-        let text = crate::print::module(m, false);
+        let text = crate::print::short(m);
         let text = driver::whole_program(&[("module", &text)], &o, &|_| true, &|_| false)?;
         crate::parse::read(m.ctx, &text, m.id.bytes())
     });
@@ -130,7 +130,10 @@ fn replace(mut m: M, new: M) {
 /// LLVMRunPasses: checks the pipeline as LLVM does and remembers how much optimization it means.
 pub fn request(mut m: M, f: V, passes: &str) -> Result<(), String> {
     let list = split(passes).ok_or_else(|| format!("invalid pipeline '{passes}'"))?;
-    let level = level_of(&list, if f.is_null() { b' ' } else { b'f' })?;
+    let one = !f.is_null();
+    // For one function, the message tells where it was.
+    let level = level_of(&list, if one { b'f' } else { b' ' })
+        .map_err(|e| if one { format!("{e} in pipeline '{passes}'") } else { e })?;
     if list.iter().any(|p| p.name == "verify")
         && let Err(e) = crate::verify::module(m)
     {

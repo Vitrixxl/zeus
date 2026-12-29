@@ -530,11 +530,19 @@ fn reduce(file: &Path, c: &Config, bad: &Bad, limit: u64) -> Option<PathBuf> {
     }
     Run::new(a).go();
     // A wrong program: first the function, then only that function shrinks, which is much faster.
-    let alone = if kind == "wrong" { guilty(&tools(), c, &best, &dir, limit / 3) } else { None };
+    let mut alone = if kind == "wrong" { guilty(&tools(), c, &best, &dir, limit / 3) } else { None };
     if let Some((name, one, robj, _)) = &alone {
-        eprintln!("in function {name}");
-        let _ = std::fs::copy(one, &best);
         env.push(("FUZZ_REST".into(), robj.to_string_lossy().into_owned()));
+        let mut r = Run::new([me.clone().into_os_string(), "test".into(), one.clone().into_os_string()]);
+        r.env = env.clone();
+        if r.go().code == 0 {
+            eprintln!("in function {name}");
+            let _ = std::fs::copy(one, &best);
+        } else {
+            // Taken apart, clang's levels disagree: shrink the whole program instead.
+            env.pop();
+            alone = None;
+        }
     }
     let stages = [
         "function-bodies,functions,global-values,aliases",

@@ -102,7 +102,7 @@ impl<'a> Parser<'a> {
     fn ws(&mut self) {
         while let Some(&c) = self.s.get(self.at) {
             match c {
-                b' ' | b'\n' | b'\t' | b'\r' => self.at += 1,
+                b' ' | b'\n' | b'\t' | b'\r' | 0 => self.at += 1,
                 b';' => {
                     let rest = &self.s[self.at..];
                     self.at += rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len());

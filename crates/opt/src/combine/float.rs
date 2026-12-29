@@ -349,12 +349,11 @@ impl Cx<'_> {
                 } else {
                     (0.0, 2f64.powi(w as i32))
                 };
-                let less = matches!(q, IPred::Slt | IPred::Sle | IPred::Ult | IPred::Ule | IPred::Ne);
                 if k >= hi {
-                    return yes(self, less);
+                    return yes(self, matches!(q, IPred::Slt | IPred::Sle | IPred::Ult | IPred::Ule | IPred::Ne));
                 }
                 if k < lo {
-                    return yes(self, !less || q == IPred::Ne);
+                    return yes(self, matches!(q, IPred::Sgt | IPred::Sge | IPred::Ugt | IPred::Uge | IPred::Ne));
                 }
                 let r = k.trunc();
                 let n = self.int(t, r as i128 as u128);

@@ -347,11 +347,12 @@ impl Isel<'_> {
             let i = self.f.inst(o);
             if !(i.op == Op::FCmp && matches!(i.fpred(), FPred::Oeq | FPred::Une)) {
                 let a = self.addr(p)?;
-                if let Cond::Cc(cc) = self.flags_of(o)? {
-                    self.emit(MInst::new(O::SETCCM, Size::B).mem(a).cc(cc));
-                    return Ok(());
+                match self.flags_of(o)? {
+                    Cond::Cc(cc) => self.emit(MInst::new(O::SETCCM, Size::B).mem(a).cc(cc)),
+                    Cond::Const(b) => self.emit(MInst::new(O::ST, Size::B).mem(a).i(b as i32)),
+                    _ => return Err("x64: comparison that takes two flags in memory".into()),
                 }
-                return Err("x64: constant comparison".into());
+                return Ok(());
             }
         }
         if self.feat.has(Feat::MOVBE)

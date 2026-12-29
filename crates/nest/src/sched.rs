@@ -103,8 +103,10 @@ pub fn way(w: &Walk, v: u32, vf: u32, m: u32, m_width: u32) -> Way {
 const IMPOSSIBLE: f64 = 1e40;
 
 /// Cycles to bring a line that the hardware saw coming, and one that it did not.
-const NEAR_LINE: f64 = 1.5;
-const FAR_LINE: f64 = 5.0;
+const NEAR_LINE: f64 = 0.5;
+const FAR_LINE: f64 = 4.0;
+/// Times the straight code of a loop can be written side by side.
+const MAX_COPIES: u32 = 16;
 
 impl<'a> Estimator<'a> {
     pub fn new(f: &'a Func, nest: &'a Nest, polys: &'a Polys, cost: Cost, deps: &Deps) -> Estimator<'a> {
@@ -158,13 +160,17 @@ impl<'a> Estimator<'a> {
     }
 
     /// Cycles of one turn of the straight code `nodes`, all copies together.
-    pub fn region(&self, deps: &Deps, nodes: &[u32], open: &Open, vloop: u32, vf: u32) -> f64 {
+    pub fn region(&self, deps: &Deps, nodes: &[u32], open: &Open, vloop: u32, vf: u32, recs: u32) -> f64 {
         self.evals.set(self.evals.get() + 1);
         let nest = self.nest;
         let &(m, m_width) = open.loops.last().unwrap();
         let bit = |l: u32| 1u32 << l;
         let wide: Vec<(u32, u32)> = open.loops.iter().copied().filter(|x| x.1 > 1).collect();
         // Copies of something that changes in these loops, by scalars and by vectors.
+        let sides = wide.iter().map(|x| x.1).product::<u32>() / vf;
+        if sides > MAX_COPIES || sides as usize * nodes.len() > 600 {
+            return IMPOSSIBLE;
+        }
         let copies = |vary: u32| wide.iter().filter(|x| vary & bit(x.0) != 0).map(|x| x.1 as i32).product::<i32>();
         let in_lanes = |vary: u32| vf > 1 && vary & bit(vloop) != 0;
         let count = |vary: u32, vector: bool| if vector && in_lanes(vary) { copies(vary) / vf as i32 } else { copies(vary) };
@@ -249,7 +255,7 @@ impl<'a> Estimator<'a> {
                     _ => (0..vf).map(|i| 3 + if write { self.cost.extract(n.ty, i, vf) } else { self.cost.insert(n.ty, i) }).sum(),
                 };
         }
-        for (k, r) in nest.loops[m as usize].recs.iter().enumerate() {
+        for (k, r) in nest.loops[m as usize].recs.iter().enumerate().filter(|x| recs >> x.0 & 1 != 0) {
             let red = self.moves.reds[m as usize][k];
             todo.push((r.next, 1));
             if r.last {
@@ -389,7 +395,7 @@ impl<'a> Estimator<'a> {
     }
     /// What is made once before and after a loop.
     fn edges(&self, deps: &Deps, s: &SLoop, open: &Open) -> f64 {
-        let one = |n: &[u32]| if n.is_empty() || open.loops.is_empty() { 0.0 } else { self.region(deps, n, open, s.edge.0, s.edge.1) };
+        let one = |n: &[u32]| if n.is_empty() || open.loops.is_empty() { 0.0 } else { self.region(deps, n, open, s.edge.0, s.edge.1, 0) };
         one(&s.before) + one(&s.after)
     }
     fn turning(&self, deps: &Deps, s: &SLoop, open: &Open) -> f64 {
@@ -398,7 +404,7 @@ impl<'a> Estimator<'a> {
             s.body
                 .iter()
                 .map(|b| match b {
-                    Sched::Nodes(n) => self.region(deps, n, &o, if vf > 1 { s.vloop } else { u32::MAX }, vf),
+                    Sched::Nodes(n) => self.region(deps, n, &o, if vf > 1 { s.vloop } else { u32::MAX }, vf, s.recs),
                     Sched::Loop(c) => {
                         let mut c = c.clone();
                         if w == 1 {
@@ -463,7 +469,10 @@ struct Search<'a, 'b> {
     /// By loop: widths worth trying there when it is not innermost.
     widths: Vec<Vec<u32>>,
     vfs: Vec<u32>,
+    /// Lanes that some code cannot take: (its loop, or `EDGE` + that loop for what is around it; loop of the lanes; lanes).
+    bans: Vec<(u32, u32, u32)>,
 }
+const EDGE: u32 = 1 << 16;
 
 impl Search<'_, '_> {
     /// Chooses lanes for what is made around loop `s`, among those of the loops outside.
@@ -475,6 +484,9 @@ impl Search<'_, '_> {
         let mut best = (self.e.edges(self.deps, s, open), s.edge);
         for &vf in &self.vfs {
             for &(l, _) in open.loops.iter().filter(|x| x.1 % vf == 0) {
+                if self.bans.contains(&(EDGE + s.key(), l, vf)) {
+                    continue;
+                }
                 s.edge = (l, vf);
                 let t = self.e.edges(self.deps, s, open);
                 if t < best.0 {
@@ -495,6 +507,9 @@ impl Search<'_, '_> {
             let edges = self.edge(&mut plain, open);
             best = (self.e.turning(self.deps, &plain, open) + edges, plain.clone());
             let mut try_one = |width: u32, vloop: u32, vf: u32| {
+                if self.bans.contains(&(s.key(), vloop, vf)) {
+                    return;
+                }
                 let c = SLoop { width, vloop, vf, ..plain.clone() };
                 let t = self.e.turning(self.deps, &c, open) + edges;
                 if t < best.0 * 0.98 {
@@ -534,7 +549,7 @@ impl Search<'_, '_> {
             let mut options = vec![(u32::MAX, 1)];
             if c.body.iter().any(|b| matches!(b, Sched::Nodes(n) if n.iter().any(|&n| self.e.walk(n).is_some()))) {
                 for &vf in &self.vfs {
-                    options.extend(o.loops.iter().filter(|x| x.1 % vf == 0).map(|x| (x.0, vf)));
+                    options.extend(o.loops.iter().filter(|x| x.1 % vf == 0 && !self.bans.contains(&(s.key(), x.0, vf))).map(|x| (x.0, vf)));
                 }
             }
             for (vloop, vf) in options {
@@ -597,7 +612,7 @@ fn reorder(nest: &Nest, root: u32, band: &[u32], order: &[u32]) -> SLoop {
         // Only the outermost one can have something around it, and it keeps its place then.
         let lp = &nest.loops[band[0] as usize];
         let (before, after) = if l == order[0] { (lp.before.clone(), lp.after.clone()) } else { (Vec::new(), Vec::new()) };
-        body = vec![Sched::Loop(SLoop { l, width: 1, vloop: u32::MAX, vf: 1, body, before, after, edge: (u32::MAX, 1) })];
+        body = vec![Sched::Loop(SLoop { l, width: 1, vloop: u32::MAX, vf: 1, body, before, after, edge: (u32::MAX, 1), recs: !0, part: 0 })];
     }
     let Some(Sched::Loop(new)) = body.pop() else { unreachable!() };
     rebuild(&as_written(nest, root), band[0], &new)
@@ -630,8 +645,14 @@ fn counts_ok(nest: &Nest, order: &[u32]) -> bool {
     })
 }
 
-/// The schedule for the nest and how much faster it should be, if anything beats doing the innermost loops alone.
-pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<(SLoop, f64)> {
+/// Cycles of a nest: as it is with its innermost loops vectorized alone, and in the best way found, if that is worth it.
+pub struct Choice {
+    pub alone: f64,
+    pub best: Option<(SLoop, f64)>,
+}
+
+/// The schedule for the nest, if anything clearly beats doing the innermost loops alone.
+pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<Choice> {
     let nest = e.nest;
     let small = e.moves.walks.iter().map(|w| w.size).min()?;
     let large = e.moves.walks.iter().map(|w| w.size).max()?;
@@ -643,7 +664,8 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<(SLoop, f64)> {
     let written = as_written(nest, root);
     // Baseline: what vectorizing innermost loops alone gives.
     let alone = {
-        let s = Search { e, deps, widths: vec![vec![1]; nest.loops.len()], vfs: vfs.clone() };
+        let bans = banned(nest, deps, &written, &vfs, true);
+        let s = Search { e, deps, widths: vec![vec![1]; nest.loops.len()], vfs: vfs.clone(), bans };
         s.best(&written, &Open::default()).0
     };
     // How many iterations of each loop could run together, if that loop alone was widened.
@@ -686,6 +708,9 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<(SLoop, f64)> {
             }
         }
     }
+    // Innermost loops that do several unrelated things can do them one after the other: each can then have its own lanes.
+    let cut: Vec<_> = orders.iter().filter_map(|(p, o)| cut_leaves(nest, deps, o).map(|c| (p.clone(), c))).collect();
+    orders.extend(cut);
     for (_, o) in orders {
         // Widening a loop needs its order to allow it: checked one loop at a time first, to try fewer things.
         if !deps.legal(nest, std::slice::from_ref(&Sched::Loop(o.clone()))) {
@@ -701,23 +726,184 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<(SLoop, f64)> {
                 }
             });
         }
-        let s = Search { e, deps, widths, vfs: vfs.clone() };
-        found.push(s.best(&o, &Open::default()));
+        let bans = banned(nest, deps, &o, &vfs, false);
+        let s = Search { e, deps, widths, vfs: vfs.clone(), bans };
+        let b = s.best(&o, &Open::default());
+        if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
+            eprintln!("  try {:.0}: {} bans {:?}", b.0, show(&b.1), s.bans);
+        }
+        found.push(b);
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (t, s) in found {
         if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  nest: {:.0} cycles, {alone:.0} by innermost loops alone: {}", t, show(&s));
         }
-        if t > alone * 0.85 || t >= IMPOSSIBLE {
-            return None;
+        if t > alone * 0.8 || t >= IMPOSSIBLE {
+            break;
         }
         if deps.legal(nest, std::slice::from_ref(&Sched::Loop(s.clone()))) {
-            return Some((s, alone / t));
+            return Some(Choice { alone, best: Some((s, t)) });
         }
         crate::leaf::why("nest: not legal");
     }
-    None
+    Some(Choice { alone, best: None })
+}
+
+/// Lanes that the dependences rule out, for each piece of code taken alone.
+fn banned(nest: &Nest, deps: &Deps, s: &SLoop, vfs: &[u32], leaves_only: bool) -> Vec<(u32, u32, u32)> {
+    fn walk(s: &SLoop, path: &mut Vec<u32>, out: &mut Vec<(u32, bool, Vec<u32>)>) {
+        if !s.before.is_empty() || !s.after.is_empty() {
+            out.push((s.key(), true, path.clone()));
+        }
+        path.push(s.l);
+        out.push((s.key(), false, path.clone()));
+        for b in &s.body {
+            if let Sched::Loop(c) = b {
+                walk(c, path, out);
+            }
+        }
+        path.pop();
+    }
+    fn lanes(s: &mut SLoop, l: u32, edge: bool, v: u32, vf: u32) {
+        if s.key() == l {
+            if edge { s.edge = (v, vf) } else { (s.vloop, s.vf) = (v, vf) }
+        }
+        for b in &mut s.body {
+            if let Sched::Loop(c) = b {
+                lanes(c, l, edge, v, vf);
+            }
+        }
+    }
+    let mut places = Vec::new();
+    walk(s, &mut Vec::new(), &mut places);
+    let mut out = Vec::new();
+    for (l, edge, path) in places {
+        for &v in &path {
+            if leaves_only && v != l & 255 {
+                continue;
+            }
+            for &vf in vfs {
+                // More lanes than what is already too many.
+                let tag = if edge { EDGE + l } else { l };
+                let worse = out.iter().any(|b: &(u32, u32, u32)| b.0 == tag && b.1 == v && b.2 < vf);
+                let mut t = s.clone();
+                widen(&mut t, v, vf);
+                lanes(&mut t, l, edge, v, vf);
+                if worse || !deps.legal(nest, std::slice::from_ref(&Sched::Loop(t))) {
+                    out.push((tag, v, vf));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The schedule with its innermost loops cut into independent parts, if some have several.
+fn cut_leaves(nest: &Nest, deps: &Deps, s: &SLoop) -> Option<SLoop> {
+    let mut out = s.clone();
+    let mut any = false;
+    let mut body = Vec::new();
+    for b in &s.body {
+        match b {
+            Sched::Nodes(_) => body.push(b.clone()),
+            Sched::Loop(c) if !c.body.iter().any(|b| matches!(b, Sched::Loop(_))) => {
+                let parts = cut(nest, deps, c);
+                any |= parts.len() > 1;
+                body.extend(parts.into_iter().map(Sched::Loop));
+            }
+            Sched::Loop(c) => match cut_leaves(nest, deps, c) {
+                Some(n) => {
+                    any = true;
+                    body.push(Sched::Loop(n));
+                }
+                None => body.push(b.clone()),
+            },
+        }
+    }
+    out.body = body;
+    any.then_some(out)
+}
+fn cut(nest: &Nest, deps: &Deps, s: &SLoop) -> Vec<SLoop> {
+    let whole = vec![s.clone()];
+    let [Sched::Nodes(nodes)] = &s.body[..] else { return whole };
+    let lp = &nest.loops[s.l as usize];
+    if !s.before.is_empty() || !s.after.is_empty() || !lp.trip.nonzero || lp.recs.len() > 16 {
+        return whole;
+    }
+    // What the loop is for: stores and recurrences, with the loads each one needs.
+    let mut sinks: Vec<(Option<u32>, u32, Vec<u32>, Vec<u32>)> = Vec::new();
+    let needs = |roots: Vec<R>| {
+        let (mut todo, mut seen, mut loads, mut recs) = (roots, Vec::new(), Vec::new(), Vec::new());
+        while let Some(r) = todo.pop() {
+            let Some(n) = nest.node(r) else { continue };
+            if seen.contains(&r) {
+                continue;
+            }
+            seen.push(r);
+            match n.kind {
+                Kind::Rec if n.args[1] == s.l => recs.push(n.args[0]),
+                Kind::Load if nodes.contains(&r) => {
+                    loads.push(r);
+                    todo.push(n.pred);
+                    todo.extend(&nest.poly_nodes[n.poly as usize]);
+                }
+                Kind::Op => {
+                    todo.extend(n.args);
+                    todo.push(n.pred);
+                }
+                Kind::Affine => todo.extend(&nest.poly_nodes[n.poly as usize]),
+                _ => {}
+            }
+        }
+        (loads, recs)
+    };
+    for &id in nodes {
+        let n = &nest.nodes[id as usize];
+        if n.kind == Kind::Store {
+            let mut roots = vec![n.args[0], n.pred];
+            roots.extend(&nest.poly_nodes[n.poly as usize]);
+            let (loads, recs) = needs(roots);
+            sinks.push((Some(id), 0, loads, recs));
+        }
+    }
+    for (k, r) in lp.recs.iter().enumerate() {
+        let (loads, mut recs) = needs(vec![r.next]);
+        recs.push(k as u32);
+        sinks.push((None, 1 << k, loads, recs));
+    }
+    if sinks.len() < 2 {
+        return whole;
+    }
+    // Those that share a recurrence or may touch the same memory stay together.
+    let mut group: Vec<usize> = (0..sinks.len()).collect();
+    for i in 0..sinks.len() {
+        for j in 0..i {
+            let (a, b) = (&sinks[i], &sinks[j]);
+            let touch = |x: Option<u32>, y: &Vec<u32>, z: Option<u32>| {
+                x.is_some_and(|x| y.iter().chain(z.iter()).any(|&l| deps.may_meet(x, l)))
+            };
+            if a.3.iter().any(|r| b.3.contains(r)) || touch(a.0, &b.2, b.0) || touch(b.0, &a.2, a.0) {
+                let (from, to) = (group[i], group[j]);
+                group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+            }
+        }
+    }
+    let mut out: Vec<SLoop> = Vec::new();
+    for g in 0..sinks.len() {
+        let mine: Vec<usize> = (0..sinks.len()).filter(|&i| group[i] == g).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let keep: Vec<u32> = nodes
+            .iter()
+            .copied()
+            .filter(|n| mine.iter().any(|&i| sinks[i].0 == Some(*n) || sinks[i].2.contains(n)))
+            .collect();
+        let recs = mine.iter().fold(0, |m, &i| m | sinks[i].1);
+        out.push(SLoop { body: vec![Sched::Nodes(keep)], recs, part: out.len() as u32, ..s.clone() });
+    }
+    out
 }
 
 fn widen(s: &mut SLoop, l: u32, w: u32) {

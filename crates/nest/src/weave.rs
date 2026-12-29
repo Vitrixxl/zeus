@@ -267,7 +267,7 @@ impl Weave<'_> {
         let around = self.copies(s.vloop, if lanes_outside { s.vf } else { 1 });
         // First values, one for each copy of the loops around. Those read just before the loop have to wait.
         let mut sums: Vec<Sum> = Vec::new();
-        for (k, r) in lp.recs.iter().enumerate() {
+        for (k, r) in lp.recs.iter().enumerate().filter(|x| s.recs >> x.0 & 1 != 0) {
             let vary = nest.nodes[r.node as usize].vary & !(1 << s.l);
             let vector = lanes_outside && vary >> s.vloop & 1 != 0;
             let late = r.last || depends(nest, r.init, &s.before);

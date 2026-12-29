@@ -2,6 +2,7 @@
 use crate::lift::{Kind, Nest, R};
 use crate::mem::Mem;
 use crate::poly::{Atom, Poly, Polys};
+use crate::system::{FAR, System};
 use zeus_ir::{Ctx, Func, Op, Val};
 
 #[derive(Clone, Debug)]
@@ -76,8 +77,8 @@ pub fn accesses(f: &Func, nest: &Nest, polys: &Polys, l: u32, nodes: &[u32]) -> 
 /// Two accesses of one loop, `a` before `b` in the body (or the same one). All the lanes of an operation run before the next
 /// operation: what goes wrong is `b` at iteration y meeting `a` at a later iteration x of the same group.
 ///
-/// A store never bothers itself: its lanes are written in order when they are not side by side.
-pub fn pair(ctx: &Ctx, f: &Func, mem: &mut Mem, scoped: bool, a: &Acc, b: &Acc) -> Pair {
+/// `most`: iterations at most. A store never bothers itself: its lanes are written in order when they are not side by side.
+pub fn pair(ctx: &Ctx, f: &Func, mem: &mut Mem, scoped: bool, most: Option<i64>, a: &Acc, b: &Acc) -> Pair {
     if a.node == b.node {
         return Pair::Free;
     }
@@ -102,14 +103,43 @@ pub fn pair(ctx: &Ctx, f: &Func, mem: &mut Mem, scoped: bool, a: &Acc, b: &Acc) 
             // A stride only known at run time.
             return Pair::Check;
         }
-        // Same array walked at two speeds.
-        return Pair::No;
+        // One object walked at two speeds: exact when the number of iterations is known.
+        let (Some(ca), Some(cb)) = (ca.as_const(), cb.as_const()) else { return Pair::Check };
+        let top = most.map_or(FAR, |n| n - 1);
+        // Counters of `a` and `b`, and how much later `a` is.
+        let mut s = System { vars: vec![(0, top), (0, top), (1, FAR)], cons: Vec::new() };
+        s.add(vec![(0, ca), (1, -cb)], 1 - a.size - d, b.size - 1 - d);
+        s.add(vec![(0, 1), (1, -1), (2, -1)], 0, 0);
+        let mut scratch = Vec::new();
+        if !s.feasible(&[], &mut scratch) {
+            return Pair::Free;
+        }
+        // The largest group of iterations that is still safe.
+        let safe = (1..=6).map(|k| 1i64 << k).take_while(|w| !s.feasible(&[(2, 1, w - 1)], &mut scratch)).last();
+        return match safe {
+            Some(w) => Pair::Under(w),
+            // Far apart, and maybe never that far along: worth a test at run time.
+            None if most.is_none() && d.unsigned_abs() > 4096 && (ca != 0 && cb != 0) => Pair::Check,
+            None => Pair::No,
+        };
     }
     if mem.distinct(ctx, f, a.ptr, b.ptr) || !may_overlap(ctx, f, scoped, a.src, b.src) {
         return Pair::Free;
     }
     if a.coef.is_some() && b.coef.is_some() { Pair::Check } else { Pair::No }
 }
+/// Can these two accesses never touch the same bytes, at any two iterations?
+pub fn apart(ctx: &Ctx, f: &Func, mem: &mut Mem, scoped: bool, most: Option<i64>, a: &Acc, b: &Acc) -> bool {
+    if let (Some(ca), Some(cb), Some(d)) = (&a.coef, &b.coef, a.rest.distance(&b.rest)) {
+        let (Some(ca), Some(cb)) = (ca.as_const(), cb.as_const()) else { return false };
+        let top = most.map_or(FAR, |n| n - 1);
+        let mut s = System { vars: vec![(0, top), (0, top)], cons: Vec::new() };
+        s.add(vec![(0, ca), (1, -cb)], 1 - a.size - d, b.size - 1 - d);
+        return !s.feasible(&[], &mut Vec::new());
+    }
+    mem.distinct(ctx, f, a.ptr, b.ptr) || !may_overlap(ctx, f, scoped, a.src, b.src)
+}
+
 /// What the front end told. Alias scopes declared inside the loop only hold within one iteration.
 pub fn may_overlap(ctx: &Ctx, f: &Func, scoped: bool, a: Val, b: Val) -> bool {
     if !scoped {

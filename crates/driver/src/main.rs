@@ -26,6 +26,7 @@ Options:
   -mattr=<+a,-b>         processor extensions, as LLVM names them
   -fno-pic               position-dependent code
   --exe                  the inputs are a whole executable: only main and --keep=<name,...> stay visible
+  --alloc                link Zeus's memory allocator in (automatic when linking an executable with zeus ld or zeus cc)
   --profile=<file>       use a profile
   --instrument           make a program that writes a profile when it ends (zeus.prof, or $ZEUS_PROFILE)
   --threads=<n>          default: all cores

@@ -64,8 +64,8 @@ impl Out<'_> {
         let local = if self.fr.fp { RBP } else { RSP };
         match x.base {
             R::NONE => {}
-            R::FRAME => (m.base, m.disp) = (local, self.fr.allocas + x.disp),
-            R::SLOT => (m.base, m.disp) = (local, self.fr.slots + self.slot_off[x.disp as usize]),
+            R::FRAME => (m.base, m.disp) = (local, self.fr.allocas + x.disp - self.unpushed()),
+            R::SLOT => (m.base, m.disp) = (local, self.fr.slots + self.slot_off[x.disp as usize] - self.unpushed()),
             R::ARGS => m.base = RSP,
             R::INARG if !self.framed => (m.base, m.disp) = (RSP, 8 + x.disp),
             R::INARG => (m.base, m.disp) = (local, self.fr.incoming + x.disp),
@@ -117,6 +117,10 @@ impl Out<'_> {
             }
         }
         m
+    }
+    /// How far rsp is from where the frame wants it, in a block that runs without: locals under rsp are used there too.
+    fn unpushed(&self) -> i32 {
+        if self.framed { 0 } else { 8 * self.fr.saved.count_ones() as i32 }
     }
     fn ir_label(&self, b: u32) -> Label {
         let k = self.ir_labels.partition_point(|x| x.0 < b);
@@ -536,6 +540,7 @@ impl Out<'_> {
                 self.a.jmp(more);
                 self.a.bind(done);
                 self.a.alu(Alu::Sub, Size::Q, RSP, d);
+                self.align_args();
                 self.a.lea(Size::Q, d, Mem::base(RSP, self.fr.args));
             }
             O::GETSP => self.a.mov(Size::Q, d, RSP),
@@ -607,14 +612,26 @@ impl Out<'_> {
         inline::assemble(self.a, ctx, &t.template, t.intel, &args)
     }
 
+    fn align_args(&mut self) {
+        if self.m.args_align > 16 {
+            self.a.alu_i(Alu::And, Size::Q, RSP, -(self.m.args_align as i32));
+        }
+    }
     fn prologue(&mut self, probe: bool) {
+        self.set_up(probe);
+        self.align_args();
+    }
+    fn set_up(&mut self, probe: bool) {
         let mut cfa = 8;
         for r in PUSH {
             if self.fr.saved >> r.0 & 1 != 0 {
                 self.a.push(r);
                 cfa += 8;
                 if self.cfi {
-                    self.a.cfi(Cfi::CfaOffset(cfa));
+                    // (Once it is rbp + 16, the CFA no longer moves.)
+                    if !self.fr.fp || r == RBP {
+                        self.a.cfi(Cfi::CfaOffset(cfa));
+                    }
                     self.a.cfi(Cfi::Save(r, -cfa));
                 }
                 if r == RBP && self.fr.fp {
@@ -741,14 +758,14 @@ fn call_target(a: &mut Asm, m: &MFunc, s: SymRef) -> RelTarget {
     }
 }
 
-/// Does this instruction only work once the frame is set up?
-fn needs_frame(m: &MFunc, i: &MInst, saved: Mask, red_zone: bool) -> bool {
+/// Does this instruction only work once the frame is set up? `under`: locals can be reached under rsp from outside of it.
+fn needs_frame(m: &MFunc, i: &MInst, saved: Mask, under: bool) -> bool {
     if matches!(i.op, O::CALL | O::TLSGD | O::TLSLD | O::ASM | O::FRAMEADDR | O::VASAVE | O::SJSET) {
         return true;
     }
     let r = [i.d, i.a, i.b, i.base, i.idx];
     r.iter().any(|r| r.is_p() && r.0 < 16 && saved & r.bit() != 0)
-        || !red_zone && matches!(i.base, R::FRAME | R::SLOT | R::ARGS)
+        || !under && matches!(i.base, R::FRAME | R::SLOT | R::ARGS)
         || i.op.flags().has(OFl::IMPL) && m.implicit(i).2 & saved != 0
 }
 
@@ -756,7 +773,7 @@ impl Emit {
     /// Gives an offset to each spill slot; two values never needed in a same block can share one. Returns the size.
     fn slots(&mut self, m: &MFunc, l: &Live, fin: &Fin) -> i32 {
         self.slot_off.clear();
-        self.slot_off.resize(m.vregs.len() + 1, 0);
+        self.slot_off.resize(m.vregs.len() + 2, 0);
         // Colors, by size: (log2 of the bytes, offset, blocks where it is busy).
         let words = m.blocks.len().div_ceil(64);
         let mut colors: Vec<(u8, i32)> = Vec::new();
@@ -807,7 +824,8 @@ impl Emit {
         if fin.scratch_slot {
             size = (size + 15) & !15;
             self.slot_off[m.vregs.len()] = size;
-            size += 32;
+            self.slot_off[m.vregs.len() + 1] = size + 32;
+            size += 64;
         }
         size
     }
@@ -859,10 +877,11 @@ impl Emit {
         let wrap = if fp || saved == 0 && (red_zone || size == 0) {
             None
         } else {
+            let under = red_zone && size + 8 * pushed <= 128;
             let needs: Vec<bool> = (fin.blocks.iter())
-                .map(|b| b.pad.is_some() || fin.insts[b.first as usize..b.end as usize].iter().any(|i| needs_frame(m, i, saved, red_zone)))
+                .map(|b| b.pad.is_some() || b.keeps & saved != 0 || fin.insts[b.first as usize..b.end as usize].iter().any(|i| needs_frame(m, i, saved, under)))
                 .collect();
-            crate::wrap::plan(m, fin, &needs)
+            crate::wrap::plan(m, fin, needs, !under)
         };
         let wrap = wrap.map(|w| fin.wrap(m, w));
         self.place(m, fin);
@@ -988,6 +1007,11 @@ impl Emit {
                 }
             }
             self.forward[b] = t as u32;
+        }
+        // Several ways into a loop of empty blocks end at the same one.
+        for b in 1..n {
+            let t = self.forward[b] as usize;
+            self.forward[b] = self.forward[t];
         }
         self.order.clear();
         let first_extra = m.blocks.len();

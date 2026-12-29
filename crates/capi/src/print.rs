@@ -117,6 +117,8 @@ pub struct Printer {
     group_list: Vec<Vec<A>>,
     /// Dumps show the arguments of declarations.
     debug: bool,
+    /// For our own reader: numbers instead of the names of local values, no comment, no debug information.
+    short: bool,
     kinds: C,
 }
 
@@ -239,11 +241,16 @@ impl Printer {
             groups: Map::default(),
             group_list: Vec::new(),
             debug: false,
+            short: false,
             kinds: c,
         }
     }
     pub fn for_module(m: M) -> Printer {
+        Printer::of(m, false)
+    }
+    fn of(m: M, short: bool) -> Printer {
         let mut p = Printer::new(m.ctx);
+        p.short = short;
         let mut t = TypeFinder { seen: Set::default(), values: Set::default(), mds: Set::default(), found: Vec::new() };
         t.module(m);
         for t in t.found {
@@ -257,7 +264,7 @@ impl Printer {
             p.global_slot(g);
             p.attached(g);
         }
-        for n in &m.named_md {
+        for n in m.named_md.iter().filter(|n| Printer::shows(short, n)) {
             n.ops.iter().for_each(|&o| p.md_slot(o));
         }
         for f in m.funcs.iter() {
@@ -265,6 +272,9 @@ impl Printer {
             p.group(&f.glob().attrs.func);
         }
         p
+    }
+    fn shows(short: bool, n: &NamedMd) -> bool {
+        !short || !n.name.bytes().starts_with(b"llvm.dbg.")
     }
     fn global_slot(&mut self, g: V) {
         if g.name.is_empty() {
@@ -274,6 +284,7 @@ impl Printer {
     fn attached(&mut self, v: V) {
         if let Some(mds) = &v.mds {
             let mut l: Vec<_> = mds.to_vec();
+            l.retain(|m| m.0 != 0 || !self.short);
             l.sort_by_key(|m| m.0);
             l.iter().for_each(|m| self.md_slot(m.1));
         }
@@ -315,7 +326,9 @@ impl Printer {
         self.locals.clear();
         self.attached(f);
         for i in f.blocks().flat_map(|b| b.insts()) {
-            i.records().iter().for_each(|r| self.record_slots(r));
+            if !self.short {
+                i.records().iter().for_each(|r| self.record_slots(r));
+            }
             if i.op == op::CALL && i.called_function().is_some_and(|c| c.name.bytes().starts_with(b"llvm.")) {
                 for o in i.operands() {
                     if let X::Md(m) = o.x {
@@ -325,8 +338,9 @@ impl Printer {
             }
             self.attached(i);
         }
+        let short = self.short;
         let add = |l: &mut Map<V, u32>, v: V| {
-            if v.name.is_empty() && !v.ty.is_void() {
+            if (short || v.name.is_empty()) && !v.ty.is_void() {
                 l.insert(v, l.len() as u32);
             }
         };
@@ -500,7 +514,7 @@ impl Printer {
                 }
             }
             vk::ARG | vk::BLOCK | vk::INST => {
-                if !v.name.is_empty() {
+                if !v.name.is_empty() && !self.short {
                     self.s("%");
                     name(&mut self.out, v.name.bytes());
                 } else if let Some(n) = self.locals.get(&v).copied().or_else(|| foreign_slot(v)) {
@@ -554,8 +568,17 @@ impl Printer {
                     let s = m.text(consts::fp_bits(v));
                     self.s(&s);
                 }
-                // ppc_fp128: the high double comes last.
-                None => w!(self.out, "f0x{:032X}", consts::fp_bits(v)),
+                // ppc_fp128: two doubles, the high one last in the file and first here.
+                None => {
+                    let b = consts::fp_bits(v);
+                    let t = crate::big::DOUBLE.text(b as u64 as u128);
+                    // Decimal when six digits say it exactly.
+                    if b >> 64 == 0 && !t.starts_with('f') && crate::big::QUAD.parse(&t) == Some(crate::big::DOUBLE.convert(b, crate::big::QUAD)) {
+                        self.s(&t);
+                    } else {
+                        w!(self.out, "f0x{b:032X}");
+                    }
+                }
             },
             vk::NULL => self.s("null"),
             vk::ZERO if v.ty.kind == tk::VEC && v.ty.subs[0].is_ptr() => {
@@ -742,6 +765,7 @@ impl Printer {
     fn attachments(&mut self, v: V, sep: &str) {
         let Some(mds) = &v.mds else { return };
         let mut l = mds.to_vec();
+        l.retain(|m| m.0 != 0 || !self.short);
         l.sort_by_key(|m| m.0);
         for (k, m) in l {
             self.s(sep);
@@ -1054,7 +1078,9 @@ impl Printer {
     }
     pub fn block(&mut self, b: V) {
         let entry = b.parent.some().is_some_and(|f| f.glob().first == b);
-        if !b.name.is_empty() {
+        if self.short && !entry {
+            w!(self.out, "\n{}:", self.locals[&b]);
+        } else if !b.name.is_empty() && !self.short {
             self.s("\n");
             name(&mut self.out, b.name.bytes());
             self.s(":");
@@ -1065,7 +1091,7 @@ impl Printer {
                 None => self.s("<badref>:"),
             }
         }
-        if !entry {
+        if !entry && !self.short {
             let line = self.out.iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1);
             let col = self.out.len() - line;
             // One space at least.
@@ -1083,7 +1109,7 @@ impl Printer {
         }
         self.s("\n");
         for i in b.insts() {
-            for r in i.records() {
+            for r in if self.short { &[][..] } else { i.records() } {
                 self.s("    ");
                 self.record(r);
                 self.s("\n");
@@ -1091,7 +1117,7 @@ impl Printer {
             self.inst(i);
             self.s("\n");
         }
-        for r in b.records() {
+        for r in if self.short { &[][..] } else { b.records() } {
             self.s("    ");
             self.record(r);
             self.s("\n");
@@ -1180,7 +1206,7 @@ impl Printer {
         let x = f.glob();
         let decl = x.first.is_null();
         let shown: Vec<A> = x.attrs.func.iter().copied().filter(|a| a.kind != STRING).collect();
-        if !shown.is_empty() {
+        if !shown.is_empty() && !self.short {
             self.s("; Function Attrs: ");
             self.attr_set(&shown, false);
             self.s("\n");
@@ -1356,6 +1382,9 @@ impl Printer {
             self.s("\n");
         }
         for n in &m.named_md {
+            if !Printer::shows(self.short, n) {
+                continue;
+            }
             self.s("!");
             md_name(&mut self.out, n.name.bytes());
             self.s(" = !{");
@@ -1381,6 +1410,13 @@ impl Printer {
 pub fn module(m: M, debug: bool) -> Vec<u8> {
     let mut p = Printer::for_module(m);
     p.debug = debug;
+    p.whole(m);
+    p.out
+}
+
+/// For our own reader.
+pub fn short(m: M) -> Vec<u8> {
+    let mut p = Printer::of(m, true);
     p.whole(m);
     p.out
 }

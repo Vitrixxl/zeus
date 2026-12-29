@@ -298,9 +298,8 @@ pub fn annotate(m: &mut Module, whole: bool, threads: usize) -> bool {
         changed |= id != sig || a != attrs;
         m.ctx.syms[i].kind = SymKind::Func { sig: id, body: None, attrs: a };
     }
-    if changed {
-        calls::refresh(m, threads);
-    }
+    // Even if nothing is new here: what declarations say must be on the calls before anything reads them.
+    calls::refresh(m, threads);
     changed
 }
 

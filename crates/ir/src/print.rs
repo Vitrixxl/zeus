@@ -132,6 +132,10 @@ impl<'a> Printer<'a> {
     fn sym(&mut self, s: Sym) {
         self.out.push('@');
         let ctx = self.ctx;
+        // A table the module does not have yet (zeus_opt::PENDING).
+        if s.0 as usize >= ctx.syms.len() {
+            return w!(self, "pending.{}", s.0 & 0x3fff_ffff);
+        }
         match ctx.name(s) {
             [] => w!(self, "__unnamed.{}", s.0),
             n => self.ident(n),

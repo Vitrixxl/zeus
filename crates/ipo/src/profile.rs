@@ -353,19 +353,18 @@ impl Profile {
                 let f = p.funcs.entry((name, hash)).or_default();
                 f.counters.resize(counters.max(f.counters.len()), 0);
                 f.calls.resize_with(calls.max(f.calls.len()), Default::default);
-                for k in 0..counters {
-                    f.counters[k] = f.counters[k].saturating_add(word(at + 32 + 8 * k)?);
+                for (k, c) in f.counters.iter_mut().take(counters).enumerate() {
+                    *c = c.saturating_add(word(at + 32 + 8 * k)?);
                 }
-                for k in 0..calls {
+                for (k, (list, total)) in f.calls.iter_mut().take(calls).enumerate() {
                     let base = at + 32 + 8 * counters + SITE * k;
-                    let (list, total) = &mut f.calls[k];
-                    *total += word(base + 16 * TARGETS)?;
+                    *total = total.saturating_add(word(base + 16 * TARGETS)?);
                     for t in 0..TARGETS {
                         let (to, count) = (word(base + 16 * t)?, word(base + 16 * t + 8)?);
-                        *total += count;
+                        *total = total.saturating_add(count);
                         let Some(&to) = address.get(&to) else { continue };
                         match list.iter_mut().find(|x| x.0 == to) {
-                            Some(x) => x.1 += count,
+                            Some(x) => x.1 = x.1.saturating_add(count),
                             None if count > 0 => list.push((to, count)),
                             None => {}
                         }

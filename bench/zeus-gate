@@ -1,0 +1,69 @@
+#!/bin/bash
+# The check to pass before handing work over: real programs and the basic C suite, in under a minute.
+# usage: bench/zeus-gate [zeus binary]      default: the newest one under target/. Exit code 0 when everything is right.
+#   JOBS=4   checks at once
+cd "$(dirname "$0")/.." || exit 1
+. outils/env.sh
+zeus=$(realpath "${1:-$(ls -t target/{,*/}{release,fast}/zeus 2>/dev/null | head -1)}")
+[ -x "$zeus" ] || { echo "no zeus binary: cargo build --profile fast -p zeus" >&2; exit 2; }
+d=target/gate/in w=$(mktemp -d "${TMPDIR:-/tmp}/zeus-gate.XXXXXX")
+sqlite=corpus/sqlite-amalgamation-3500400 text=$sqlite/shell.c
+
+# Bitcode and reference outputs, made once.
+if [ ! -e $d/ready ]; then
+  mkdir -p $d/{sqlite,lua,zlib,zstd}
+  bc() { # <program> <flags> <files...>
+    local p=$1 flags=$2 f; shift 2
+    for f in "$@"; do
+      clang -c -emit-llvm -O2 -Xclang -disable-llvm-passes -w $flags "$f" -o "$d/$p/$(basename "$f" .c).bc" &
+      while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n; done
+    done
+    wait
+    clang -O1 -w $d/$p/*.bc -o $d/$p.ref -lm -ldl
+  }
+  bc sqlite "-DSQLITE_ENABLE_RTREE -I$sqlite" $sqlite/sqlite3.c corpus/src/sqlite-test-*/test/speedtest1.c
+  bc lua -DLUA_USE_LINUX $(ls corpus/lua-5.4.8/src/*.c | grep -v luac.c)
+  bc zlib -DHAVE_UNISTD_H corpus/zlib-1.3.1/*.c corpus/zlib-1.3.1/test/minigzip.c
+  z=corpus/zstd-1.5.7
+  bc zstd -DZSTD_DISABLE_ASM $z/lib/{common,compress,decompress,dictBuilder}/*.c \
+    $z/programs/{zstdcli,zstdcli_trace,util,timefn,fileio,fileio_asyncio,benchfn,benchzstd,datagen,dibio,lorem}.c
+  touch $d/ready
+fi
+
+# What a program prints that shows it works, without timings.
+output() { # <program> <binary>
+  case $1 in
+  sqlite) timeout 40 "$2" --size 3 --verify :memory: 2>&1 | sed -E 's/ *[0-9]+\.[0-9]+s//; s/\.{2,}//' ;;
+  lua) timeout 20 "$2" bench/gate.lua 2>&1 ;;
+  zlib) timeout 20 "$2" -9 <$text | tee "$2.gz" | md5sum && timeout 20 "$2" -d <"$2.gz" | md5sum ;;
+  zstd) for l in 1 6 16; do timeout 30 "$2" -q -c -$l $text >"$2.zst" && md5sum <"$2.zst" && timeout 20 "$2" -q -dc "$2.zst" | md5sum; done ;;
+  esac
+}
+check() { # <program> <options>
+  local p=$1 n="$w/$1${2// /}" o; shift
+  mkdir "$n"
+  if [[ "$*" == *--exe* ]]; then
+    "$zeus" $* --threads=2 $d/$p/*.bc -o "$n/all.o" 2>"$n/log" || { echo "FAIL  $p $*: $(grep -m1 -E 'panicked|zeus:' "$n/log")"; return 1; }
+  else
+    for o in $d/$p/*.bc; do
+      "$zeus" $* --threads=2 -c "$o" -o "$n/$(basename "$o" .bc).o" 2>"$n/log" || { echo "FAIL  $p $*: $(basename "$o"): $(grep -m1 -E 'panicked|zeus:' "$n/log")"; return 1; }
+    done
+  fi
+  gcc "$n"/*.o -o "$n/run" -lm -ldl 2>"$n/log" || { echo "FAIL  $p $*: link: $(head -1 "$n/log")"; return 1; }
+  if output $p "$n/run" 2>/dev/null | cmp -s - "$w/$p.want"; then echo "ok    $p $*"; else echo "WRONG $p $*"; return 1; fi
+}
+for p in sqlite lua zlib zstd; do output $p "$PWD/$d/$p.ref" 2>/dev/null >"$w/$p.want" & done
+wait
+(
+  for p in lua zlib zstd sqlite; do
+    for o in "-O1" "-O3" "-O3 --exe" "-O3 --exe --alloc" "-O3 -march=x86-64-v3"; do
+      check $p "$o" &
+      while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-4}" ]; do wait -n; done
+    done
+  done
+  ZEUS=$zeus bench/zeus-check --suite c-testsuite --config zeus-O0,zeus-O1,zeus --jobs 3 | grep -E '^  zeus|^(WRONG|crash)' | sed 's/^  /      /'
+  wait
+) | tee "$w/result"
+bad=$(grep -cE '^(FAIL|WRONG|crash)' "$w/result")
+if [ "$bad" = 0 ]; then rm -rf "$w"; echo "all right"; else echo "$bad failures, files left in $w"; fi
+[ "$bad" = 0 ]

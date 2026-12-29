@@ -4,7 +4,7 @@ use crate::an::Analyses;
 use crate::scev::always_goes_on;
 use crate::ssa::{Frontier, Var};
 use zeus_ir::{Alias as Tag, Block, Ctx, Fl, FnAttr, Func, Inst, Mem, Op, Order, Ty, Val};
-use zeus_opt::alias::{Alias, Loc, ModRef, Rel, call_attrs};
+use zeus_opt::alias::{Alias, Loc, Rel, call_attrs};
 use zeus_opt::fwd::Fwd;
 
 /// Alias queries allowed per loop.
@@ -148,7 +148,7 @@ impl Licm {
                     return false;
                 }
                 let l = self.alias.loc(f, v);
-                (runs || self.dereferenceable(h.ctx, f, &l)) && (i.flags.has(Fl::INVARIANT) || !self.clobbered(f, h, &l, i.va()))
+                (runs || self.dereferenceable(h.ctx, f, &l)) && (i.flags.has(Fl::INVARIANT) || !self.clobbered(f, h, &l))
             }
             Op::Call => {
                 let a = call_attrs(h.ctx, f, v);
@@ -176,35 +176,17 @@ impl Licm {
         size.is_some_and(|s| a.off as u64 + l.size <= s)
     }
     /// Can something in the loop write these bytes? They are at the same place at every iteration.
-    fn clobbered(&mut self, f: &Func, h: &mut Here, l: &Loc, _ptr: Val) -> bool {
+    fn clobbered(&mut self, f: &Func, h: &mut Here, l: &Loc) -> bool {
         for &w in &self.writes {
             if h.budget == 0 {
                 return true;
             }
             h.budget -= 1;
-            if self.touches(h.ctx, f, w, l, fixed(f, h, w)).writes {
+            if self.alias.mod_ref(h.ctx, f, w, l, fixed(f, h, w)).writes {
                 return true;
             }
         }
         false
-    }
-
-    /// What instruction `v` does to these bytes. An ordered access counts for all that others see, and for its own bytes.
-    fn touches(&self, ctx: &Ctx, f: &Func, v: Val, l: &Loc, exact: bool) -> ModRef {
-        let i = f.inst(v);
-        let (ptr, ty) = match i.op {
-            Op::Load => (i.va(), i.ty),
-            Op::Store => (i.vb(), f.ty(i.va())),
-            Op::CmpXchg | Op::AtomicRmw => (i.va(), f.ty(i.vb())),
-            _ => return self.alias.mod_ref(ctx, f, v, l, exact),
-        };
-        if i.mem().order > Order::Monotonic {
-            let own = self.alias.at(f, ptr, ty.store_bytes() as u64, v);
-            if self.alias.relate(ctx, f, &own, l, exact) != Rel::No {
-                return ModRef::BOTH;
-            }
-        }
-        self.alias.mod_ref(ctx, f, v, l, exact)
     }
 
     // ---- memory to registers ----
@@ -259,7 +241,7 @@ impl Licm {
                         _ => {}
                     }
                 }
-                let t = self.touches(h.ctx, f, m, &loc, exact);
+                let t = self.alias.mod_ref(h.ctx, f, m, &loc, exact);
                 read |= t.reads;
                 if t.writes {
                     ok = false;
@@ -461,7 +443,7 @@ impl Licm {
 }
 
 /// Nearest block that dominates both.
-fn common(an: &Analyses, a: Block, b: Block) -> Block {
+pub(crate) fn common(an: &Analyses, a: Block, b: Block) -> Block {
     if a.is_none() {
         return b;
     }

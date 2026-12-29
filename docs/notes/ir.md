@@ -24,3 +24,4 @@
 - `lower::Attrs` refuses `null_pointer_is_valid` (`-fno-delete-null-pointer-checks`): it was ignored, and passes suppose the opposite (bc).
 - (ipo) `Symbol::unescaped`: no pointer loaded, received or returned by a call leads to this variable. **For `opt::alias`**: such a pointer
   never overlaps with it, and a call to a declared function with NORECURSE (no call back) does not touch it.
+- `print` and `verify` accept `SymAddr` of a symbol number with bit 30 set: tables `opt` makes before the module has them (opt).

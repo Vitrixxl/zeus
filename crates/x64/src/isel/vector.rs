@@ -46,7 +46,7 @@ impl Isel<'_> {
 
     /// Made without reading memory.
     pub(super) fn easy_const(&self, v: Val) -> bool {
-        match self.f.const_bytes(v) {
+        match self.const_bytes(v) {
             Some(b) => b.iter().all(|&x| x == 0) || b.iter().all(|&x| x == 0xff),
             None => false,
         }
@@ -56,7 +56,7 @@ impl Isel<'_> {
         if self.is_mask(ty) {
             return Err("x64: constant mask without a width".into());
         }
-        let Some(b) = self.f.const_bytes(v) else { return Err(format!("x64: vector constant of {:?}", self.f.op(v))) };
+        let Some(b) = self.const_bytes(v) else { return Err(format!("x64: vector constant of {:?}", self.f.op(v))) };
         self.bytes_const(ty, b)
     }
     pub(super) fn bytes_const(&mut self, ty: Ty, mut b: Vec<u8>) -> Res<R> {
@@ -100,7 +100,7 @@ impl Isel<'_> {
     /// The value of every lane, when they are the same.
     fn splat_const(&self, v: Val) -> Option<u64> {
         let ty = self.f.ty(v);
-        let b = self.f.const_bytes(v)?;
+        let b = self.const_bytes(v)?;
         let n = ty.scalar().store_bytes() as usize;
         if !b.chunks(n).all(|c| c == &b[..n]) {
             return None;
@@ -208,6 +208,13 @@ impl Isel<'_> {
                 Err((vec, k)) => {
                     // That lane alone.
                     let mut r = self.reg(vec)?;
+                    let mut k = k;
+                    if k >= 128 / bits {
+                        let (t, from) = (self.xmm(), self.f.ty(vec));
+                        self.vop_imm(Shape::StoreI, if self.feat.has(Feat::AVX2) { V::Vextracti128 } else { V::Vextractf128 }, from, t, r, R::NONE, 1);
+                        r = t;
+                        k -= 128 / bits;
+                    }
                     if k > 0 {
                         let t = self.xmm();
                         self.vop_imm(Shape::ShiftI, V::Psrldq, vt(2, Ty::I64), t, r, R::NONE, (k * bits / 8) as i32);
@@ -246,7 +253,7 @@ impl Isel<'_> {
         let m = &self.f.extra[i.c as usize..(i.c + i.ty.lanes()) as usize];
         let lane = m.iter().copied().find(|&l| l != NONE)?;
         let n = self.f.ty(i.va()).lanes();
-        if !m.iter().all(|&l| l == lane || l == NONE) || self.f.ty(i.va()).bits() > 128 {
+        if !m.iter().all(|&l| l == lane || l == NONE) {
             return None;
         }
         let (x, lane) = if lane < n { (i.va(), lane) } else { (i.vb(), lane - n) };
@@ -258,7 +265,7 @@ impl Isel<'_> {
 
     /// A constant mask, with lanes as wide as those of `ty`.
     fn mask_const_of(&mut self, v: Val, ty: Ty) -> Res<R> {
-        let bits = self.f.const_bytes(v).ok_or("x64: constant mask")?;
+        let bits = self.const_bytes(v).ok_or("x64: constant mask")?;
         let n = ty.scalar().store_bytes() as usize;
         let mut b = Vec::new();
         for l in 0..ty.lanes() as usize {
@@ -486,7 +493,7 @@ impl Isel<'_> {
     /// A mask in a register, and whether it says the opposite.
     fn mask_either(&mut self, v: Val, ty: Ty) -> Res<(R, bool)> {
         let i = *self.f.inst(v);
-        if i.op == Op::Xor && self.single(v) && self.f.const_bytes(i.vb()).is_some_and(|b| {
+        if i.op == Op::Xor && self.single(v) && self.const_bytes(i.vb()).is_some_and(|b| {
             (0..self.f.ty(v).lanes() as usize).all(|l| b[l / 8] >> (l % 8) & 1 != 0)
         }) {
             let (r, inv) = self.mask_either(i.va(), ty)?;
@@ -508,7 +515,7 @@ impl Isel<'_> {
         let c = i.va();
         if self.f.op(c).is_const() {
             // A shuffle that keeps lanes in place.
-            let b = self.f.const_bytes(c).unwrap_or_else(|| vec![0; 8]);
+            let b = self.const_bytes(c).unwrap_or_else(|| vec![0; 8]);
             let n = ty.lanes();
             let mask: Vec<u32> = (0..n).map(|l| if b[l as usize / 8] >> (l % 8) & 1 != 0 { l } else { n + l }).collect();
             return self.shuffle_lanes(ty, d, t, e, &mask);
@@ -516,7 +523,7 @@ impl Isel<'_> {
         if self.f.inst(c).op == Op::FCmp && self.min_max(v, d)? {
             return Ok(());
         }
-        let zero = |this: &Self, v: Val| this.f.const_bytes(v).is_some_and(|b| b.iter().all(|&x| x == 0));
+        let zero = |this: &Self, v: Val| this.const_bytes(v).is_some_and(|b| b.iter().all(|&x| x == 0));
         let (m, inv) = self.mask_either(c, ty)?;
         if inv {
             std::mem::swap(&mut t, &mut e);
@@ -568,7 +575,7 @@ impl Isel<'_> {
             Some(t) => t,
             None => {
                 // A constant.
-                let b = self.f.const_bytes(v).ok_or("x64: bits of a mask of unknown width")?;
+                let b = self.const_bytes(v).ok_or("x64: bits of a mask of unknown width")?;
                 let mut w = [0; 8];
                 w[..b.len()].copy_from_slice(&b);
                 self.emit(MInst::movi(d, u64::from_le_bytes(w)));
@@ -1163,7 +1170,7 @@ impl Isel<'_> {
                 let m = self.mask_reg(args[1], mt)?;
                 let a = self.addr(args[0])?;
                 let op = self.masked_op(ty)?;
-                let zero = self.f.const_bytes(args[2]).is_some_and(|b| b.iter().all(|&x| x == 0));
+                let zero = self.const_bytes(args[2]).is_some_and(|b| b.iter().all(|&x| x == 0));
                 let undef = matches!(self.f.op(args[2]), Op::Undef | Op::Poison);
                 let r = if zero || undef { d } else { self.temp(ty) };
                 let i = MInst::new(O::v(Shape::V3, op), Size::Q).d(r).a(m).mem(a);

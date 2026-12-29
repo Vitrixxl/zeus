@@ -49,6 +49,8 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
     if loops.irreducible {
         return out;
     }
+    let g = crate::Graph { cfg, dom, loops };
+    let (cfg, dom, loops) = (&g.cfg, &g.dom, &g.loops);
     let mut polys = Polys::default();
     let mut mem = Mem::default();
     let n = loops.loops.len();
@@ -56,14 +58,22 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
     let mut gains = vec![false; n];
     for l in (0..n).rev() {
         let lp = &loops.loops[l];
-        if loops.loops.iter().any(|x| x.parent == l as u32) || lift::hopeless(f, &lp.blocks) {
+        if lift::hopeless(f, &lp.blocks) || !f.counts.is_empty() && f.counts[lp.header.ix()] == 0 {
             continue;
         }
-        if !f.counts.is_empty() && f.counts[lp.header.ix()] == 0 {
+        if loops.loops.iter().any(|x| x.parent == l as u32) {
+            // Whole nests are worth it when more lanes change what they cost, as long as they run long enough.
+            let mut plan = |feat| crate::plan_nest(ctx, f, &g, &mut polys, &mut mem, Cost::new(feat), l as u32).map(|p| p.3);
+            if let Some(new) = plan(feat | EXTRA)
+                && let Some((_, t)) = new.best
+            {
+                let old = plan(feat).map_or(new.alone, |c| c.best.map_or(c.alone, |b| b.1));
+                gains[l] = t < 0.78 * old && old * 10.0 >= MIN_WORK as f64;
+            }
             continue;
         }
-        let Some(mut nest) = lift::lift(ctx, f, &cfg, &dom, &loops, &mut polys, l as u32) else { continue };
-        let Some(mut again) = lift::lift(ctx, f, &cfg, &dom, &loops, &mut polys, l as u32) else { continue };
+        let Some(mut nest) = lift::lift(ctx, f, cfg, dom, loops, &mut polys, l as u32) else { continue };
+        let Some(mut again) = lift::lift(ctx, f, cfg, dom, loops, &mut polys, l as u32) else { continue };
         let turns = nest.loops[0].trip.exact.unwrap_or(256) as i64;
         let mut plan = |feat, nest: &mut lift::Nest| Leaf { ctx, f, polys: &polys, mem: &mut mem, cost: Cost::new(feat) }.plan(nest, 0);
         let Some(new) = plan(feat | EXTRA, &mut nest) else { continue };
@@ -73,12 +83,12 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
     }
     // The largest nests without anything foreign that hold one of them.
     for l in 0..n {
-        let holds = gains.iter().enumerate().any(|(i, &g)| g && inside(&loops, i as u32, l as u32));
+        let holds = gains.iter().enumerate().any(|(i, &g)| g && inside(loops, i as u32, l as u32));
         let taken = out.iter().any(|&h: &Block| {
             let t = loops.loops.iter().position(|x| x.header == h).unwrap();
-            inside(&loops, l as u32, t as u32)
+            inside(loops, l as u32, t as u32)
         });
-        if holds && !taken && movable(f, &cfg, &loops, l as u32).is_some() {
+        if holds && !taken && movable(f, cfg, loops, l as u32).is_some() {
             out.push(loops.loops[l].header);
         }
     }

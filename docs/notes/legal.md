@@ -32,5 +32,7 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. Dead code may be left. Tests
   hidden first pointer (SRET).
 - 128-bit atomics are inline assembly (`lock cmpxchg16b`).
 
-## Not legal's: right after legal with llc, wrong at -O0 (14:45)
-tests/fuzz: compare-before-its-and, i1-constant-store, wrong-ir-1539774113, wrong-ir-1539794222, wrong-ir-1539794337.
+## For x64: right after legal with llc, wrong or refused through the whole of Zeus
+`. outils/env.sh; ZEUS=<path> cargo test -p zeus-legal --test differential` also runs every function through Zeus at -O0 and compares.
+- `tests/ll/x64_narrowed_shift_count.ll`: `lshr (and i64 x, 0xffffffff), 48` becomes `shrl $48`, which shifts by 16. Same for i65 and i96 shifts.
+- Refused: `icmp uge x, 0` ("constant comparison"); shifts of `<16 x i16>` by a Shuffle splat ("by lane").

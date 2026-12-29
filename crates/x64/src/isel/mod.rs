@@ -877,6 +877,27 @@ impl<'a> Isel<'a> {
     fn rhs(&self, i: &Inst) -> Option<u64> {
         if i.op.is_int_bin() || i.op == Op::ICmp { self.f.as_iconst(i.vb()) } else { None }
     }
+    /// The bytes of a constant without symbols; undefined lanes are zero.
+    fn const_bytes(&self, v: Val) -> Option<Vec<u8>> {
+        let i = self.f.inst(v);
+        if i.op != Op::AggConst || !i.ty.is_vec() {
+            return self.f.const_bytes(v);
+        }
+        let bits = i.ty.scalar().bits() as usize;
+        let mut out = vec![0u8; i.ty.store_bytes() as usize];
+        for (k, &l) in self.f.extra_vals(i.a, i.b).iter().enumerate() {
+            let b = match self.f.op(l) {
+                Op::Undef | Op::Poison => continue,
+                _ => self.f.const_bytes(l)?,
+            };
+            if bits < 8 {
+                out[k / 8] |= (b[0] & 1) << (k % 8);
+            } else {
+                out[k * bits / 8..(k + 1) * bits / 8].copy_from_slice(&b[..bits / 8]);
+            }
+        }
+        Some(out)
+    }
     /// A constant as the bytes it has in memory or in a register: an i1 is 0 or 1 there, the others are sign-extended.
     fn stored_const(&self, v: Val) -> Option<i64> {
         if self.f.ty(v) == Ty::I1 { self.f.as_iconst(v).map(|c| c as i64) } else { self.f.as_sconst(v) }

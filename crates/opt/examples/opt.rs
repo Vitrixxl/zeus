@@ -17,6 +17,7 @@ fn main() {
     };
     let most = value("-n").map_or(usize::MAX, |n| n.parse().unwrap());
     let only = value("-f");
+    let budget: Option<u64> = value("-p").map(|n| n.parse().unwrap());
     let data = std::fs::read(&args[0]).unwrap();
     let read = || {
         let r = if zeus_bc::is_bitcode(&data) { zeus_bc::read(&data) } else { zeus_ll::read(&data) };
@@ -94,6 +95,9 @@ fn main() {
         for &p in phases {
             let f = &mut m.funcs[k];
             o.trace = dump;
+            if p == phases[0] {
+                o.budget = budget;
+            }
             if dump {
                 eprintln!("before {p:?}\n{}", zeus_ir::print_func(&m.ctx, f));
             }

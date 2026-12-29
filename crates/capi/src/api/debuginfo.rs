@@ -132,6 +132,11 @@ pub fn layout_of(code: u32) -> Option<(u8, &'static [Field])> {
         _ => return None,
     })
 }
+/// Puts fields in the order they are printed, after one was added.
+pub fn sort_fields(d: &mut Di) {
+    let Some(t) = (7..50).filter_map(layout_of).find(|l| l.0 == d.kind) else { return };
+    d.fields.sort_by_key(|f| t.1.iter().position(|x| x.0 == f.0).unwrap_or(t.1.len()));
+}
 pub fn default_tag(kind: u8) -> u16 {
     match kind {
         mk::BASIC => 0x24,
@@ -555,13 +560,6 @@ capi! {
                 t.fields.push(("nodes", nodes));
                 parent.replace_temp(c.md_di(t, false));
             }
-        }
-        let mut unit = d.unit;
-        if let MX::Di(u) = &mut unit.x {
-            // These come right after the kind of emission.
-            const ORDER: [&str; 6] = ["enums", "retainedTypes", "globals", "imports", "macros", "dwoId"];
-            let start = u.fields.iter().position(|f| f.0 == "emissionKind").map_or(0, |i| i + 1);
-            u.fields[start..].sort_by_key(|f| ORDER.iter().position(|o| *o == f.0).unwrap_or(ORDER.len()));
         }
     }
     fn LLVMDIBuilderFinalizeSubprogram(_d: D, _s: Md) {}

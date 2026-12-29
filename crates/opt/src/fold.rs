@@ -68,6 +68,7 @@ pub fn splat(f: &Func, v: Val) -> Option<u128> {
 
 /// A constant of type `ty` (scalar, or vector with that many lanes).
 pub fn build(f: &mut Func, ty: Ty, lanes: &[Lane]) -> Val {
+    debug_assert!(ty.is_vec() || ty.bits() <= 128, "constant of type {ty:?}");
     if lanes.iter().all(|&l| l == Poison) {
         return f.poison(ty);
     }

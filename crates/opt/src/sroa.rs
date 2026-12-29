@@ -235,6 +235,28 @@ impl Sroa {
                 v = f.next(v);
             }
         }
+        // Phis read some pointers before the scan saw them: around loops. A mix that goes into another one has a use that is not
+        // an access.
+        if !mixed.is_empty() {
+            for &b in &cfg.rpo {
+                let mut v = f.first(b);
+                while v.is_some() && f.op(v) == Op::Phi {
+                    if f.ty(v).is_ptr() {
+                        let own = self.of[v.ix()].0;
+                        for (o, _) in f.phi_pairs(v) {
+                            let a = self.of[o.ix()].0;
+                            if a & MIXED != 0 {
+                                mixed[(a & !MIXED) as usize].1 = false;
+                                if own & MIXED != 0 {
+                                    mixed[(own & !MIXED) as usize].1 = false;
+                                }
+                            }
+                        }
+                    }
+                    v = f.next(v);
+                }
+            }
+        }
         let mut again = false;
         for k in 0..mixed.len() {
             let (m, ok) = mixed[k];
@@ -1020,6 +1042,11 @@ pub fn extract(ctx: &Ctx, f: &mut Func, v: Val, have: Ty, off: u32, want: Ty, at
             let x = simplify::emit(ctx, f, at, Inst::new(Op::Shuffle, part, v.0, p.0, c));
             return convert(ctx, f, x, want, at);
         }
+        if e.bits() % 8 == 0 && off / eb == (off + m - 1) / eb {
+            let k = f.iconst(Ty::I64, (off / eb) as u64);
+            let y = simplify::emit(ctx, f, at, Inst::new(Op::ExtractElt, e, v.0, k.0, 0));
+            return extract(ctx, f, y, e, off % eb, want, at);
+        }
         if n > 16 && off % m == 0 && n % m == 0 && m <= 8 {
             // Another cut of the same register.
             let t = Ty::vec(n / m, Ty::int(8 * m)).unwrap();
@@ -1061,6 +1088,13 @@ pub fn insert(ctx: &Ctx, f: &mut Func, old: Val, have: Ty, off: u32, x: Val, at:
                 acc = simplify::emit(ctx, f, at, Inst::new(Op::InsertElt, have, acc.0, y.0, o.0));
             }
             return acc;
+        }
+        // Part of one lane.
+        if e.bits() % 8 == 0 && off / eb == (off + m - 1) / eb {
+            let k = f.iconst(Ty::I64, (off / eb) as u64);
+            let y = simplify::emit(ctx, f, at, Inst::new(Op::ExtractElt, e, old.0, k.0, 0));
+            let y = insert(ctx, f, y, e, off % eb, x, at);
+            return simplify::emit(ctx, f, at, Inst::new(Op::InsertElt, have, old.0, y.0, k.0));
         }
     }
     let whole = Ty::int(8 * n);

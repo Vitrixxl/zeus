@@ -39,6 +39,8 @@ pub struct Outcome {
     pub err: Vec<u8>,
     pub wall: f64,
     pub cpu: f64,
+    /// Processor time in the kernel.
+    pub sys: f64,
     pub cycles: u64,
     pub instrs: u64,
     pub rss_kb: i64,
@@ -157,6 +159,7 @@ impl Run {
             code: st.code().unwrap_or_else(|| -st.signal().unwrap_or(99)),
             wall,
             cpu: (ru[0] + ru[2]) as f64 + (ru[1] + ru[3]) as f64 * 1e-6,
+            sys: ru[2] as f64 + ru[3] as f64 * 1e-6,
             cycles: take(cy),
             instrs: take(ins),
             rss_kb: ru[4],

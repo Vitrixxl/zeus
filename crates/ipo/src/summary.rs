@@ -15,6 +15,8 @@ pub struct Summary {
     pub work: f32,
     /// Parameters that make it cheaper when something is known of them.
     pub(crate) useful: cost::Useful,
+    /// Instructions a copy of it adds, those that cost nothing included.
+    pub insts: u32,
     /// Bytes of its static allocas.
     pub stack: u32,
     pub blocks: u32,
@@ -60,6 +62,7 @@ impl Summary {
         for &b in &cfg.rpo {
             for v in f.block_insts(b) {
                 let i = f.inst(v);
+                s.insts += 1;
                 match i.op {
                     Op::Alloca if i.flags.has(Fl::DYNAMIC) => s.dynamic_stack = true,
                     Op::Alloca => s.stack = s.stack.saturating_add(i.a),

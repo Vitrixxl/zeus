@@ -40,6 +40,7 @@ struct Line {
     level: u8,
     cpu: Option<String>,
     pie: bool,
+    is_static: bool,
     own: Vec<String>,
 }
 
@@ -134,6 +135,7 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
         level: 3,
         cpu: None,
         pie: false,
+        is_static: false,
         own: Vec::new(),
     };
     let args = expand(args, 0)?;
@@ -223,7 +225,11 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
             }
             "-whole-archive" => whole = true,
             "-no-whole-archive" => whole = false,
-            "-Bstatic" | "-static" | "-dn" | "-non_shared" => is_static = true,
+            "-static" => {
+                line.is_static = true;
+                is_static = true;
+            }
+            "-Bstatic" | "-dn" | "-non_shared" => is_static = true,
             "-Bdynamic" | "-dy" | "-call_shared" => is_static = false,
             "-push-state" => stack.push((whole, is_static)),
             "-pop-state" => (whole, is_static) = stack.pop().unwrap_or((whole, is_static)),
@@ -336,6 +342,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     }
     let mut objects: Vec<Object> = Vec::new();
     let mut from_shared: Set<&[u8]> = Set::default();
+    let mut own_malloc = false;
     let mut next_archive = archives.iter().peekable();
     for (i, (a, f)) in line.args.iter().zip(&files).enumerate() {
         let (Arg::File { path, .. }, Some(f)) = (a, f) else { continue };
@@ -344,6 +351,8 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
                 objects.extend(open(i, format!("{lib}({})", m.name), &m.data, *whole, true, embedded)?);
             }
         } else if let Some(info) = elf::read(f).filter(|e| e.shared) {
+            let libc = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libc.so"));
+            own_malloc |= !libc && info.defined.iter().any(|d| d.name == b"malloc");
             from_shared.extend(info.undefined);
         } else {
             objects.extend(open(i, path.display().to_string(), f, true, false, embedded)?);
@@ -416,7 +425,18 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             }
         }
     }
+    // Our allocator, for programs that allocate and do not bring their own. A static C library has its own way to be replaced.
+    let allocates = |n: &[u8]| pipeline::ALLOCATOR.contains(&n) || matches!(n, b"_Znwm" | b"_Znam" | b"_ZdlPv" | b"_ZdlPvm");
+    let live_objects = || objects.iter().zip(&live).filter(|x| *x.1).map(|x| x.0);
+    let alloc = line.level > 1
+        && !line.shared
+        && !line.relocatable
+        && !line.is_static
+        && !own_malloc
+        && !live_objects().any(|o| o.defined.iter().any(|d| *d.0 == *b"malloc"))
+        && live_objects().any(|o| o.undefined.iter().any(|u| allocates(u)));
     let options = pipeline::Options {
+        alloc,
         level: line.level,
         cpu: line.cpu.clone(),
         pic: line.shared || line.pie || line.relocatable,

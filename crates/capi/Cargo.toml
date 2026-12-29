@@ -19,3 +19,4 @@ zeus-nest = { path = "../nest" }
 zeus-legal = { path = "../legal" }
 zeus-obj = { path = "../obj" }
 zeus-x64 = { path = "../x64" }
+zeus-rt = { path = "../rt" }

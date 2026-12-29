@@ -161,7 +161,7 @@ impl Cx<'_> {
                 let r = self.bin(op, x.va(), y.va());
                 Some(To::Inst(Inst::bin(x.op, ty, r, x.vb())))
             }
-            Op::And | Op::Or if x.op != op => {
+            Op::And | Op::Or if x.op != op && op != Op::Xor => {
                 // Distribution: (p & z) | (q & z) is (p | q) & z.
                 let (p, q, z) = if x.b == y.b {
                     (x.va(), y.va(), x.vb())

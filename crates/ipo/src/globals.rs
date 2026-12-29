@@ -212,6 +212,13 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, touched: &mut [bool]) -> 
     for c in ctx.ctors.iter().chain(&ctx.dtors) {
         c.2.iter().for_each(|d| held[d.0 as usize] = true);
     }
+    // What later passes do cannot make an address escape: at worst this stays on the safe side.
+    for i in 0..n {
+        let s = &ctx.syms[i];
+        let open = !matches!(s.kind, SymKind::Data { constant: false, .. }) || !s.linkage.is_local() || s.used || s.is_decl() || held[i];
+        let uses = &sorted[at[i] as usize..at[i + 1] as usize];
+        ctx.syms[i].unescaped = !open && !uses.iter().any(|u| matches!(u.how, How::Escape | How::Lent));
+    }
     let once = runs_once(ctx, &m.funcs, opts);
 
     let mut actions: Vec<Option<Action>> = vec![None; n];
@@ -531,26 +538,6 @@ fn local(ctx: &Ctx, f: &mut Func, s: Sym) -> Val {
         off += n;
     }
     slot
-}
-
-/// Sets [`Symbol::unescaped`].
-pub(crate) fn mark_unescaped(m: &mut Module, threads: usize) {
-    for s in &mut m.ctx.syms {
-        s.unescaped = matches!(s.kind, SymKind::Data { constant: false, .. }) && s.linkage.is_local() && !s.used && !s.is_decl();
-    }
-    let ctx = &m.ctx;
-    let escaped = par::map(&mut m.funcs, threads, |f| f.insts.len(), |k, f, _: &mut ()| {
-        let mut e: Vec<Sym> = uses(ctx, f, k as u32).into_iter().filter(|u| matches!(u.how, How::Escape | How::Lent)).map(|u| u.sym).collect();
-        e.sort_unstable();
-        e.dedup();
-        e
-    });
-    let ctx = &mut m.ctx;
-    let named = ctx.relocs.iter().map(|r| r.sym);
-    let aliased: Vec<Sym> = ctx.syms.iter().filter_map(|s| if let SymKind::Alias { target, .. } = s.kind { Some(target) } else { None }).collect();
-    for s in escaped.into_iter().flatten().chain(named).chain(aliased) {
-        ctx.syms[s.0 as usize].unescaped = false;
-    }
 }
 
 /// Merges constants with the same bytes when their address does not matter. True if some went away.

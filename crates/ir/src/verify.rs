@@ -288,7 +288,8 @@ impl Verifier<'_> {
             }
             Op::Zero => t.is_agg() || t.is_vec() || t.bits() > 64,
             Op::Undef | Op::Poison => !t.is_void(),
-            Op::SymAddr => t.is_ptr() && (i.a as usize) < ctx.syms.len(),
+            // Or a table the module does not have yet (zeus_opt::PENDING).
+            Op::SymAddr => t.is_ptr() && ((i.a as usize) < ctx.syms.len() || i.a >> 30 == 1),
             Op::BlockAddr => {
                 t.is_ptr()
                     && (i.a as usize) < ctx.syms.len()

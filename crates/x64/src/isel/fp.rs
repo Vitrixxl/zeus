@@ -44,8 +44,8 @@ impl Isel<'_> {
                     let a = self.pool(&i.imm().to_le_bytes()[..bytes as usize]);
                     return Ok(Src::M(a));
                 }
-                Op::WConst if ty.is_vec() && !self.easy_const(o) => {
-                    let b = self.f.const_bytes(o).unwrap();
+                Op::WConst | Op::AggConst if ty.is_vec() && !self.easy_const(o) => {
+                    let b = self.const_bytes(o).unwrap();
                     let a = self.pool(&b);
                     return Ok(Src::M(a));
                 }

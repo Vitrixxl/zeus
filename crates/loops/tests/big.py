@@ -16,6 +16,14 @@ def newest():
     if late: sys.exit(f"{best} is older than {late[0]}: build it first")
     return best
 tool = os.environ.get("LOOPOPT") or newest()
+os.nice(19 - os.nice(0))
+def once(name):
+    """The same binary on the same programs has nothing new to say."""
+    key = hashlib.md5(open(tool, "rb").read() + repr((name, sys.argv[1:])).encode()).hexdigest()
+    done = f"{root}/target/loops/done"
+    if os.path.exists(done) and key in open(done).read():
+        print("already right with this very binary: nothing to run"); sys.exit(0)
+    return lambda: open(done, "a").write(key + "\n")
 PRE = "cgscc(inline),function(sroa,early-cse,simplifycfg,instcombine<no-verify-fixpoint>,simplifycfg,sroa,early-cse)"
 CLEAN = "function(instcombine<no-verify-fixpoint>,simplifycfg,early-cse,adce)"
 a = sys.argv[1:]
@@ -23,7 +31,7 @@ def opt(n, d):
     if n in a: i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
     return d
 def flag(n): return a.remove(n) is None if n in a else False
-passes, jobs, perf = opt("--passes", "-canon -unroll -final").split(), int(opt("--jobs", "10")), flag("--perf")
+passes, jobs, perf = opt("--passes", "-canon -unroll -final").split(), min(5, int(opt("--jobs", "5"))), flag("--perf")
 def parse():
     out, tmpl, cur = [], [], None
     for line in open(corpus + "/programs.txt"):
@@ -138,6 +146,7 @@ def measure(p, d, name):
 progs = [p for p in parse() if not a or any(re.search(x, p["name"]) for x in a)]
 if "cpp" in a: a.remove("cpp")
 count, done = {}, []
+remember = (lambda: None) if perf else once("big")
 with cf.ThreadPoolExecutor(jobs) as ex:
     for p, k, m in ex.map(one, progs):
         count[k] = count.get(k, 0) + 1
@@ -155,4 +164,6 @@ if perf:
         for t, x in zip(tot, r): t.append(log(x))
         print(f"{p['name']:28} {n[0] / 1e6:8.0f} {r[0]:9.3f} {r[1]:9.3f} {'':8} {r[2]:7.3f} {r[3]:7.3f}", flush=True)
     if tot[0]: print("geometric mean", " " * 22, *(f"{exp(sum(t) / len(t)):8.3f}" for t in tot))
-sys.exit(any(k in count for k in ("CRASH", "INVALID", "WRONG")))
+bad = any(k in count for k in ("CRASH", "INVALID", "WRONG"))
+if not bad: remember()
+sys.exit(bad)

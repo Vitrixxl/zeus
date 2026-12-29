@@ -58,6 +58,8 @@ pub struct Opt {
     libs: libc::Libs,
     /// Fill `times`.
     pub timing: bool,
+    /// Steps to run before doing nothing any more, to find the one that breaks a program. `None`: all of them.
+    pub budget: Option<u64>,
     /// Print the function after each step.
     pub trace: bool,
     /// Seconds spent in each step.
@@ -65,7 +67,19 @@ pub struct Opt {
 }
 
 impl Opt {
-    fn step<T>(&mut self, name: &'static str, ctx: &Ctx, f: &mut Func, g: impl FnOnce(&mut Self, &mut Func) -> T) -> T {
+    fn step<T: Default>(&mut self, name: &'static str, ctx: &Ctx, f: &mut Func, g: impl FnOnce(&mut Self, &mut Func) -> T) -> T {
+        if let Some(n) = &mut self.budget {
+            if *n == 0 {
+                return T::default();
+            }
+            *n -= 1;
+            if *n == 0 {
+                let before = print_func(ctx, f);
+                let r = g(self, f);
+                eprintln!("last step: {name}\n{before}\n---- becomes\n{}", print_func(ctx, f));
+                return r;
+            }
+        }
         if cfg!(debug_assertions) && !self.trace {
             let before = f.clone();
             let r = g(self, f);
@@ -92,13 +106,12 @@ impl Opt {
         r
     }
 
-
-    /// Returns the constants to add with [`add_pending`]: only [`Phase::Late`] makes some.
     /// See `combine::Combine::log`.
     pub fn log(&mut self) -> Vec<(u32, u32)> {
         std::mem::take(&mut self.combine.log)
     }
 
+    /// Returns the constants to add with [`add_pending`]: only [`Phase::Late`] makes some.
     pub fn run(&mut self, ctx: &Ctx, f: &mut Func, phase: Phase) -> Vec<Pending> {
         if f.layout.is_empty() || f.attrs.has(FnAttr::OPTNONE) {
             return Vec::new();
@@ -115,8 +128,8 @@ impl Opt {
         if phase != Phase::Early {
             self.step("dse", ctx, f, |o, f| o.dead_stores(ctx, f));
         }
-        for round in 0..2 {
-            let last = phase == Phase::Late && round == 1;
+        let last = phase == Phase::Late;
+        for _ in 0..2 {
             let mut changed = self.step("thread", ctx, f, |o, f| o.threader.run(ctx, f));
             changed |= self.step("flow", ctx, f, |o, f| o.flow.run(ctx, f, last));
             if !changed {

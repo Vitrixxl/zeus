@@ -18,13 +18,16 @@ struct Assign {
     gp: usize,
     fp: u8,
     stack: i32,
+    /// Largest alignment asked for.
+    align: i32,
 }
 
 impl Assign {
     fn new() -> Assign {
-        Assign { gp: 0, fp: 0, stack: 0 }
+        Assign { gp: 0, fp: 0, stack: 0, align: 16 }
     }
     fn stack(&mut self, size: i32, align: i32) -> i32 {
+        self.align = self.align.max(align);
         let at = (self.stack + align - 1) & -align;
         self.stack = at + ((size + 7) & !7);
         at
@@ -220,6 +223,8 @@ impl Isel<'_> {
                     st.push(v);
                     continue;
                 }
+                // (Extensions go by the type of the value itself, not of what it is another name for.)
+                let whole = v;
                 let v = self.origin(v);
                 mask |= 1 << r;
                 ymm |= class_of(ty).1 == 5;
@@ -227,9 +232,13 @@ impl Isel<'_> {
                     self.emit(MInst::new(O::UNDEF, Size::D).d(R::phys(r)));
                     continue;
                 }
+                if self.f.op(v) == Op::Zero && self.f.ty(v).is_agg() {
+                    consts.push(if r >= 16 { MInst::new(O::VZERO, Size::D).d(R::phys(r)) } else { MInst::movi(R::phys(r), 0) });
+                    continue;
+                }
                 let attrs = self.sig.ret_attr.attrs;
                 if ty.is_int() && ty.bits() < 32 && ty != Ty::I1 && attrs.any(ParamAttr::ZEXT | ParamAttr::SEXT) && regs.len() == 1 {
-                    let x = if attrs.has(ParamAttr::ZEXT) { self.zero_extended(v)? } else { self.sign_extended(v, Size::D)? };
+                    let x = if attrs.has(ParamAttr::ZEXT) { self.zero_extended(whole)? } else { self.sign_extended(whole, Size::D)? };
                     pairs.push((R::phys(r), x));
                     continue;
                 }
@@ -284,9 +293,6 @@ impl Isel<'_> {
                 }
                 Op::Undef | Op::Poison | Op::Zero => {
                     if out.iter().any(|o| o.is_none()) {
-                        if i.op == Op::Zero {
-                            return Err("x64: zero aggregate returned".into());
-                        }
                         out.iter_mut().filter(|o| o.is_none()).for_each(|o| *o = v);
                     }
                     return Ok(());
@@ -366,6 +372,10 @@ impl Isel<'_> {
             }
         }
         self.m.args_size = self.m.args_size.max(a.stack as u32);
+        if a.align > 16 {
+            self.m.args_align = self.m.args_align.max(a.align as u32);
+            self.m.frame_pointer = true;
+        }
         self.m.calls_any = true;
         self.stack_args(&stack)?;
         if sig.vararg {

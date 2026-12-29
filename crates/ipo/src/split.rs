@@ -252,7 +252,8 @@ fn apply(m: &mut Module, k: usize, c: &Cut) {
             return Param::default();
         }
         let p = sig.attr(f.inst(v).a as usize);
-        Param { attrs: p.attrs.without(ParamAttr::RETURNED | ParamAttr::SRET | ParamAttr::SWIFTSELF), ..p }
+        // What it points to may be freed by now.
+        Param { attrs: p.attrs.without(ParamAttr::RETURNED | ParamAttr::SRET | ParamAttr::SWIFTSELF), size: 0, ..p }
     });
     let new_sig = Sig {
         ret: sig.ret,

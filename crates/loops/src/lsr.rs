@@ -155,7 +155,7 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
             }
             read[k] = true;
             let (start, step) = se.affine_in(e, lp.head).unwrap();
-            let kind = if after_place(f, &lp, u).is_some() { Kind::After } else { Kind::Value };
+            let kind = if after_place(f, &lp, u, v).is_some() { Kind::After } else { Kind::Value };
             uses.push(Use { user: u, v, e, start, step, k: se.as_sconst(step), kind });
         }
     }
@@ -202,12 +202,18 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
     let mut forms: Vec<Option<Form>> = vec![None; uses.len()];
     let mut after = 0;
     let blank = |start, step, k| Counter { start, step, k, ends: false, phi: Val::NONE, next: Val::NONE };
-    // Values first: each needs its own register, which addresses can then use.
-    let mut offsets: Vec<(usize, u64, u8)> = Vec::new();
-    for (n, u) in uses.iter().enumerate() {
-        if u.kind != Kind::Value {
-            continue;
-        }
+    // Values first: each needs a register, which addresses can then use. Wide indices that move by one come first: the others can be
+    // computed from them.
+    let mut order: Vec<usize> = (0..uses.len()).filter(|&n| uses[n].kind == Kind::Value).collect();
+    order.sort_by_key(|&n| {
+        let u = &uses[n];
+        (f.ty(u.v).is_ptr(), u8::MAX - se.bits(u.e), u.k.map_or(i64::MAX, |k| k.saturating_abs()))
+    });
+    // Values computed at each iteration, or where they are needed: counted once each.
+    let mut made: Vec<Val> = Vec::new();
+    let mut bases: Vec<Ex> = Vec::new();
+    for &n in &order {
+        let u = uses[n];
         let bits = se.bits(u.e);
         // A pointer can be read as a number, not the other way around.
         let wants_ptr = f.ty(u.v).is_ptr();
@@ -225,6 +231,19 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
                 }
             })
         });
+        if have.is_none()
+            && let Some(x) = derive(cx, se, &counters, &u, &uses, &bases, &lp)
+        {
+            if !made.contains(&u.v) {
+                made.push(u.v);
+                after += 1;
+            }
+            if x.base != Ex::NONE && !bases.contains(&x.base) {
+                bases.push(x.base);
+            }
+            forms[n] = Some(x);
+            continue;
+        }
         let c = have.unwrap_or_else(|| {
             counters.push(blank(u.start, u.step, u.k));
             counters.len() - 1
@@ -232,8 +251,8 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
         let s = if se.bits(counters[c].start) > bits { se.trunc(cx, counters[c].start, bits) } else { counters[c].start };
         let d = se.const_distance(u.start, s).unwrap();
         let disp = zeus_ir::sext(d, bits as u32);
-        if d != 0 && !offsets.contains(&(c, d, bits)) {
-            offsets.push((c, d, bits));
+        if d != 0 && !made.contains(&u.v) {
+            made.push(u.v);
             // The next value is computed anyway.
             let is_next = u.k == Some(disp) && an.dom.dominates(f.block_of(u.user), lp.latch) && f.op(u.user) != Op::Phi
                 || u.k == Some(disp) && f.op(u.user) == Op::Phi && f.block_of(u.user) == lp.head;
@@ -245,7 +264,6 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
     // Then addresses, by step. Bases that differ by a constant share a register.
     let mut left: Vec<usize> = (0..uses.len()).filter(|&n| uses[n].kind == Kind::Address).collect();
     let fits = |s: i64, u: i64| u != 0 && s % u == 0 && matches!(s / u, 1 | 2 | 4 | 8);
-    let mut bases: Vec<Ex> = Vec::new();
     while !left.is_empty() {
         // A 64-bit counter that is there already.
         let mut group: Vec<usize> = Vec::new();
@@ -430,6 +448,53 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
     true
 }
 
+/// The block, in the loop but in none inside, that dominates everything that reads `v` as a value.
+fn place(f: &Func, lp: &Loop, uses: &[Use], v: Val) -> Block {
+    let mut b = Block::NONE;
+    let mut add = |x: Block| b = crate::licm::common(lp.an, b, x);
+    for u in uses.iter().filter(|u| u.v == v && u.kind == Kind::Value) {
+        if f.op(u.user) == Op::Phi {
+            f.phi_pairs(u.user).filter(|p| p.0 == v).for_each(|p| add(p.1));
+        } else {
+            add(f.block_of(u.user));
+        }
+    }
+    while lp.an.loops.of[b.ix()] != lp.l {
+        b = lp.an.dom.idom[b.ix()];
+    }
+    b
+}
+
+/// Computes a value from a counter that is there with one more instruction, when that is no more work than a counter of its own:
+/// it is not needed at every iteration, or it takes no other register.
+fn derive(cx: Cx, se: &mut Scev, counters: &[Counter], u: &Use, uses: &[Use], bases: &[Ex], lp: &Loop) -> Option<Form> {
+    let bits = se.bits(u.e);
+    let ptr = se.node(u.start).ptr;
+    let k = u.k?;
+    let rare = !lp.an.dom.dominates(place(cx.f, lp, uses, u.v), lp.latch);
+    for (n, c) in counters.iter().enumerate() {
+        let Some(t) = c.k else { continue };
+        if se.node(c.start).ptr || se.bits(c.start) < bits || k % t != 0 {
+            continue;
+        }
+        let scale = k / t;
+        let start = se.trunc(cx, c.start, bits);
+        let back = se.scale(cx, start, scale.wrapping_neg() as u64, Nw::NONE);
+        let r = se.add(cx, u.start, back, Nw::NONE);
+        let (base, disp) = split(cx, se, r);
+        let free = se.is_const(base, 0);
+        // What one address computation can do.
+        let simple = matches!(scale, 1 | 2 | 4 | 8) || matches!(scale, 3 | 5 | 9) && free;
+        if !simple || disp as i32 as i64 != disp || ptr && !se.node(base).ptr || ptr && bits != 64 {
+            continue;
+        }
+        if free || rare || bases.contains(&base) {
+            return Some(Form { counter: n, scale, base: if free { Ex::NONE } else { base }, disp });
+        }
+    }
+    None
+}
+
 /// How many registers these addresses start from, those at a constant distance counted once.
 fn count_bases(se: &Scev, uses: &[Use], group: &[usize]) -> usize {
     let mut seen: Vec<Ex> = Vec::new();
@@ -454,17 +519,31 @@ fn split(cx: Cx, se: &mut Scev, e: Ex) -> (Ex, i64) {
     (e, 0)
 }
 
-/// Where the value read by `u`, out of the loop, can be computed again: only when the loop is over for sure.
-fn after_place(f: &Func, lp: &Loop, u: Val) -> Option<Val> {
+/// Where the value `v` read by `u`, out of the loop, can be computed again: only when the loop is over for sure.
+fn after_place(f: &Func, lp: &Loop, u: Val, v: Val) -> Option<Val> {
     let b = f.block_of(u);
-    let from_loop = |b: Block| lp.an.cfg.preds(b).iter().all(|&p| lp.an.loops.contains(lp.l, p));
+    let inside = |p: Block| lp.an.loops.contains(lp.l, p);
     if f.op(u) == Op::Phi {
+        // At the end of the block it comes from, when that is the only one, out of any loop inside the one around.
+        let mut from = Block::NONE;
+        for (o, p) in f.phi_pairs(u) {
+            if o == v {
+                if inside(p) || !from.is_none() && from != p {
+                    from = Block::NONE;
+                    break;
+                }
+                from = p;
+            }
+        }
+        if !from.is_none() && lp.an.loops.depth(from) < lp.an.loops.depth(lp.head) {
+            return Some(f.term(from));
+        }
         // A copy at the exit: the phi itself is replaced.
-        let one = lp.an.cfg.preds(b).len() == 1 && from_loop(b);
+        let one = lp.an.cfg.preds(b).len() == 1 && lp.an.cfg.preds(b).iter().all(|&p| inside(p));
         return one.then(|| f.first_non_phi(b));
     }
     match lp.an.exit_block(lp.l) {
-        Some(x) if from_loop(x) => Some(f.first_non_phi(x)),
+        Some(x) if lp.an.cfg.preds(x).iter().all(|&p| inside(p)) => Some(f.first_non_phi(x)),
         // Not in a loop that would compute it again and again.
         _ if lp.an.loops.depth(b) < lp.an.loops.depth(lp.head) => Some(u),
         _ => None,
@@ -581,16 +660,18 @@ fn rewrite(
         c.next = f.insert_before(f.term(lp.latch), next);
         crate::set_phi_from(f, c.phi, lp.latch, c.next);
     }
+    let mut made: Vec<(Val, Val)> = Vec::new();
     for (n, u) in uses.iter().enumerate() {
         if u.kind == Kind::After {
-            let Some(at) = after_place(f, lp, u.user) else { unreachable!("place of a value read after the loop") };
+            let Some(at) = after_place(f, lp, u.user, u.v) else { unreachable!("place of a value read after the loop") };
             let ty = f.ty(u.v);
             let v = match (finals[n], forms[n]) {
                 (Some(e), _) => se.expand(ctx, f, an, e, ty, at),
                 (_, Some(x)) => value(ctx, f, &counters[x.counter], x, (x.base != Ex::NONE).then(|| base_of(&regs, x.base)), ty, at),
                 _ => unreachable!(),
             };
-            if f.op(u.user) == Op::Phi {
+            // A copy at the exit goes; any other phi gets it from the block the value comes from.
+            if f.op(u.user) == Op::Phi && f.block_of(at) == f.block_of(u.user) {
                 fwd.set(u.user, v);
             } else {
                 f.map_operands(u.user, |o| if o == u.v { v } else { o });
@@ -606,19 +687,36 @@ fn rewrite(
             if i.op == Op::Load { i.a = p.0 } else { i.b = p.0 }
             continue;
         }
-        // A value: the counter, its next value, or one at a constant distance.
+        // A value: the counter, its next value, or one computed from it, once, where the old one was.
         let ty = f.ty(u.v);
+        let simple = x.scale == 1 && x.base == Ex::NONE;
+        let shared = if simple && (x.disp == 0 || c.k == Some(x.disp)) {
+            None
+        } else {
+            Some(match made.iter().find(|m| m.0 == u.v) {
+                Some(m) => m.1,
+                None => {
+                    // Where the old one was, or later if nothing needs it before.
+                    let b = place(f, lp, uses, u.v);
+                    let at = if f.block_of(u.v) == b && f.op(u.v) != Op::Phi { u.v } else { f.first_non_phi(b) };
+                    let base = (x.base != Ex::NONE).then(|| base_of(&regs, x.base));
+                    let v = derived(ctx, f, c, x, base, ty, at);
+                    made.push((u.v, v));
+                    v
+                }
+            })
+        };
         if f.op(u.user) == Op::Phi {
             let pairs: Vec<(Val, Block)> = f.phi_pairs(u.user).collect();
             for (o, p) in pairs {
                 if o == u.v {
                     let at = f.term(p);
-                    let v = near(ctx, f, lp, c, x.disp, ty, at);
+                    let v = shared.unwrap_or_else(|| near(ctx, f, lp, c, x.disp, ty, at));
                     crate::set_phi_from(f, u.user, p, v);
                 }
             }
         } else {
-            let v = near(ctx, f, lp, c, x.disp, ty, u.user);
+            let v = shared.unwrap_or_else(|| near(ctx, f, lp, c, x.disp, ty, u.user));
             f.map_operands(u.user, |o| if o == u.v { v } else { o });
         }
     }
@@ -682,6 +780,39 @@ fn ready(f: &mut Func, lp: &Loop, next: Val, at: Val) -> bool {
         return true;
     }
     false
+}
+
+/// base + counter × scale + disp, in the loop.
+fn derived(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: Ty, at: Val) -> Val {
+    use zeus_opt::simplify::emit;
+    if ty.is_ptr() {
+        let (b, i, s) = match base {
+            Some(b) => (b, c.phi, x.scale as u16),
+            None => (c.phi, Val::NONE, 0),
+        };
+        return emit(ctx, f, at, Inst::gep(b, i, s, x.disp as i32));
+    }
+    let mut v = c.phi;
+    let from = f.ty(v);
+    if from != ty {
+        v = emit(ctx, f, at, Inst::un(if from.is_ptr() { Op::PtrToInt } else { Op::Trunc }, ty, v));
+    }
+    if x.scale != 1 {
+        let i = if x.scale > 0 && (x.scale as u64).is_power_of_two() {
+            Inst::bin(Op::Shl, ty, v, f.iconst(ty, x.scale.trailing_zeros() as u64))
+        } else {
+            Inst::bin(Op::Mul, ty, v, f.iconst(ty, x.scale as u64))
+        };
+        v = emit(ctx, f, at, i);
+    }
+    if let Some(b) = base {
+        v = emit(ctx, f, at, Inst::bin(Op::Add, ty, v, b));
+    }
+    if x.disp != 0 {
+        let k = f.iconst(ty, x.disp as u64);
+        v = emit(ctx, f, at, Inst::bin(Op::Add, ty, v, k));
+    }
+    v
 }
 
 /// base + counter × scale, after the loop.

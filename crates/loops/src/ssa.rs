@@ -166,9 +166,6 @@ impl Repair {
         // The original may be gone by the time this runs: its type is kept.
         self.copies.push((orig, b, copy, f.ty(orig)));
     }
-    pub fn is_empty(&self) -> bool {
-        self.copies.is_empty()
-    }
     /// Rewrites every use of the originals. `an` must be up to date; `fwd` gets replacements to apply to the whole function.
     pub fn run(&mut self, f: &mut Func, an: &Analyses, fwd: &mut Fwd) {
         if self.copies.is_empty() {

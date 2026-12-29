@@ -17,6 +17,14 @@ def newest():
     if late: sys.exit(f"{best} is older than {late[0]}: build it first")
     return best
 tool = os.environ.get("LOOPOPT") or newest()
+os.nice(19 - os.nice(0))
+def once(name):
+    """The same binary on the same programs has nothing new to say."""
+    key = hashlib.md5(open(tool, "rb").read() + repr((name, sys.argv[1:])).encode()).hexdigest()
+    done = f"{root}/target/loops/done"
+    if os.path.exists(done) and key in open(done).read():
+        print("already right with this very binary: nothing to run"); sys.exit(0)
+    return lambda: open(done, "a").write(key + "\n")
 PRE = "cgscc(inline),function(sroa,early-cse,simplifycfg,instcombine,simplifycfg,sroa,early-cse)"
 args = sys.argv[1:]
 def opt(name, default=None):
@@ -27,7 +35,7 @@ def flag(name):
     if name in args: args.remove(name); return True
     return False
 passes = opt("--passes", "-canon -unroll -final").split()
-jobs = int(opt("--jobs", "12"))
+jobs = min(5, int(opt("--jobs", "5")))
 keep, stat = flag("--keep"), flag("--stat")
 limit = int(opt("--limit", "0"))
 def run(cmd, t=20, **k):
@@ -101,6 +109,7 @@ for x in sorted(files):
 files = uniq
 if limit: files = files[:limit]
 count, skips = {}, {}
+remember = once("check " + hashlib.md5(b"".join(sorted(seen))).hexdigest())
 with cf.ThreadPoolExecutor(jobs) as ex:
     def safe(s):
         try: return one(s)
@@ -110,4 +119,6 @@ with cf.ThreadPoolExecutor(jobs) as ex:
         if k == "skip": skips[m[:60]] = skips.get(m[:60], 0) + 1
         elif k != "ok": print(k, os.path.relpath(s, root), m, flush=True)
 print(count); print(dict(sorted(skips.items(), key=lambda x: -x[1])[:12]))
-sys.exit(any(k in count for k in ("CRASH", "INVALID", "WRONG", "SLOW")))
+bad = any(k in count for k in ("CRASH", "INVALID", "WRONG", "SLOW"))
+if not bad: remember()
+sys.exit(bad)

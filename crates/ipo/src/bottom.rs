@@ -29,6 +29,13 @@ const COLD: f32 = 0.03;
 const HOT_CALL: u32 = 3000;
 /// A caller stops growing there, but for tiny callees.
 const MAX_CALLER: u32 = 250_000;
+/// Instructions of other functions a caller may copy into itself: that many times what it had, or this much if it was small. Past
+/// that only small bodies go in, and past twice that nothing does. Counts what is copied, not what we hope is left of it: code
+/// whose objects stay in memory hardly shrinks.
+const GROWTH: u32 = 3;
+const ROOM: u32 = 5000;
+/// All reasons to pay more for a call, together, do not go past that many times the usual limit.
+const MOST: f32 = 2.6;
 /// A body so small that it is hardly more than the call.
 const SMALL: u32 = 100;
 /// Stack a callee may bring into a function that recurses.
@@ -348,6 +355,10 @@ impl<S: Default> Worker<S> {
         let freq = Freq::new(ctx, f, &cfg, &loops);
         let (mut size, ..) = cost::body(ctx, f, &cfg.rpo, |_| 1.0);
         self.inl.begin(f, &freq.block);
+        // Room for copies. A function with one caller moves in: it adds nothing to the program.
+        let insts: usize = f.layout.iter().map(|&b| f.block_insts(b).count()).sum();
+        let room = (insts as u32).saturating_mul(GROWTH).max(ROOM);
+        let mut taken = 0u32;
         // Small bodies first: a large caller must not run out of room for them.
         let mut later: Vec<Pending> = Vec::new();
         let (mut at, mut next) = (0, 0);
@@ -375,13 +386,22 @@ impl<S: Default> Worker<S> {
             // SAFETY: it is finished (see `ready`), nobody writes to it any more.
             let Some(s) = (unsafe { sh.done.get(p.callee as usize) }) else { continue };
             let g = unsafe { sh.funcs.get(p.callee as usize) };
-            let Some(left) = self.pays_off(sh, f, me, size, p, g, s) else {
+            let full = if taken > 2 * room { Full::Nothing } else if taken > room { Full::Small } else { Full::No };
+            let Some(left) = self.pays_off(sh, f, me, size, full, p, g, s) else {
                 sh.stats[1].fetch_add(1, Relaxed);
                 continue;
             };
             sh.stats[0].fetch_add(1, Relaxed);
             self.inl.inline(ctx, f, p.call, g, s);
             size += left;
+            if !(p.original && moves(sh, p.callee)) {
+                taken += s.insts;
+            }
+            // What it waited for is finished for us too: its vtables may give us new calls.
+            for &k in &sh.before[p.callee as usize] {
+                self.ready[k as usize] = self.turn;
+                self.certain[k as usize] = self.turn;
+            }
             let via = self.history.len() as u32;
             self.history.push((p.callee, p.via));
             for k in 0..self.inl.calls.len() {
@@ -418,7 +438,7 @@ impl<S: Default> Worker<S> {
 
     /// Decides. Gives what the body will add to the caller.
     #[allow(clippy::too_many_arguments)]
-    fn pays_off<F>(&mut self, sh: &Shared<F>, f: &Func, me: u32, size: u32, p: Pending, g: &Func, s: &Summary) -> Option<u32> {
+    fn pays_off<F>(&mut self, sh: &Shared<F>, f: &Func, me: u32, size: u32, full: Full, p: Pending, g: &Func, s: &Summary) -> Option<u32> {
         let ctx = sh.ctx;
         let i = f.inst(p.call);
         if !Inliner::can(ctx, f, p.call, g, s) {
@@ -448,9 +468,7 @@ impl<S: Default> Worker<S> {
         if s.calls_itself {
             limit /= 2;
         }
-        if cold {
-            limit = 0;
-        } else if f.attrs.has(FnAttr::MINSIZE) {
+        if cold || f.attrs.has(FnAttr::MINSIZE) {
             limit = 0;
         } else if f.attrs.has(FnAttr::OPTSIZE) {
             limit = 50;
@@ -465,8 +483,12 @@ impl<S: Default> Worker<S> {
         if size > MAX_CALLER && s.size > SMALL {
             limit = limit.min(25);
         }
-        let k = p.callee as usize;
-        let only = p.original && !cold && sh.cg.ncalls[k] == 1 && !sh.cg.escapes[k] && size < MAX_CALLER;
+        let only = p.original && !cold && moves(sh, p.callee) && size < MAX_CALLER;
+        match full {
+            Full::Nothing if !only => return None,
+            Full::Small if !only && s.size > SMALL => limit = limit.min(25),
+            _ => {}
+        }
         // What the arguments bring.
         self.args.clear();
         let mut worth = false;
@@ -492,6 +514,7 @@ impl<S: Default> Worker<S> {
             if straight {
                 l *= 1.5;
             }
+            l = l.min((sh.opts.inline_limit as f32 * MOST).max(limit as f32));
             if only && (part >= 0.02 || slot || s.size <= SMALL_ONLY) {
                 l += ONLY_CALL as f32;
             }
@@ -510,6 +533,19 @@ impl<S: Default> Worker<S> {
         let r = self.sim.run(ctx, g, &s.rpo, &self.args, bound(0, true));
         (r.cost <= bound(r.cost, r.straight) + r.bonus && !defers(r.cost)).then_some(r.cost)
     }
+}
+
+/// How much room a caller has left for copies.
+#[derive(Copy, Clone)]
+enum Full {
+    No,
+    Small,
+    Nothing,
+}
+
+/// Is there one call to this function in the whole program? Its body then goes there, and nowhere else.
+fn moves<F>(sh: &Shared<F>, callee: u32) -> bool {
+    sh.cg.ncalls[callee as usize] == 1 && !sh.cg.escapes[callee as usize]
 }
 
 /// What is known of an argument. The number of a slot is filled in by the caller.

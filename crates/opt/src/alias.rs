@@ -312,6 +312,13 @@ impl Alias {
     pub fn refresh(&mut self, ctx: &Ctx, f: &Func, v: Val) {
         self.addr[v.ix()] = self.describe(ctx, f, v, false);
     }
+    /// `old` is `new` from now on: accesses through it that are not rewritten yet are accesses through `new`.
+    pub fn renamed(&mut self, f: &Func, old: Val, new: Val) {
+        let a = self.of(f, new);
+        if let Some(x) = self.addr.get_mut(old.ix()) {
+            *x = a;
+        }
+    }
     /// The object a phi points into is now known by another name.
     pub fn set_root(&mut self, v: Val, root: u32) {
         self.addr[v.ix()].root = root;
@@ -434,7 +441,9 @@ impl Alias {
     pub fn loc(&self, f: &Func, v: Val) -> Loc {
         let i = f.inst(v);
         let (p, t) = if i.op == Op::Store { (i.vb(), f.ty(i.va())) } else { (i.va(), i.ty) };
-        Loc { addr: self.of(f, p), size: t.store_bytes() as u64, tag: i.c, at: v }
+        // Without a type: a value removed since, whose uses were not rewritten yet.
+        let size = if t.is_void() { UNKNOWN } else { t.store_bytes() as u64 };
+        Loc { addr: self.of(f, p), size, tag: i.c, at: v }
     }
     /// `size` bytes at `p`, accessed by instruction `at`.
     pub fn at(&self, f: &Func, p: Val, size: u64, at: Val) -> Loc {
@@ -493,6 +502,11 @@ impl Alias {
 
     /// Two different roots, each with the instruction that uses it, that cannot be in the same object.
     fn apart(&self, ctx: &Ctx, f: &Func, (a, at_a): (u32, Val), (b, at_b): (u32, Val)) -> bool {
+        // A pointer replaced since, whose uses were not rewritten yet: it is another name for something.
+        let gone = |r: u32| r & GLOBAL == 0 && f.op(Val(r)) == Op::Nop;
+        if gone(a) || gone(b) {
+            return false;
+        }
         let (oa, ob) = (self.is_object(ctx, f, a), self.is_object(ctx, f, b));
         if oa && ob {
             return true;

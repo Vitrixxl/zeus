@@ -215,7 +215,7 @@ pub struct Symbol {
     pub used: bool,
     /// A variable whose address is never stored, passed on nor returned: a pointer that comes from a load, a parameter or a call
     /// does not lead to it (one that comes from a phi or a select may: look at their inputs), and functions of other modules
-    /// neither read nor write it, unless they call back into this one. Set by `ipo::run`.
+    /// neither read nor write it, unless they call back into this one. Set by `ipo::globals`.
     pub unescaped: bool,
     /// log2 of the alignment.
     pub align: u8,

@@ -35,7 +35,8 @@ fn place(r: R) -> u32 {
 impl Names<'_> {
     fn holds(&self, p: u32, v: u32) -> bool {
         let rem = self.m.vregs[v as usize].remat;
-        self.s.contains(&(p, v)) || rem != 0 && self.s.contains(&(p, REM | (rem - 1)))
+        // (Made of an undefined input: any place will do.)
+        self.s.contains(&(p, v)) || self.s.contains(&(u32::MAX, v)) || rem != 0 && self.s.contains(&(p, REM | (rem - 1)))
     }
     fn set(&mut self, p: u32, names: Vec<u32>) {
         self.s.retain(|x| x.0 != p);
@@ -247,6 +248,23 @@ pub fn run(m: &MFunc, f: &Fin) -> Result<(), String> {
             }
             for r in o.uses() {
                 if r.is_v() && !read.iter().any(|&p| x.holds(p, r.v() as u32)) {
+                    if std::env::var_os("ZX_WHY").is_some() {
+                        // Edges on which the value is lost, first ones found by the walk last.
+                        let v = r.v() as u32;
+                        let has = |b: usize| entry[b].as_ref().is_some_and(|s| s.iter().any(|x| x.1 == v));
+                        for (b2, q) in f.blocks.iter().enumerate() {
+                            let outs: Vec<u32> = if b2 < m.blocks.len() {
+                                (m.blocks[b2].succs.0..m.blocks[b2].succs.1).map(|e| f.edge_to[e as usize]).collect()
+                            } else {
+                                vec![q.to[0]]
+                            };
+                            for t in outs {
+                                if has(b2) && entry[t as usize].is_some() && !has(t as usize) {
+                                    eprintln!("v{v} lost between b{b2} {:?} and b{t}", x.of(read[0]));
+                                }
+                            }
+                        }
+                    }
                     return Err(format!("check: block {b}, instruction {n} {}: {r:?} is not where it is read", o.op.name()));
                 }
             }

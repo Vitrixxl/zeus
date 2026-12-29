@@ -64,7 +64,36 @@ fn group(dir: &Path, g: &str, text: &str, names: &[String], march: &str, target:
     }
     compile(dir, &format!("{g}o"), &text.replace("@F_", "@o_"), march)?;
     compile(dir, &format!("{g}z"), &z.replace("@F_", "@z_"), march)?;
-    compare(dir, g, names, ["o", "z"], &[format!("{g}o.o"), format!("{g}z.o")])
+    let mut bad = compare(dir, g, names, ["o", "z"], &[format!("{g}o.o"), format!("{g}z.o")]).err().unwrap_or_default();
+    if let Ok(zeus) = std::env::var("ZEUS") {
+        // What only fails here is the code generator's.
+        let mut text = text.replace("@F_", "@x_");
+        let mut stubs = String::new();
+        // A refusal names its function: go on without it.
+        while let Err(e) = whole(&zeus, dir, &format!("{g}x"), &text, target) {
+            bad += &e;
+            let Some(n) = e.split("x_").nth(1).and_then(|r| r.split(':').next()).filter(|n| n.parse::<u32>().is_ok()) else { break };
+            let from = text.find(&format!("define void @x_{n}(")).unwrap();
+            let to = from + text[from..].find("\n}\n").unwrap() + 3;
+            text.replace_range(from..to, "");
+            stubs += &format!("void o_{n}(void*, const void*); void x_{n}(void* o, const void* i) {{ o_{n}(o, i); }}\n");
+        }
+        std::fs::write(dir.join(format!("{g}s.c")), stubs).unwrap();
+        let objects = [format!("{g}o.o"), format!("{g}x.o"), format!("{g}s.c")];
+        if let Err(e) = compare(dir, &format!("{g}-zeus"), names, ["o", "x"], &objects) {
+            bad += &format!("through zeus: {e}");
+        }
+    }
+    if bad.is_empty() { Ok(Vec::new()) } else { Err(bad) }
+}
+
+/// Compiles with the whole of Zeus, at -O0, for the features of the level and no more.
+fn whole(zeus: &str, dir: &Path, name: &str, text: &str, target: &Target) -> Result<(), String> {
+    std::fs::write(dir.join(format!("{name}.ll")), text).unwrap();
+    let feat: Vec<String> = LEVELS.iter().filter(|l| Feat::NONE.parse(l.2) == target.feat).map(|l| l.2.to_string()).collect();
+    let args = ["-O0".to_string(), format!("-mattr={}", feat[0]), "-c".into(), format!("{name}.ll"), "-o".into(), format!("{name}.o")];
+    let out = Command::new(zeus).current_dir(dir).args(args).output().unwrap();
+    if out.status.success() { Ok(()) } else { Err(format!("through zeus: refused: {}\n", String::from_utf8_lossy(&out.stderr).chars().take(600).collect::<String>())) }
 }
 
 /// Links the driver with two sets of functions, `<prefix>_<number>`, and runs it.
@@ -171,10 +200,7 @@ fn shuffles(level: usize) {
     compile(&dir, "shuffles-legal", &z, march).unwrap();
     let mut ways = vec!["shuffles-legal"];
     if let Ok(zeus) = std::env::var("ZEUS") {
-        std::fs::write(dir.join("shuffles-zeus.ll"), &text).unwrap();
-        // The features this level names, no more.
-        let out = Command::new(zeus).current_dir(&dir).args(["-O0", &format!("-mattr={feat}"), "-c", "shuffles-zeus.ll", "-o", "shuffles-zeus.o"]).output().unwrap();
-        assert!(out.status.success(), "zeus: {}", String::from_utf8_lossy(&out.stderr));
+        whole(&zeus, &dir, "shuffles-zeus", &text, &target).unwrap();
         ways.push("shuffles-zeus");
     }
     let mut bad = String::new();

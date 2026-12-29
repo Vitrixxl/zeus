@@ -13,9 +13,8 @@ pub struct Target {
     description: &'static CStr,
 }
 static X86: Target = Target { name: c"x86-64", description: c"64-bit X86: EM64T and AMD64" };
-pub fn x86() -> *const Target {
-    &X86
-}
+/// Known by name as in LLVM, but Zeus makes no 32-bit code.
+static X86_32: Target = Target { name: c"x86", description: c"32-bit X86: Pentium-Pro and above" };
 
 /// LLVMTargetMachineOptionsRef, and what a target machine is made with.
 #[derive(Clone)]
@@ -166,9 +165,9 @@ capi! {
 
     // ---- targets ----
     fn LLVMGetFirstTarget() -> *const Target { &X86 }
-    fn LLVMGetNextTarget(_t: *const Target) -> *const Target { std::ptr::null() }
+    fn LLVMGetNextTarget(t: *const Target) -> *const Target { if std::ptr::eq(t, &X86) { &X86_32 } else { std::ptr::null() } }
     fn LLVMGetTargetFromName(name: *const c_char) -> *const Target {
-        if cstr(name) == X86.name.to_bytes() { &X86 } else { std::ptr::null() }
+        [&X86, &X86_32].into_iter().find(|t| t.name.to_bytes() == cstr(name)).map_or(std::ptr::null(), |t| t)
     }
     fn LLVMGetTargetFromTriple(t: *const c_char, out: *mut *const Target, err: *mut *mut c_char) -> Bool {
         match check_triple(cstr(t)) {

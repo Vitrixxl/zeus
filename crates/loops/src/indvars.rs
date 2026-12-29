@@ -203,6 +203,28 @@ fn from_counter(ctx: &Ctx, f: &mut Func, se: &Scev, list: &[Counter], e: Ex, at:
     Some(emit(ctx, f, at, Inst::bin(Op::Add, ty, c.phi, k)))
 }
 
+/// The addition that moves a counter, if it gives `e` and is in the block of `at` or before.
+fn next_counter(cx: Cx, se: &mut Scev, list: &[Counter], e: Ex, at: Val, l: u32) -> Option<Val> {
+    let h = cx.an.header(l);
+    let latch = cx.an.latch(l)?;
+    let (s, t) = se.affine_in(e, h)?;
+    for c in list {
+        let Some((cs, ct)) = se.affine_in(c.e, h) else { continue };
+        if se.bits(cs) != se.bits(s) || !se.same(ct, t) {
+            continue;
+        }
+        let first = se.add(cx, cs, ct, crate::scev::Nw::NONE);
+        let n = cx.f.phi_from(c.phi, latch)?;
+        let i = cx.f.inst(n);
+        // Its operands are the phi and something from before the loop.
+        let ready = i.op == Op::Add && (i.va() == c.phi && !cx.an.defined_in(cx.f, i.vb(), l) || i.vb() == c.phi && !cx.an.defined_in(cx.f, i.va(), l));
+        if se.same(first, s) && ready && (cx.f.block_of(n) == cx.f.block_of(at) || crate::available(cx, n, at)) {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// 32-bit counters extended at each iteration are replaced by 64-bit ones.
 fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mut Fwd) -> bool {
     let h = an.header(l);
@@ -245,13 +267,12 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mu
                 }
                 let first = if signed { se.sext(cx, c.e, bits) } else { se.zext(cx, c.e, bits) };
                 let second = if signed { se.zext(cx, c.e, bits) } else { se.sext(cx, c.e, bits) };
-                if let Some(x) = [first, second].into_iter().find(|&x| se.const_distance(e, x).is_some()) {
-                    if se.affine_in(x, h).is_some() {
+                if let Some(x) = [first, second].into_iter().find(|&x| se.const_distance(e, x).is_some())
+                    && se.affine_in(x, h).is_some() {
                         base = x;
                         from = Some(k);
                         break;
                     }
-                }
             }
             let cx = Cx { ctx, f, an };
             if !can_start(cx, se, base, l) {
@@ -267,12 +288,11 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, fwd: &mu
                 fwd.set(c.phi, t);
             }
         }
-        if let Some(x) = from_counter(ctx, f, se, &wide, e, v) {
-            if x != v {
+        if let Some(x) = from_counter(ctx, f, se, &wide, e, v)
+            && x != v {
                 fwd.set(v, x);
                 replaced = true;
             }
-        }
     }
     if replaced {
         widen_tests(ctx, f, an, se, l, &wide);
@@ -308,6 +328,17 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
         if se.affine_in(a, h).is_none() {
             (a, c, p) = (c, a, p.swapped());
         }
+        if se.affine_in(a, h).is_some() && se.affine_in(c, h).is_some() {
+            // Both move: both wide, or nothing.
+            let signed = p.is_signed() || matches!(p, IPred::Eq | IPred::Ne);
+            let (wa, wc) = (se.resize(cx, a, 64, signed), se.resize(cx, c, 64, signed));
+            if let Some(m) = from_counter(ctx, f, se, wide, wa, v)
+                && let Some(n) = from_counter(ctx, f, se, wide, wc, v)
+            {
+                *f.inst_mut(v) = Inst::icmp(p, m, n);
+            }
+            continue;
+        }
         if se.affine_in(a, h).is_none() || !se.invariant(cx, c, l) {
             continue;
         }
@@ -320,12 +351,19 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
             let bits = 64;
             let (wa, wc) = (se.resize(cx, a, bits, signed), se.resize(cx, c, bits, signed));
             let near = wide.iter().any(|w| se.bits(w.e) == bits && se.const_distance(wa, w.e).is_some());
+            // Or its value at the next iteration, when the step is not a constant.
+            let next = if near { None } else { next_counter(cx, se, wide, wa, v, l) };
             let end = f.term(pre);
-            if !near || !se.can_expand(cx, wc, end) || se.cost(wc) > CHEAP {
+            if !near && next.is_none() || !se.can_expand(cx, wc, end) || se.cost(wc) > CHEAP {
                 continue;
             }
             let k = se.expand(ctx, f, an, wc, Ty::I64, end);
-            if let Some(n) = from_counter(ctx, f, se, wide, wa, v) {
+            if let Some(n) = next {
+                if !crate::available(Cx { ctx, f, an }, n, v) {
+                    f.move_before(v, n);
+                }
+                *f.inst_mut(v) = Inst::icmp(p, n, k);
+            } else if let Some(n) = from_counter(ctx, f, se, wide, wa, v) {
                 *f.inst_mut(v) = Inst::icmp(p, n, k);
             }
             break;

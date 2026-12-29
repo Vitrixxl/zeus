@@ -627,8 +627,13 @@ impl Isel<'_> {
                 Op::AShr if bits < 32 => self.sign_extended(x, Size::D)?,
                 _ => self.reg(x)?,
             };
-            // High bits already clear: the short form.
-            let sz = if i.op == Op::LShr && sz == Size::Q && self.bits(x, 0) <= 32 { Size::D } else { sz };
+            // High bits already clear: the short form, unless nothing at all is left.
+            let short = i.op == Op::LShr && sz == Size::Q && self.bits(x, 0) <= 32;
+            if short && n >= 32 {
+                self.emit(MInst::movi(d, 0));
+                return Ok(());
+            }
+            let sz = if short { Size::D } else { sz };
             if n == 0 {
                 self.emit(MInst::copy(d, a));
             } else {

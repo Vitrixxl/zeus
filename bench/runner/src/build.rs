@@ -155,10 +155,17 @@ pub fn config(s: &str) -> Result<Config, String> {
 #[derive(Clone, Debug, Default)]
 pub struct Built {
     pub exe: PathBuf,
-    /// Seconds of processor time to compile, on one core, linking left out (with LTO: link-time work included).
+    /// Seconds to compile on one core at 5 GHz: user cycles, which the load of the machine changes little, plus time in the kernel.
+    /// Linking is left out, except with LTO.
     pub compile: f64,
     /// Bytes of code in the executable.
     pub text: f64,
+}
+
+const HZ: f64 = 5e9;
+
+fn effort(o: &Outcome) -> f64 {
+    if o.cycles > 0 { o.cycles as f64 / HZ + o.sys } else { o.cpu }
 }
 
 /// Bitcode without the processor written in its attributes, so that -march=native applies.
@@ -230,7 +237,11 @@ pub fn build(p: &Program, bc: &Bitcode, c: &Config, fresh: bool) -> Result<Built
         if !j.get("error").str().is_empty() {
             return Err(j.get("error").str().to_string());
         }
-        return Ok(Built { exe: dir.join("exe"), compile: j.get("compile").num(), text: j.get("text").num() });
+        // Results of before 15:00 on 2026-12-29 were processor time, not comparable: compiled again.
+        if j.get("effort").num() > 0.0 {
+            return Ok(Built { exe: dir.join("exe"), compile: j.get("effort").num(), text: j.get("text").num() });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
     prune(&base);
     let tmp = base.join(format!("tmp-{key:016x}-{}", std::process::id()));
@@ -238,7 +249,7 @@ pub fn build(p: &Program, bc: &Bitcode, c: &Config, fresh: bool) -> Result<Built
     mkdir(&tmp);
     let r = make(p, bc, c, &tmp);
     let j = match &r {
-        Ok((compile, text)) => obj([("config", c.name.as_str().into()), ("compile", (*compile).into()), ("text", (*text).into())]),
+        Ok((compile, text)) => obj([("config", c.name.as_str().into()), ("effort", (*compile).into()), ("text", (*text).into())]),
         Err(e) => obj([("config", c.name.as_str().into()), ("error", e.as_str().into())]),
     };
     let _ = std::fs::write(tmp.join("meta.json"), j.to_string());
@@ -274,11 +285,12 @@ fn make(p: &Program, bc: &Bitcode, c: &Config, dir: &Path) -> Result<(f64, f64),
         for _ in 0..5 {
             let mut r = Run::new(argv.clone()).limit(300);
             r.core = Some(core.id);
+            r.count = true;
             let o = r.go();
             if o.code != 0 {
                 return Err(fail(what, &o));
             }
-            best = best.min(o.cpu);
+            best = best.min(effort(&o));
             total += o.wall;
             if total > 0.4 {
                 break;
@@ -369,9 +381,9 @@ fn make(p: &Program, bc: &Bitcode, c: &Config, dir: &Path) -> Result<(f64, f64),
         }
     }
     let exe = dir.join("exe");
-    let cpu = link(p, bc, &objs, &exe, &extra)?;
+    let at_link = link(p, bc, &objs, &exe, &extra)?;
     if !extra.is_empty() {
-        compile += cpu;
+        compile += at_link;
     }
     for o in objs {
         let _ = std::fs::remove_file(o);
@@ -385,8 +397,10 @@ fn link(p: &Program, bc: &Bitcode, objs: &[PathBuf], exe: &Path, extra: &[OsStri
     a.extend(objs.iter().map(|o| o.into()));
     a.extend(bc.link.iter().map(arg));
     a.extend([arg("-o"), exe.into()]);
-    let o = Run::new(a).limit(600).go();
-    if o.code != 0 { Err(fail("link", &o)) } else { Ok(o.cpu) }
+    let mut r = Run::new(a).limit(600);
+    r.count = true;
+    let o = r.go();
+    if o.code != 0 { Err(fail("link", &o)) } else { Ok(effort(&o)) }
 }
 
 /// Whether this configuration may fuse multiplications and additions, which changes the last digits legitimately.

@@ -19,5 +19,5 @@ gen() { # seed directory
   rm -rf "$t"
 }
 export -f gen
-seq "$1" $(($1 + $2 - 1)) | xargs -P 12 -I{} bash -c 'gen {} '"$d" 2>/dev/null
-python3 crates/loops/tests/check.py --jobs 14 --passes "${3:--real}" "$d" 2>&1 | cut -c1-500
+seq "$1" $(($1 + $2 - 1)) | nice -n 19 xargs -P 5 -I{} bash -c 'gen {} '"$d" 2>/dev/null
+python3 crates/loops/tests/check.py --jobs 5 --passes "${3:--real}" "$d" 2>&1 | cut -c1-500

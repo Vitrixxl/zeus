@@ -127,7 +127,7 @@ impl Idiom {
                 }
                 if let Some((first, size)) = covers(se, &group) {
                     let own: Vec<Val> = group.iter().map(|g| g.store).collect();
-                    if self.alone(ctx, f, first.start, &own, Val::NONE, &mems, se) {
+                    if self.alone(ctx, f, &own, Val::NONE, &mems) {
                         let (to, len) = self.span(ctx, f, an, se, count, first.start, r.step, size, end);
                         let align = if r.step > 0 { f.inst(first.store).mem().align } else { 0 };
                         f.insert_before(end, Inst { sub: align as u16, ..Inst::new(Op::MemSet, Ty::VOID, to.0, byte.0, len.0) });
@@ -157,7 +157,7 @@ impl Idiom {
             let apart = self.alias.relate(ctx, f, &whole(a), &whole(b), false) == Rel::No;
             // Reading ahead of the writes, in the same array: that is what memmove does.
             let ahead = se.const_distance(from, r.start).is_some_and(|d| (d as i64) * r.step.signum() > 0);
-            if !(apart || ahead) || !self.alone(ctx, f, r.start, &[r.store], v, &mems, se) {
+            if !(apart || ahead) || !self.alone(ctx, f, &[r.store], v, &mems) {
                 continue;
             }
             // Someone else reading what was loaded keeps the load, not the store.
@@ -176,8 +176,7 @@ impl Idiom {
         !done.is_empty()
     }
     /// Does nothing else in the loop touch what this store writes over the whole loop? `src`: the load it copies.
-    #[allow(clippy::too_many_arguments)]
-    fn alone(&self, ctx: &Ctx, f: &Func, _start: Ex, own: &[Val], src: Val, mems: &[Val], _se: &Scev) -> bool {
+    fn alone(&self, ctx: &Ctx, f: &Func, own: &[Val], src: Val, mems: &[Val]) -> bool {
         own.iter().all(|&s| {
             let mut l = self.alias.loc(f, s);
             l.size = UNKNOWN;
@@ -327,7 +326,7 @@ fn count_bits(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, tar
             }
         }
         let end = f.term(pre);
-        let mut call = |f: &mut Func, g: Intrinsic, args: &[Val]| {
+        let call = |f: &mut Func, g: Intrinsic, args: &[Val]| {
             let a = f.add_extra_vals(args);
             let i = Inst { sub: g as u16, ..Inst::new(Op::Intrin, ty, a, args.len() as u32, 0) };
             emit(ctx, f, end, i)

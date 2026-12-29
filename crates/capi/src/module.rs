@@ -2,7 +2,6 @@
 use crate::attrs::*;
 use crate::graph::*;
 use crate::meta::*;
-use crate::types::*;
 use zeus_ir::util::Map;
 
 pub fn create(mut c: C, id: &[u8]) -> M {

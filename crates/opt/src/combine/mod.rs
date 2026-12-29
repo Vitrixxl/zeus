@@ -14,6 +14,8 @@ mod phi;
 mod pre;
 mod select;
 mod vector;
+#[cfg(test)]
+mod check;
 
 pub(crate) use pre::goes_on;
 pub(crate) use select::implied_by;
@@ -774,7 +776,13 @@ impl<'a> Cx<'a> {
         self.use_more(new, n);
         self.s.uses[v.ix()] = 0;
         self.s.fwd.set(v, new);
+        let ty = self.f.ty(v);
+        if ty.is_ptr() {
+            self.s.alias.renamed(self.f, v, new);
+        }
         self.erase(v);
+        // Instructions not visited yet still name it, and walks through loops look at them.
+        self.f.inst_mut(v).ty = ty;
     }
     /// Removes `v`, which nothing uses, whatever it does.
     pub(crate) fn erase(&mut self, v: Val) {

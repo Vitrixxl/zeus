@@ -249,7 +249,7 @@ impl Isel<'_> {
             }
         }
         // Lanes that stay in place, from one or the other.
-        if two && fits(&m.iter().enumerate().map(|(k, &l)| if l == ANY { ANY } else { (l % n).wrapping_sub(k as u32) }).collect::<Vec<_>>(), |_| 0) {
+        if two && m.iter().enumerate().all(|(k, &l)| l == ANY || l % n == k as u32) {
             let sel: u32 = m.iter().enumerate().map(|(k, &l)| ((l != ANY && l >= n) as u32) << k).sum();
             if self.feat.has(Feat::SSE41) && bits >= 16 {
                 let wide = |sel: u32, by: u32| (0..n * by).map(|k| (sel >> (k / by) & 1) << k).sum::<u32>();

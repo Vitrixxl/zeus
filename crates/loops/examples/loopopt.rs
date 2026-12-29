@@ -1,4 +1,4 @@
-//! `loopopt in.ll [-opt | -canon | -unroll | -final]... [-real] [-time] [-fuel=N] [-only=name] [-trips] [-quiet]`: runs these steps on each
+//! `loopopt in.ll [-opt | -canon | -unroll | -final]... [-real] [-time] [-fuel=N] [-only=name] [-trips] [-quiet] [-noverify]`: runs these steps on each
 //! function in the order given, checks it after each one, prints the module. `-opt` is the scalar optimizer, `-real` the order of the
 //! compiler. Without a step: only reads and prints.
 use zeus_ir::{Target, print, print_func, verify_func};
@@ -38,6 +38,9 @@ fn main() {
             for l in 0..an.loops.loops.len() as u32 {
                 let t = se.trip(cx, l).clone();
                 eprintln!("{name}: loop b{}: {:?} max {:?}", an.header(l).0, t.exact.map(|e| se.show(e)), t.max);
+                for x in &t.exits {
+                    eprintln!("    b{} to b{}: always {}, {:?}", x.from.0, x.to.0, x.always, x.count.map(|e| se.show(e)));
+                }
             }
         }
         for (n, &step) in steps.iter().enumerate() {
@@ -53,7 +56,9 @@ fn main() {
                 }
             }
             spent[n] += t.elapsed();
-            if let Err(e) = verify_func(&m.ctx, f) {
+            if !has("-noverify")
+                && let Err(e) = verify_func(&m.ctx, f)
+            {
                 eprintln!("{name}: after step {n} {step}: {e}\n{}", print_func(&m.ctx, f));
                 std::process::exit(1);
             }

@@ -345,7 +345,9 @@ capi! {
         }
         implied_local(v);
     }
-    fn LLVMGetSection(v: V) -> *const c_char { v.glob().section.ptr().cast() }
+    fn LLVMGetSection(v: V) -> *const c_char {
+        if v.glob().section.is_empty() { std::ptr::null() } else { v.glob().section.ptr().cast() }
+    }
     fn LLVMSetSection(mut v: V, s: *const c_char) { v.glob_mut().section = Name::new(cstr(s)); }
     fn LLVMGetVisibility(v: V) -> c_int { v.glob().visibility as c_int }
     fn LLVMSetVisibility(mut v: V, x: c_int) {

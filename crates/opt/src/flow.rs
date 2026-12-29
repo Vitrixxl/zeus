@@ -34,6 +34,17 @@ impl Flow {
             if self.preds.len() < n {
                 self.preds.resize_with(n, Vec::new);
             }
+            // The round before may have cut some blocks off.
+            if self.cfg.rpo.len() != f.layout.len() {
+                for k in 0..f.layout.len() {
+                    if !self.cfg.reachable(f.layout[k]) {
+                        clean::clear_block(f, f.layout[k]);
+                    }
+                }
+                let cfg = &self.cfg;
+                f.layout.retain(|b| cfg.reachable(*b));
+                f.addr_taken.retain(|b| cfg.reachable(*b));
+            }
             self.header.clear();
             self.header.resize(n, false);
             for &b in &self.cfg.rpo {
@@ -55,6 +66,9 @@ impl Flow {
                 while f.first(b).is_some() && limit > 0 && self.block(ctx, f, b) {
                     changed = true;
                     limit -= 1;
+                    if cfg!(debug_assertions) {
+                        self.check(f, b);
+                    }
                 }
             }
             any |= changed;
@@ -69,6 +83,22 @@ impl Flow {
             f.counts.resize(f.blocks.len(), 0);
         }
         any
+    }
+
+    /// Debug builds: the lists of predecessors say what the code says.
+    fn check(&self, f: &Func, at: Block) {
+        let mut real: Vec<Vec<Block>> = vec![Vec::new(); f.blocks.len()];
+        for &b in &f.layout {
+            if f.first(b).is_some() {
+                f.each_succ(f.term(b), |s| real[s.ix()].push(b));
+            }
+        }
+        for &b in &f.layout {
+            let mut have = self.preds[b.ix()].clone();
+            have.sort_unstable();
+            real[b.ix()].sort_unstable();
+            assert!(f.first(b).is_none() || have == real[b.ix()], "b{}: {have:?}, not {:?} (after work on b{})", b.0, real[b.ix()], at.0);
+        }
     }
 
     fn get(&mut self, v: Val) -> Val {
@@ -585,7 +615,7 @@ impl Flow {
             self.drop_pred(dead, b);
             *f.inst_mut(t) = Inst::br(other);
             if self.preds[dead.ix()].is_empty() && dead != f.entry() {
-                clean::clear_block(f, dead);
+                self.forget(f, dead);
             }
             return true;
         }
@@ -838,6 +868,19 @@ impl Flow {
             l.retain(|&p| !old(p));
             l.extend(std::iter::repeat_n(b, n));
         }
+        // Targets of cases an earlier test had taken already: nothing goes there any more from here.
+        let mut lost: Vec<(Block, Block)> = Vec::new();
+        for &p in inner.iter().chain([&b]) {
+            f.each_succ(f.term(p), |s| {
+                if !done.contains(&s) && !inner.contains(&s) {
+                    lost.push((s, p));
+                }
+            });
+        }
+        for (s, p) in lost {
+            f.remove_phi_pred(s, p, true);
+            self.preds[s.ix()].retain(|&q| q != p);
+        }
         let list: Vec<(u64, Block)> = cases.iter().map(|c| (c.0, c.1)).collect();
         let s = f.switch(x, default.0, &list);
         *f.inst_mut(t) = s;
@@ -897,7 +940,7 @@ impl Flow {
                 let cases: Vec<(u64, Block)> = f.switch_cases(t).collect();
                 *f.inst_mut(t) = f.switch(x, best, &cases);
                 if self.preds[d.ix()].is_empty() {
-                    clean::clear_block(f, d);
+                    self.forget(f, d);
                 }
                 return true;
             }
@@ -1150,7 +1193,7 @@ impl Flow {
             } else {
                 f.remove_phi_pred(d, b, true);
                 if self.preds[d.ix()].is_empty() {
-                    clean::clear_block(f, d);
+                    self.forget(f, d);
                 }
             }
         }

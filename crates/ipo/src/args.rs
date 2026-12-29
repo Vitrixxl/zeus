@@ -414,9 +414,8 @@ fn materialize(f: &mut Func, k: Key) -> Val {
 
 #[derive(Default)]
 struct Scan {
-    /// By value: the slot of the function it is computed from by GEPs alone, or NONE.
-    slot: Vec<Val>,
-    /// Slots whose address gets away.
+    /// Slots and pointer parameters in use, and whether their address goes anywhere but to loads, stores and calls that do not
+    /// keep it: then something else may lead to the same object.
     out: Map<Val, bool>,
 }
 
@@ -468,7 +467,7 @@ impl Scan {
         let args = |s: &calls::Site| -> Vec<Arg> {
             let call_sig = ctx.get_sig(SigId(f.inst(s.call).c));
             let args = f.args(s.call);
-            (args.iter().enumerate()).map(|(k, &a)| self.arg(ctx, f, sig, args, call_sig.attr(k), k, a)).collect()
+            (0..args.len()).map(|k| self.arg(ctx, f, sig, args, call_sig.attr(k), k)).collect()
         };
         let sites = (sites.iter())
             .map(|s| {
@@ -480,14 +479,13 @@ impl Scan {
         Body { sites, ret, live, pass, promote }
     }
 
-    /// Follows the address of each slot of the function.
+    /// Follows the address of each slot, and each pointer received.
     fn slots(&mut self, ctx: &Ctx, f: &Func) {
         self.out.clear();
-        self.slot.clear();
-        if !f.block_insts(f.entry()).any(|v| f.op(v) == Op::Alloca) {
+        let sig = ctx.get_sig(f.sig);
+        if !f.block_insts(f.entry()).any(|v| f.op(v) == Op::Alloca) && !sig.params.iter().any(|t| t.is_ptr()) {
             return;
         }
-        self.slot.resize(f.insts.len(), Val::NONE);
         // Uses may come before definitions in the layout: GEP chains are walked up from each use instead.
         for &b in &f.layout {
             for v in f.block_insts(b) {
@@ -495,10 +493,10 @@ impl Scan {
                 let mut slot = 0;
                 f.each_operand(v, |o| {
                     slot += 1;
-                    if !matches!(f.op(o), Op::Alloca | Op::Gep) || i.op == Op::Gep && slot == 1 {
+                    if !matches!(f.op(o), Op::Alloca | Op::Gep | Op::Param) || i.op == Op::Gep && slot == 1 || !f.ty(o).is_ptr() {
                         return;
                     }
-                    let Some(s) = slot_of(f, o) else { return };
+                    let Some(s) = object(f, o) else { return };
                     let safe = match i.op {
                         Op::Load => true,
                         Op::Store => slot == 2,
@@ -520,7 +518,8 @@ impl Scan {
         }
     }
 
-    fn arg(&self, ctx: &Ctx, f: &Func, sig: &Sig, args: &[Val], at: Param, k: usize, a: Val) -> Arg {
+    fn arg(&self, ctx: &Ctx, f: &Func, sig: &Sig, args: &[Val], at: Param, k: usize) -> Arg {
+        let a = args[k];
         let mut r = Arg { flow: flow_of(f, a), nonnull: false, align: 0, size: 0, private: 0 };
         if !f.ty(a).is_ptr() {
             return r;
@@ -570,9 +569,9 @@ impl Scan {
             // Pointers with several origins may lead to it too: they would have made it escape.
             (self.out.get(&s) == Some(&false) && alone(&|x| slot_of(f, x) == Some(s))) as u8
         } else if let Flow::Param(j) = r.flow {
-            let kept = !sig.attr(j as usize).attrs.has(ParamAttr::NOCAPTURE);
+            let kept = !sig.attr(j as usize).attrs.has(ParamAttr::NOCAPTURE) || self.out.get(&a) != Some(&false);
             // Any other pointer argument that is not a slot might come from the same parameter.
-            if !kept && alone(&|x| slot_of(f, x).is_none() && !matches!(f.op(x), Op::Param | Op::SymAddr | Op::IConst) || f.op(x) == Op::Param && x == a) {
+            if !kept && alone(&|x| object(f, x).map_or(!matches!(f.op(x), Op::SymAddr | Op::IConst), |o| o == a)) {
                 2
             } else {
                 0
@@ -584,11 +583,16 @@ impl Scan {
     }
 }
 
-fn slot_of(f: &Func, mut p: Val) -> Option<Val> {
+/// The slot or the parameter a pointer is computed from by GEPs alone.
+fn object(f: &Func, mut p: Val) -> Option<Val> {
     while f.op(p) == Op::Gep {
         p = f.inst(p).va();
     }
-    (f.op(p) == Op::Alloca).then_some(p)
+    matches!(f.op(p), Op::Alloca | Op::Param).then_some(p)
+}
+
+fn slot_of(f: &Func, p: Val) -> Option<Val> {
+    object(f, p).filter(|&p| f.op(p) == Op::Alloca)
 }
 
 /// Pointer parameters that only serve to read a few values nothing can have changed since the call.

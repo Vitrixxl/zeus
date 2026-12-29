@@ -101,6 +101,8 @@ pub struct LoopN {
     /// Loads and stores made once, before and after it, if it runs at all.
     pub before: Vec<u32>,
     pub after: Vec<u32>,
+    /// Iterations at most, when some bound is known.
+    pub most: Option<i128>,
     /// Its count is right only if it does not run forever.
     pub endless: bool,
     pub recs: Vec<Rec>,
@@ -316,6 +318,7 @@ impl Lifter<'_> {
             items: Vec::new(),
             before: Vec::new(),
             after: Vec::new(),
+            most: None,
             endless: false,
             recs: Vec::new(),
             ivs: Vec::new(),
@@ -363,11 +366,16 @@ impl Lifter<'_> {
             }
         }
         let trip = self.trip(l, id, from, latch, top_test, &loose)?;
+        let most = trip.exact.map(|n| n as i128).or_else(|| self.range(&trip.num).map(|r| r.1.max(trip.least as i128)));
+        self.nest.loops[id as usize].most = most;
         self.nest.loops[id as usize].trip = trip;
         for (p, ..) in loose {
             let i = self.nest.loops[id as usize].ivs.iter().find(|i| i.phi == p).unwrap();
             let value = i.start.add(&iv.mul(&i.step).unwrap());
             let n = self.affine(p, value, id);
+            // The same number once widened with its sign.
+            let exact = self.f.ty(p).bits() < 64 && self.polys.known(p, Ext::S).is_some();
+            self.nest.nodes[n as usize].flags = if exact { Fl::NSW } else { Fl::NONE };
             self.nest.node_of.insert(p, n);
         }
         // Recurrences. They are taken to change in every loop around.
@@ -708,9 +716,20 @@ impl Lifter<'_> {
             op if op.is_pure() || op == Op::Intrin => {
                 // Values that are sums of counters are made from the counters.
                 if lane_ok(i.ty) && !i.ty.is_float() && !matches!(op, Op::Freeze | Op::Intrin | Op::Select) {
-                    let p = self.polys.ext(self.f, v, Ext::S);
+                    let mut p = self.polys.ext(self.f, v, Ext::S);
+                    if op == Op::Trunc && !self.is_affine(&p) && self.f.ty(i.va()).bits() == 64 {
+                        // A wide counter that fits in fewer bits.
+                        let q = self.polys.get(self.f, i.va());
+                        let half = 1i128 << (i.ty.bits() - 1);
+                        if self.is_affine(&q) && self.range(&q).is_some_and(|r| r.0 >= -half && r.1 < half) {
+                            p = q;
+                        }
+                    }
                     if self.is_affine(&p) {
                         let n = self.affine(v, p, home);
+                        if i.ty.bits() < 64 {
+                            self.nest.nodes[n as usize].flags = Fl::NSW;
+                        }
                         self.nest.node_of.insert(v, n);
                         return Some(());
                     }
@@ -756,6 +775,28 @@ impl Lifter<'_> {
         (self.nest.nodes.len() < MAX_NODES).then_some(())
     }
 
+    /// Smallest and largest value of a sum of counters and of outside values narrower than 64 bits.
+    fn range(&self, p: &Poly) -> Option<(i128, i128)> {
+        let (mut lo, mut hi) = (p.k as i128, p.k as i128);
+        for &(m, c) in &p.terms {
+            if m[1] != 0 {
+                return None;
+            }
+            let (a, b) = match self.polys.kind(m[0]) {
+                Atom::Sym(_) => return None,
+                Atom::Iv(h) => (0, self.nest.loops.iter().find(|l| l.header.0 == h)?.most? - 1),
+                Atom::Val(v, e) => match self.f.ty(v).bits() {
+                    64.. => return None,
+                    b if e == Ext::S => (-(1i128 << (b - 1)), (1i128 << (b - 1)) - 1),
+                    b => (0, (1i128 << b) - 1),
+                },
+            };
+            let c = c as i128;
+            lo += if c > 0 { c * a } else { c * b };
+            hi += if c > 0 { c * b } else { c * a };
+        }
+        Some((lo, hi))
+    }
     /// Only counters and values from outside.
     fn is_affine(&self, p: &Poly) -> bool {
         p.terms.iter().all(|(m, _)| {
@@ -1180,7 +1221,11 @@ impl Lifter<'_> {
         if !flagged {
             // Counting one by one towards the bound cannot jump over it.
             let toward = match p {
-                IPred::Slt | IPred::Ult => step == 1,
+                IPred::Slt | IPred::Ult if up && step < 1 << 20 => {
+                    // By larger steps: the bound must leave room for one.
+                    let top = if signed { (1i128 << (bits - 1)) - 1 } else { (1i128 << bits) - 1 };
+                    step == 1 || self.range(&n).is_some_and(|r| r.1 + step as i128 <= top && (signed || r.0 >= 0))
+                }
                 IPred::Sgt | IPred::Ugt => step == -1,
                 IPred::Ne => step.abs() == 1 && !signed && first.as_const().is_some_and(|c| c >= 0) && up,
                 _ => false,

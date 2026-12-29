@@ -93,6 +93,8 @@ pub struct Gen<'a> {
     forms: Vec<u8>,
     sums: Vec<Map<Poly, Val>>,
     pub cur: Block,
+    /// Recurrences that are the value something had one iteration before: a vector of which the last lane is that of the last turn.
+    pub before: Map<(u32, u32), Val>,
     /// Recurrence values given from outside: (loop, recurrence, copy, as a vector).
     pub recs: Map<(u32, u32, Copy4, bool), Val>,
     /// What recurrences ended with.
@@ -124,6 +126,7 @@ impl<'a> Gen<'a> {
             forms: Vec::new(),
             sums: Vec::new(),
             cur: Block::NONE,
+            before: Map::default(),
             recs: Map::default(),
             outs: Map::default(),
             failed: None,
@@ -627,6 +630,11 @@ impl<'a> Gen<'a> {
                 // The previous copy's result.
                 let d = self.dim(n.args[1]);
                 match d {
+                    Some(d) if c[d] == 0 && self.before.contains_key(&(n.args[1], n.args[0])) => {
+                        let v = self.before[&(n.args[1], n.args[0])];
+                        let k = self.f.iconst(Ty::I32, self.vf as u64 - 1);
+                        self.put(level, Inst::new(Op::ExtractElt, n.ty, v.0, k.0, 0))
+                    }
                     Some(d) if c[d] > 0 => {
                         let mut before = c;
                         before[d] -= 1;
@@ -725,6 +733,21 @@ impl<'a> Gen<'a> {
                     a[1] = self.put(level, Inst::select(ty, on, a[1], one));
                 }
                 self.make(level, &n, ty, &a)
+            }
+            Kind::Rec if self.before.contains_key(&(n.args[1], n.args[0])) => {
+                // The last lane of the group before, then all but the last one of this group.
+                let d = self.dim(self.vloop).unwrap();
+                let next = self.nest.loops[n.args[1] as usize].recs[n.args[0] as usize].next;
+                let old = if c[d] == 0 {
+                    self.before[&(n.args[1], n.args[0])]
+                } else {
+                    let mut b = c;
+                    b[d] -= self.vf as u16;
+                    self.vector(next, b)
+                };
+                let new = self.vector(next, c);
+                let mask: Vec<u32> = (0..self.vf).map(|i| self.vf - 1 + i).collect();
+                self.shuffle(old, new, &mask)
             }
             Kind::Rec if self.recs.contains_key(&(n.args[1], n.args[0], c, true)) => return self.recs[&(n.args[1], n.args[0], c, true)],
             Kind::Rec => match self.dim(n.args[1]) {

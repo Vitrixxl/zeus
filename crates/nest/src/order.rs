@@ -28,6 +28,16 @@ pub struct SLoop {
     pub before: Vec<u32>,
     pub after: Vec<u32>,
     pub edge: (u32, u32),
+    /// Recurrences it takes care of, by bit: a loop can be cut in several.
+    pub recs: u32,
+    /// Which piece of it this is.
+    pub part: u32,
+}
+
+impl SLoop {
+    pub fn key(&self) -> u32 {
+        self.l | self.part << 8
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -563,6 +573,9 @@ impl Deps {
                 for y in &places[p.b] {
                     // Both orders of the original program.
                     if !self.pair_ok(p, x, y, n, false, &mut scratch) || !self.pair_ok(p, y, x, n, true, &mut scratch) {
+                        if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
+                            eprintln!("  clash n{} n{} {:?}", self.refs[p.a].node, self.refs[p.b].node, p.system);
+                        }
                         return false;
                     }
                 }
@@ -678,6 +691,15 @@ impl Deps {
         })
     }
 
+    /// Can these two accesses meet at all?
+    pub fn may_meet(&self, a: u32, b: u32) -> bool {
+        let mut scratch = Vec::new();
+        self.pairs.iter().any(|p| {
+            let (x, y) = (self.refs[p.a].node, self.refs[p.b].node);
+            ((x, y) == (a, b) || (y, x) == (a, b)) && p.system.as_ref().is_none_or(|s| s.feasible(&[], &mut scratch))
+        })
+    }
+
     /// Can this load be made again in loops that were not around it, or before others? Only if nothing in the nest writes there.
     pub fn untouched(&self, node: u32) -> bool {
         let Some(r) = self.refs.iter().position(|r| r.node == node) else { return false };
@@ -705,5 +727,5 @@ pub fn as_written(nest: &Nest, l: u32) -> SLoop {
         body.push(Sched::Nodes(nodes));
     }
     let lp = &nest.loops[l as usize];
-    SLoop { l, width: 1, vloop: u32::MAX, vf: 1, body, before: lp.before.clone(), after: lp.after.clone(), edge: (u32::MAX, 1) }
+    SLoop { l, width: 1, vloop: u32::MAX, vf: 1, body, before: lp.before.clone(), after: lp.after.clone(), edge: (u32::MAX, 1), recs: !0, part: 0 }
 }

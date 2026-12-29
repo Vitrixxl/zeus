@@ -9,6 +9,7 @@
 
 use core::ffi::{c_int, c_void};
 use core::mem::offset_of;
+use core::num::NonZeroUsize;
 use core::ptr::{addr_of_mut, null_mut};
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
@@ -292,7 +293,21 @@ unsafe fn register(heap: *mut Heap) {
     }
 }
 
+// No bounds check in here: there is no panic to report to, and every class, slice and slot is bounded by the constants above.
+#[inline]
+unsafe fn slice_entry(s: *mut Segment, i: usize) -> *mut Page {
+    unsafe { (&raw mut (*s).pages as *mut Page).add(i) }
+}
+#[inline]
+unsafe fn size_of_block(page: *mut Page) -> NonZeroUsize {
+    unsafe { NonZeroUsize::new_unchecked((*page).block) }
+}
+
 impl Heap {
+    #[inline]
+    unsafe fn list(&mut self, class: usize) -> *mut List {
+        unsafe { (&raw mut self.lists as *mut List).add(class) }
+    }
     /// Puts a segment first in the ring.
     unsafe fn link_segment(&mut self, s: *mut Segment) {
         unsafe {
@@ -339,14 +354,14 @@ impl Heap {
                 self.link_segment(s);
                 let mut freed = (*s).remote.swap(0, Acquire);
                 while freed != 0 {
-                    let page = &(*s).pages[freed.trailing_zeros() as usize];
+                    let page = &(*slice_entry(s, freed.trailing_zeros() as usize));
                     freed &= freed - 1;
                     (*s).map &= !slice_mask(page.first, page.slices);
                 }
                 let mut left = (*s).map;
                 let mut last = null_mut();
                 while left != 0 {
-                    let page = &raw mut (*s).pages[left.trailing_zeros() as usize];
+                    let page = &raw mut (*slice_entry(s, left.trailing_zeros() as usize));
                     left &= !slice_mask((*page).first, (*page).slices);
                     if (*page).class == LARGE_CLASS {
                         continue;
@@ -380,7 +395,7 @@ impl Heap {
                     if (*s).remote.load(Relaxed) != 0 {
                         let mut freed = (*s).remote.swap(0, Acquire);
                         while freed != 0 {
-                            let page = &(*s).pages[freed.trailing_zeros() as usize];
+                            let page = &(*slice_entry(s, freed.trailing_zeros() as usize));
                             freed &= freed - 1;
                             (*s).map &= !slice_mask(page.first, page.slices);
                         }
@@ -396,9 +411,9 @@ impl Heap {
                         let first = runs.trailing_zeros() as u8;
                         (*s).map |= slice_mask(first, n as u8);
                         for i in 0..n {
-                            (*s).pages[first as usize + i].first = first;
+                            (*slice_entry(s, first as usize + i)).first = first;
                         }
-                        let page = &raw mut (*s).pages[first as usize];
+                        let page = &raw mut (*slice_entry(s, first as usize));
                         (*page).slices = n as u8;
                         return page;
                     }
@@ -439,7 +454,7 @@ impl Heap {
     unsafe fn open_page(&mut self, page: *mut Page) {
         unsafe {
             let class = (*page).class as usize;
-            let list = &mut self.lists[class];
+            let list = &mut (*self.list(class));
             (*page).prev = null_mut();
             (*page).next = list.open;
             if list.open.is_null() { list.last = page } else { (*list.open).prev = page }
@@ -450,7 +465,7 @@ impl Heap {
     /// Puts a page behind the others of its class: it gathers more free blocks before its turn comes.
     unsafe fn queue_page(&mut self, page: *mut Page) {
         unsafe {
-            let list = &mut self.lists[(*page).class as usize];
+            let list = &mut (*self.list((*page).class as usize));
             if list.open.is_null() {
                 return self.open_page(page);
             }
@@ -465,7 +480,7 @@ impl Heap {
         let hi = class_size(class) / 16;
         let lo = if class == 0 { 0 } else { class_size(class - 1) / 16 + 1 };
         if hi < self.direct.len() {
-            for d in &mut self.direct[lo..=hi] {
+            for d in unsafe { self.direct.get_unchecked_mut(lo..=hi) } {
                 *d = page;
             }
         }
@@ -473,9 +488,9 @@ impl Heap {
     unsafe fn close_page(&mut self, page: *mut Page) {
         unsafe {
             let (p, n, class) = ((*page).prev, (*page).next, (*page).class as usize);
-            if n.is_null() { self.lists[class].last = p } else { (*n).prev = p }
+            if n.is_null() { (*self.list(class)).last = p } else { (*n).prev = p }
             if p.is_null() {
-                self.lists[class].open = n;
+                (*self.list(class)).open = n;
                 self.point_to(class, if n.is_null() { NO_PAGE } else { n });
             } else {
                 (*p).next = n;
@@ -485,7 +500,7 @@ impl Heap {
     unsafe fn enter_full(&mut self, page: *mut Page) {
         unsafe {
             (*page).flags |= FULL;
-            let ring = &mut self.lists[(*page).class as usize].full;
+            let ring = &mut (*self.list((*page).class as usize)).full;
             if ring.is_null() {
                 (*page).prev = page;
                 (*page).next = page;
@@ -502,7 +517,7 @@ impl Heap {
     unsafe fn leave_full(&mut self, page: *mut Page) {
         unsafe {
             (*page).flags &= !FULL;
-            let ring = &mut self.lists[(*page).class as usize].full;
+            let ring = &mut (*self.list((*page).class as usize)).full;
             let (p, n) = ((*page).prev, (*page).next);
             if n == page {
                 *ring = null_mut();
@@ -545,7 +560,7 @@ impl Heap {
     unsafe fn page_with_room(&mut self, class: usize) -> *mut Page {
         unsafe {
             loop {
-                let page = self.lists[class].open;
+                let page = (*self.list(class)).open;
                 if page.is_null() {
                     break;
                 }
@@ -562,11 +577,11 @@ impl Heap {
             }
             // Other threads may have freed blocks of full pages: look at a few each time, so that all get their turn.
             for _ in 0..16 {
-                let page = self.lists[class].full;
+                let page = (*self.list(class)).full;
                 if page.is_null() {
                     break;
                 }
-                self.lists[class].full = (*page).next;
+                (*self.list(class)).full = (*page).next;
                 if !(*page).remote.load(Relaxed).is_null() {
                     collect(page);
                     self.leave_full(page);
@@ -591,7 +606,7 @@ impl Heap {
             (*page).flags = 0;
             (*page).block = block;
             (*page).made = 0;
-            (*page).room = (bytes / block) as u16;
+            (*page).room = (bytes / size_of_block(page)) as u16;
             (*page).class = class as u8;
             debug_assert!(!seg.is_null());
             extend(page);
@@ -625,7 +640,7 @@ impl Heap {
                     let n = (*page).slices as usize;
                     if n + 1 < SLICES && (*s).map & slice_mask(n as u8, 1) == 0 {
                         (*s).map |= slice_mask(n as u8, 1);
-                        (*s).pages[n].first = 0;
+                        (*slice_entry(s, n)).first = 0;
                         (*page).slices += 1;
                         page
                     } else {
@@ -661,12 +676,12 @@ impl Heap {
             let len = (size + BIG_START).next_multiple_of(4096);
             let mut best = SPARE_MAPPINGS;
             for (i, b) in self.big.iter().enumerate() {
-                if b.1 >= len && b.1 / 4 * 3 <= len && (best == SPARE_MAPPINGS || b.1 < self.big[best].1) {
+                if b.1 >= len && b.1 / 4 * 3 <= len && (best == SPARE_MAPPINGS || b.1 < self.big.get_unchecked(best).1) {
                     best = i;
                 }
             }
             let (s, mapped): (*mut Segment, usize) = if best < SPARE_MAPPINGS {
-                let (at, n) = core::mem::replace(&mut self.big[best], (0, 0));
+                let (at, n) = core::mem::replace(self.big.get_unchecked_mut(best), (0, 0));
                 self.big_bytes -= n;
                 (at as *mut Segment, n)
             } else {
@@ -711,7 +726,7 @@ impl Heap {
                 return self.retire(page);
             }
             let start = page_start(seg, page);
-            let b: *mut Block = start.add((p as usize - start as usize) / (*page).block * (*page).block).cast();
+            let b: *mut Block = start.add((p as usize - start as usize) / size_of_block(page) * (*page).block).cast();
             (*b).next = (*page).returned;
             (*page).returned = b;
             (*page).used -= 1;
@@ -761,7 +776,7 @@ unsafe fn extend(page: *mut Page) -> bool {
         if left == 0 {
             return false;
         }
-        let n = left.min((4096 / (*page).block).max(1));
+        let n = left.min((4096 / size_of_block(page)).max(1));
         let first = page_start(segment_of(page.cast()), page).add((*page).made as usize * (*page).block);
         for i in 0..n - 1 {
             let b: *mut Block = first.add(i * (*page).block).cast();
@@ -792,7 +807,7 @@ unsafe fn usable(p: *mut u8) -> usize {
         }
         let page = page_of(seg, p);
         let start = page_start(seg, page);
-        (*page).block - (p as usize - start as usize) % (*page).block
+        (*page).block - (p as usize - start as usize) % size_of_block(page)
     }
 }
 #[inline]
@@ -867,7 +882,7 @@ unsafe fn give_away(seg: *mut Segment, p: *mut u8) {
             return;
         }
         let start = page_start(seg, page);
-        let b: *mut Block = start.add((p as usize - start as usize) / (*page).block * (*page).block).cast();
+        let b: *mut Block = start.add((p as usize - start as usize) / size_of_block(page) * (*page).block).cast();
         let mut head = (*page).remote.load(Relaxed);
         loop {
             (*b).next = head;
@@ -894,12 +909,12 @@ unsafe fn take_aligned(align: usize, size: usize) -> *mut u8 {
             return if p.is_null() { p } else { p.add(start - BIG_START) };
         }
         let p = take(size + align - 1);
-        if p.is_null() || p as usize % align == 0 {
+        if p.is_null() || p as usize & (align - 1) == 0 {
             return p;
         }
         let page = page_of(segment_of(p), p);
         (*page).flags |= ALIGNED;
-        p.add(align - p as usize % align)
+        p.add(align - (p as usize & (align - 1)))
     }
 }
 
@@ -962,7 +977,7 @@ pub unsafe extern "C" fn realloc(p: *mut u8, size: usize) -> *mut u8 {
                 if (*seg).map & mask == 0 {
                     (*seg).map |= mask;
                     for i in n..n + more {
-                        (*seg).pages[(first + i) as usize].first = first;
+                        (*slice_entry(seg, (first + i) as usize)).first = first;
                     }
                     (*page).slices += more;
                     (*page).block += more as usize * SLICE;

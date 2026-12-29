@@ -22,6 +22,8 @@ pub struct FBlock {
     /// Exception action if it is a landing pad.
     pub pad: Option<u32>,
     pub ir: u32,
+    /// Callee-saved registers that hold a value somewhere in it, used there or only passing through.
+    pub keeps: Mask,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -219,7 +221,8 @@ impl Fin {
         }
     }
 
-    /// Emits a set of simultaneous copies. `free`: registers with nothing in them, before and after.
+    /// Emits a set of simultaneous copies between registers, slots and constants. `free`: registers with nothing in them, before
+    /// and after.
     fn parallel(&mut self, m: &MFunc, moves: &mut Vec<Mv>, mut free: Mask) {
         moves.retain(|v| v.to != v.from);
         if moves.is_empty() {
@@ -236,48 +239,18 @@ impl Fin {
                 }
             }
         }
-        // Registers to memory first: they need nothing and only free things.
-        for v in moves.iter() {
-            if let (Some(s), true) = (v.to.as_slot(), v.from.is_p()) {
-                self.insts.push(slot_store(v.from, v, s));
-            }
-        }
-        // Memory to memory, through a free register.
-        for v in moves.iter() {
-            let Some(s) = v.to.as_slot() else { continue };
-            if v.from.is_p() {
-                continue;
-            }
-            let class = if v.xmm { XMMS } else { GPRS };
-            let load = |f: &mut Fin, d: R| match (v.from.as_slot(), v.from.as_remat()) {
-                (Some(x), _) => f.insts.push(slot_read(m, d, v, x)),
-                (_, Some(n)) => {
-                    f.note(Ev::Remat(n as u32));
-                    f.insts.push(m.remat[n].d(d));
-                }
-                _ => unreachable!(),
-            };
-            if free & class != 0 {
-                let t = R::phys((free & class).trailing_zeros() as u8);
-                load(self, t);
-                self.insts.push(slot_store(t, v, s));
-            } else {
-                // None: borrow one.
-                let t = if v.xmm { R::phys(31) } else { R::phys(0) };
-                let keep = Mv { to: t, from: t, size: if v.xmm { 4 } else { 3 }, xmm: v.xmm };
-                self.scratch_slot = true;
-                let scratch = m.vregs.len();
-                self.insts.push(slot_store(t, &keep, scratch));
-                load(self, t);
-                self.insts.push(slot_store(t, v, s));
-                self.insts.push(slot_load(t, &keep, scratch));
-            }
-        }
-        // Between registers: those whose target nobody still needs, then the cycles.
         let mut pending = std::mem::take(&mut self.pending);
         pending.clear();
-        pending.extend(moves.iter().filter(|v| v.to.is_p() && v.from.is_p()));
+        pending.append(moves);
+        // Stores first, they free registers; then copies; loads and constants last.
+        pending.sort_by_key(|v| match (v.to.is_p(), v.from.is_p()) {
+            (false, true) => 0,
+            (true, true) => 1,
+            (false, false) => 2,
+            _ => 3 + v.from.as_remat().is_some() as u8,
+        });
         while !pending.is_empty() {
+            // Those whose target nobody still has to read.
             let mut k = 0;
             let mut stuck = true;
             while k < pending.len() {
@@ -286,84 +259,100 @@ impl Fin {
                     k += 1;
                     continue;
                 }
-                self.insts.push(reg_copy(v.to, v.from, &v));
-                pending.swap_remove(k);
+                self.one_move(m, &v, free);
+                pending.remove(k);
                 stuck = false;
             }
             if stuck {
-                // Only cycles are left: break one.
-                let v = pending[0];
-                let class = if v.xmm { XMMS } else { GPRS };
-                if free & class != 0 {
-                    let t = R::phys((free & class).trailing_zeros() as u8);
-                    let whole = Mv { size: pending.iter().filter(|o| o.xmm == v.xmm).map(|o| o.size).max().unwrap(), ..v };
-                    self.insts.push(reg_copy(t, v.from, &whole));
-                    let old = v.from;
-                    pending.iter_mut().filter(|o| o.from == old).for_each(|o| o.from = t);
-                } else if !v.xmm {
-                    // to and from exchange: whoever wanted either now finds it in the other.
-                    self.insts.push(MInst::new(O::XCHG, Size::Q).d(v.to).a(v.to).b(v.from));
-                    for o in &mut pending {
-                        if o.from == v.to {
-                            o.from = v.from;
-                        } else if o.from == v.from {
-                            o.from = v.to;
-                        }
-                    }
-                    pending.retain(|o| o.to != o.from);
-                } else {
-                    let keep = Mv { size: if m.ymm { 5 } else { 4 }, ..v };
-                    self.scratch_slot = true;
-                    let scratch = m.vregs.len();
-                    // The value of `from` waits in memory; the copies that want it load it at the end.
-                    self.insts.push(slot_store(v.from, &keep, scratch));
-                    let old = v.from;
-                    let mut late = Vec::new();
-                    pending.retain(|o| {
-                        if o.from == old {
-                            late.push(*o);
-                        }
-                        o.from != old
-                    });
-                    // The rest is no longer a cycle through `old`; finish it first.
-                    let mut rest = std::mem::take(&mut pending);
-                    while !rest.is_empty() {
-                        let k = rest.iter().position(|v| !rest.iter().any(|o| o.from == v.to));
-                        match k {
-                            Some(k) => {
-                                let v = rest.swap_remove(k);
-                                self.insts.push(reg_copy(v.to, v.from, &v));
-                            }
-                            None => break,
-                        }
-                    }
-                    for o in &late {
-                        self.insts.push(slot_load(o.to, &keep, scratch));
-                    }
-                    pending = rest;
-                }
+                self.break_cycle(m, &mut pending, &mut free);
             }
         }
         self.pending = pending;
-        // Memory and constants last, once the registers they overwrite have been read.
-        for v in moves.iter() {
-            if !v.to.is_p() {
-                continue;
+    }
+    fn one_move(&mut self, m: &MFunc, v: &Mv, free: Mask) {
+        if v.to.is_p() {
+            if v.from.is_p() {
+                self.insts.push(reg_copy(v.to, v.from, v));
+            } else {
+                self.load_place(m, v.to, v);
             }
-            if let Some(x) = v.from.as_slot() {
-                self.insts.push(slot_read(m, v.to, v, x));
-            } else if let Some(n) = v.from.as_remat() {
-                self.note(Ev::Remat(n as u32));
-                self.insts.push(m.remat[n].d(v.to));
-            }
+            return;
         }
+        let s = v.to.as_slot().unwrap();
+        if v.from.is_p() {
+            self.insts.push(slot_store(v.from, v, s));
+            return;
+        }
+        // Memory to memory, through a free register or one that is put aside for a moment.
+        let class = if v.xmm { XMMS } else { GPRS };
+        if free & class != 0 {
+            let t = R::phys((free & class).trailing_zeros() as u8);
+            self.load_place(m, t, v);
+            self.insts.push(slot_store(t, v, s));
+            return;
+        }
+        let t = R::phys(if v.xmm { 31 } else { 0 });
+        let keep = Mv { to: t, from: t, size: if !v.xmm { 3 } else if m.ymm { 5 } else { 4 }, xmm: v.xmm };
+        let aside = self.scratch(m, 1);
+        self.insts.push(slot_store(t, &keep, aside));
+        self.load_place(m, t, v);
+        self.insts.push(slot_store(t, v, s));
+        self.insts.push(slot_load(t, &keep, aside));
+    }
+    /// Puts the value of a slot or a constant in a register.
+    fn load_place(&mut self, m: &MFunc, d: R, v: &Mv) {
+        if let Some(n) = v.from.as_remat() {
+            self.note(Ev::Remat(n as u32));
+            self.insts.push(m.remat[n].d(d));
+            return;
+        }
+        let x = v.from.as_slot().unwrap();
+        // (One put aside by `break_cycle` holds the whole value.)
+        self.insts.push(if x < m.vregs.len() { slot_read(m, d, v, x) } else { slot_load(d, v, x) });
+    }
+    /// One of the two places kept for these copies, past the slots of the values.
+    fn scratch(&mut self, m: &MFunc, n: usize) -> usize {
+        self.scratch_slot = true;
+        m.vregs.len() + n
+    }
+    /// Every copy left waits for another one: puts one source elsewhere.
+    fn break_cycle(&mut self, m: &MFunc, pending: &mut Vec<Mv>, free: &mut Mask) {
+        // Between registers if there is one.
+        let v = *pending.iter().find(|v| v.from.is_p()).unwrap_or(&pending[0]);
+        let class = if v.xmm { XMMS } else { GPRS };
+        let old = v.from;
+        let size = pending.iter().filter(|o| o.from == old).map(|o| o.size).max().unwrap();
+        let whole = Mv { size, ..v };
+        if *free & class != 0 {
+            let t = R::phys((*free & class).trailing_zeros() as u8);
+            *free &= !t.bit();
+            if old.is_p() { self.insts.push(reg_copy(t, old, &whole)) } else { self.load_place(m, t, &whole) }
+            pending.iter_mut().filter(|o| o.from == old).for_each(|o| o.from = t);
+            return;
+        }
+        if !v.xmm && old.is_p() && v.to.is_p() {
+            // The two registers exchange: whoever wanted either now finds it in the other.
+            self.insts.push(MInst::new(O::XCHG, Size::Q).d(v.to).a(v.to).b(old));
+            for o in pending.iter_mut() {
+                if o.from == v.to {
+                    o.from = old;
+                } else if o.from == old {
+                    o.from = v.to;
+                }
+            }
+            pending.retain(|o| o.to != o.from);
+            return;
+        }
+        let aside = self.scratch(m, 0);
+        self.one_move(m, &Mv { to: R::slot_of(aside), ..whole }, *free);
+        pending.iter_mut().filter(|o| o.from == old).for_each(|o| o.from = R::slot_of(aside));
     }
 
     pub fn run(&mut self, m: &MFunc, l: &Live, s: Option<&Spill>, c: &Color) {
         self.insts.clear();
         self.blocks.clear();
         self.slots.clear();
-        self.slots.resize(m.vregs.len() + 1, false);
+        self.slots.resize(m.vregs.len() + 2, false);
         self.scratch_slot = false;
         self.usable = !CALLEE_SAVED | c.saved;
         self.trace.clear();
@@ -404,6 +393,7 @@ impl Fin {
                 header: false,
                 pad: None,
                 ir: NONE,
+                keeps: 0,
             },
         );
         let mut extra: Vec<FBlock> = Vec::new();
@@ -479,9 +469,12 @@ impl Fin {
                         header: false,
                                 pad: t.pad,
                         ir: NONE,
+                        keeps: 0,
                     });
                 }
             }
+            let points = 2 * bl.first as usize..2 * bl.end as usize;
+            let keeps = c.occ[points.clone()].iter().zip(&l.fixed[points]).fold(0, |a, (o, f)| a | o & !f) & CALLEE_SAVED;
             self.blocks[b] = FBlock {
                 first,
                 end: self.insts.len() as u32,
@@ -492,6 +485,7 @@ impl Fin {
                 header: bl.header,
                 pad: bl.pad,
                 ir: bl.ir,
+                keeps,
             };
         }
         for mut x in extra {
@@ -506,6 +500,8 @@ impl Fin {
             let free = !(c.occ[2 * m.blocks[from].end as usize - 1] | c.occ[2 * m.blocks[to].first as usize]);
             self.parallel(m, &mut moves, free);
             x.end = self.insts.len() as u32;
+            // (What is only on one side of the edge is in its copies.)
+            x.keeps = self.blocks[from].keeps & self.blocks[to].keeps;
             self.blocks.push(x);
         }
         for (b, bl) in m.blocks.iter().enumerate() {
@@ -770,6 +766,7 @@ impl Fin {
                 header: false,
                 pad: None,
                 ir: NONE,
+                keeps: 0,
             });
             on.push(on[t as usize]);
             if from.term == Term::End {

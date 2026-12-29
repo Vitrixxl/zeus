@@ -528,6 +528,7 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
     }
     se.start(f);
     let mut freq = None;
+    let mut grown = 0;
     let mut plans = Vec::new();
     for l in 0..an.loops.loops.len() as u32 {
         if !an.is_innermost(l) || an.preheader(l).is_none() || an.latch(l).is_none() || rarely_loops(f, an, l) {
@@ -550,10 +551,11 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         let turns = expected_turns(f, an, l);
         let long = max.is_some_and(|m| (64..1 << 20).contains(&m)) || turns.is_some_and(|n| n >= 64.0);
         let mut by = factor(&c, counted.len() as u32 - 1, long);
-        while by > 1 && turns.is_some_and(|n| n < 2.0 * by as f32) {
+        while by > 1 && turns.is_some_and(|n| n < (2.0 * by as f32).max(8.0)) {
             by /= 2;
         }
-        if by > 1 && !is_cold(ctx, f, an, l, &mut freq) {
+        if by > 1 && grown + c.ops * by <= 800 && !is_cold(ctx, f, an, l, &mut freq) {
+            grown += c.ops * by;
             plans.push(Plan { l, by, counted });
         }
     }

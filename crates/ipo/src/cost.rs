@@ -230,13 +230,12 @@ impl Sim {
                     Step::Free(k) => self.known[v.ix()] = k,
                     Step::Costs => {
                         let mut c = unit(ctx, g, v);
-                        if matches!(i.op, Op::Call | Op::Invoke) {
-                            if let Known::Addr(..) = self.get(g, g.callee(v)) {
-                                if g.op(g.callee(v)) != Op::SymAddr {
-                                    // It can now be inlined in turn, and no longer goes through a pointer.
-                                    r.bonus += 3 * CALL;
-                                }
-                            }
+                        if matches!(i.op, Op::Call | Op::Invoke)
+                            && g.op(g.callee(v)) != Op::SymAddr
+                            && matches!(self.get(g, g.callee(v)), Known::Addr(..))
+                        {
+                            // It can now be inlined in turn, and no longer goes through a pointer.
+                            r.bonus += 3 * CALL;
                         }
                         c += self.escapes(g, v);
                         r.cost = r.cost.saturating_add(c);
@@ -280,20 +279,13 @@ impl Sim {
     }
     /// A pointer to a slot used for anything but loads and stores: the slot stays in memory, its accesses count again.
     fn escapes(&mut self, g: &Func, v: Val) -> u32 {
+        let (known, slots) = (&self.known, &mut self.slots);
         let mut back = 0;
-        let mut ops: [Option<u8>; 4] = [None; 4];
-        let mut n = 0;
         g.each_operand(v, |o| {
-            if let Known::Slot(k, _) = self.known[o.ix()] {
-                if n < ops.len() {
-                    ops[n] = Some(k);
-                    n += 1;
-                }
+            if let Known::Slot(k, _) = known[o.ix()] {
+                back += slots[k as usize].take().unwrap_or(0);
             }
         });
-        for k in ops.into_iter().flatten() {
-            back += self.slots[k as usize].take().unwrap_or(0);
-        }
         back
     }
     fn access(&mut self, ptr: Known, cost: u32) -> bool {

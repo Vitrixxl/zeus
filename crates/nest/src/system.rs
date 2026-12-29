@@ -1,6 +1,6 @@
-//! Small systems of integer linear constraints, answered by tightening the bounds of each variable until nothing moves. "No" is
-//! certain; "maybe" may be wrong. On subscripts this is as precise as the GCD, SIV and Banerjee tests put together, and it takes
-//! several subscripts and triangular bounds at once.
+//! Small systems of integer linear constraints, answered by tightening the bounds of each variable until nothing moves, then by
+//! eliminating the variables one by one (Fourier and Motzkin). "No" is certain; "maybe" may be wrong. On subscripts this is at least
+//! as precise as the GCD, SIV and Banerjee tests put together, and it takes several subscripts and triangular bounds at once.
 
 /// Past this, a bound is no bound.
 pub const FAR: i64 = 1 << 50;
@@ -35,6 +35,95 @@ impl System {
 
     /// Could all of this hold, with these further bounds on some variables?
     pub fn feasible(&self, extra: &[(u32, i64, i64)], scratch: &mut Vec<(i64, i64)>) -> bool {
+        self.tighten(extra, scratch) && self.eliminate(scratch)
+    }
+
+    /// With the bounds found so far. Each row is `Σ coef * var <= bound`.
+    fn eliminate(&self, bounds: &[(i64, i64)]) -> bool {
+        let n = bounds.len();
+        if n > 24 {
+            return true;
+        }
+        type Row = (Vec<i64>, i64);
+        // Divides by what is common, rounds, and keeps the strictest of the rows that say the same thing. False: contradiction.
+        fn put(rows: &mut Vec<Row>, mut r: Row) -> bool {
+            let g = r.0.iter().fold(0i64, |g, &c| gcd(g, c.abs()));
+            if g == 0 {
+                return r.1 >= 0;
+            }
+            r.0.iter_mut().for_each(|c| *c /= g);
+            r.1 = r.1.div_euclid(g);
+            match rows.iter_mut().find(|x| x.0 == r.0) {
+                Some(x) => x.1 = x.1.min(r.1),
+                None => rows.push(r),
+            }
+            true
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        for c in &self.cons {
+            // Variables that can only have one value leave right away.
+            let mut v = vec![0; n];
+            let mut k = 0i64;
+            for &(x, a) in &c.terms {
+                let (l, h) = bounds[x as usize];
+                if l == h { k += a * l } else { v[x as usize] = a }
+            }
+            if c.hi < FAR && !put(&mut rows, (v.clone(), c.hi - k)) {
+                return false;
+            }
+            if c.lo > -FAR && !put(&mut rows, (v.iter().map(|a| -a).collect(), k - c.lo)) {
+                return false;
+            }
+        }
+        for (x, &(l, h)) in bounds.iter().enumerate() {
+            if l == h || !rows.iter().any(|r| r.0[x] != 0) {
+                continue;
+            }
+            let mut v = vec![0; n];
+            v[x] = 1;
+            if h < FAR && !put(&mut rows, (v.clone(), h)) {
+                return false;
+            }
+            v[x] = -1;
+            if l > -FAR && !put(&mut rows, (v, -l)) {
+                return false;
+            }
+        }
+        loop {
+            // The variable that makes the fewest new rows.
+            let mut best = None;
+            for x in 0..n {
+                let up = rows.iter().filter(|r| r.0[x] > 0).count();
+                let down = rows.iter().filter(|r| r.0[x] < 0).count();
+                if up + down > 0 && best.is_none_or(|(_, c)| up * down < c) {
+                    best = Some((x, up * down));
+                }
+            }
+            let Some((x, made)) = best else { return true };
+            if made > 150 {
+                return true;
+            }
+            let (with, without): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.0[x] != 0);
+            rows = without;
+            for a in with.iter().filter(|r| r.0[x] > 0) {
+                for b in with.iter().filter(|r| r.0[x] < 0) {
+                    let (p, q) = (a.0[x], -b.0[x]);
+                    let g = gcd(p, q);
+                    let (p, q) = (p / g, q / g);
+                    // q * a + p * b, exactly or not at all.
+                    let mix = |s: i64, t: i64| s.checked_mul(q)?.checked_add(t.checked_mul(p)?);
+                    let row: Option<Vec<i64>> = a.0.iter().zip(&b.0).map(|(&s, &t)| mix(s, t)).collect();
+                    if let (Some(row), Some(k)) = (row, mix(a.1, b.1))
+                        && !put(&mut rows, (row, k))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn tighten(&self, extra: &[(u32, i64, i64)], scratch: &mut Vec<(i64, i64)>) -> bool {
         scratch.clear();
         scratch.extend_from_slice(&self.vars);
         for &(v, lo, hi) in extra {
@@ -118,6 +207,13 @@ impl System {
     }
 }
 
+fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 fn clamp(v: i128) -> i64 {
     v.clamp(-(FAR as i128), FAR as i128) as i64
 }
@@ -158,7 +254,7 @@ mod tests {
             no += !got as i32;
             wrong_maybe += (got && !real) as i32;
         }
-        assert!(no > 200 && wrong_maybe < 900, "{no} {wrong_maybe}");
+        assert!(no > 200 && wrong_maybe < 250, "{no} {wrong_maybe}");
     }
 
     #[test]

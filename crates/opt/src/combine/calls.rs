@@ -150,7 +150,10 @@ impl Cx<'_> {
             self.s.done[new.ix()] = true;
             self.insert_def(new);
             self.s.fwd.set(v, dst);
+            self.s.alias.renamed(self.f, v, dst);
+            let ty = self.f.ty(v);
             self.erase(v);
+            self.f.inst_mut(v).ty = ty;
             self.s.changes += 1;
             return;
         }
