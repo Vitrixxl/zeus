@@ -1,3 +1,5 @@
+; wanted: 40
+; (clang -O3 has the same bug: it stops on a misaligned load.)
 ; nest: a load under a condition, made at every turn because the place is written anyway. Its alignment only held under the condition. Prints 40.
 target triple = "x86_64-unknown-linux-gnu"
 @a = global [44 x i32] zeroinitializer, align 16

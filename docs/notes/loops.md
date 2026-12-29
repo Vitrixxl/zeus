@@ -40,7 +40,15 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
 - Compile time, SQLite after SROA, one thread: 663 M instructions, 323 M cycles. Measured 118 ms at 2.75 GHz (loaded machine); 63 ms if at 5.1 GHz.
 - Not done: strlen/memchr loops, splitting a sum in several when unrolling, checks whose counter moves by a variable step, irreducible cycles.
 
-## State and next steps (2026-12-29, 23:15)
+## State and next steps (2026-12-30, 0:40)
+
+**New in the night of 2026-12-30** (each has its `.ll` in `tests/perf/`, figures at the end of `perf.md`)
+- LSR: a value read after the loop comes from the counter's next value (`at_end`), or from 0 when the counter ends there: the one before needed a register and a copy at each
+  turn. A test on `k + variable step` reads the next value too, the counter starts one step early (`NEXT`, `steps_there`). What the starts have in common is computed once
+  (`Scev::share`). An index scaled by more than 8 costs what it costs, a shift or a multiplication.
+- `after_step`, last of all: `x > 1` where `x >> 1` is at hand is `(x >> 1) != 0`, the same for divisions and with signs, if the old value ends there.
+- `widen_tests` also when the counter was already wide and only the test reads its low part; a bound too long to compute again is extended as it is.
+- `unroll::callers`, in `Phase::Tiny`: a loop of up to 16 turns that calls what a constant table says is unrolled whole, with the loop it holds. The inliner sees direct calls.
 
 **New at 23:00** (with the agent of nest; each has its `.ll` in `tests/perf/`)
 - `widen_tests`: an unsigned test may follow a counter widened by its sign, both sides extended the same way. Before, the test stayed on a `trunc` that no
@@ -89,7 +97,7 @@ checked since: Whetstone (corpus `ss-whetstone`) and `zeus-fuzz gen ir 30076`. `
 2. `ss-sh-heapsort` (1.17), `ss-st-bubblesort` (1.19), `ss-sh-lists` (1.16), `coremark` (1.24), `ss-sh-matrix` (2.09: mostly inlining with constant sizes, so
    see it with the whole compiler): cycles against LLVM in target/loops/perf-final.log. Look at the hot loops with `perf annotate`.
 3. Split a sum in several when unrolling (`unroll.rs`, `fork.rs`): only for integers, and floats with `reassoc`; the chain is what limits such loops.
-4. LSR: when a counter moves by a symbolic step, start it so that the test reads its *next* value (one register less in `sieve`); then count registers for real.
+4. LSR: count registers for real.
 5. strlen/memchr loops: the call needs a symbol the module already declares, as `Ctx` is read-only.
 6. Compile time: `Cfg`, `Dom` and `Loops` are recomputed after each pass that changes the control flow (12 %); building expressions is 7 %.
 
@@ -117,3 +125,10 @@ checked since: Whetstone (corpus `ss-whetstone`) and `zeus-fuzz gen ir 30076`. `
 
 **00:20** (2026-12-30, licm.rs): a place is also valid when it was just written or read on the way to the loop (`touched`): `s[i] = 0; for (j..) if (..) s[i] ^= ..` with a local `s` stays in a
 register (ss-reedsolomon 0.85 to 0.96).
+
+**00:45**: `ahead.rs` (Final): `while (a[i] < x) i++;` needs the old i when it stops, so it lived beside the next one, with two copies and a jump a turn (8 instructions for 5). The
+variable now starts one step behind and is stepped first, but loads at the top reach one step further from the old value: waiting for the addition delays the test by a
+cycle, 2 % of quicksort. `form::separate`: a loop with several ways back, one of which leaves a variable alone, is two loops, as in LLVM; only when the long way calls (serde_json's
+strings), quicksort loses 3 % otherwise. Unrolling a loop of unknown length: not when counting its turns takes more than four operations (`counting`; ms-yacr2 +8 %, lodepng +5 %,
+ms-bc +3 %). All programs together: 0.2 % fewer instructions, the same time (1.141).
+

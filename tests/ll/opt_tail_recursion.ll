@@ -1,3 +1,4 @@
+; wanted: exit 42
 ; Two accumulating recursions, one of them deep enough to overflow the stack if it stays recursive. Returns 42.
 define i64 @sum(i64 %n, ptr noalias %p) noinline {
   %c = icmp eq i64 %n, 0

@@ -288,11 +288,14 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside:
     let mut exts: Vec<(Val, Ex)> = Vec::new();
     let mut narrow: Vec<Counter>;
     let mut wide: Vec<Counter>;
+    // Already wide, but a test still reads its low part.
+    let mut cut = false;
     {
         let cx = Cx { ctx, f, an };
         for &b in &an.loops.loops[l as usize].blocks {
             for v in f.block_insts(b) {
                 let i = f.inst(v);
+                cut |= i.op == Op::Trunc && f.op(i.va()) == Op::Phi && f.block_of(i.va()) == h;
                 if matches!(i.op, Op::SExt | Op::ZExt) && Scev::handles(f, v) && i.ty.bits() > 8 {
                     let e = se.of(cx, v);
                     if se.affine_in(e, h).is_some() && f.op(i.va()) != Op::ICmp {
@@ -301,7 +304,7 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside:
                 }
             }
         }
-        if exts.is_empty() {
+        if exts.is_empty() && !cut {
             return false;
         }
         narrow = counters(cx, se, l);
@@ -360,8 +363,8 @@ fn widen(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside:
                 replaced = true;
             }
     }
-    if replaced {
-        widen_tests(ctx, f, an, se, l, &wide, outside);
+    if replaced || cut {
+        replaced |= widen_tests(ctx, f, an, se, l, &wide, outside);
     }
     replaced
 }
@@ -374,9 +377,10 @@ fn can_start(cx: Cx, se: &mut Scev, e: Ex, l: u32) -> bool {
 }
 
 /// Comparisons of narrow counters with something that does not change now read the wide ones.
-fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wide: &[Counter], outside: &mut Outside) {
+fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wide: &[Counter], outside: &mut Outside) -> bool {
     let h = an.header(l);
-    let Some(pre) = an.preheader(l) else { return };
+    let Some(pre) = an.preheader(l) else { return false };
+    let mut changed = false;
     let mut work: Vec<(Val, Val, Val, IPred)> = Vec::new();
     for &b in &an.loops.loops[l as usize].blocks {
         for v in f.block_insts(b) {
@@ -390,9 +394,9 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
         let b = f.block_of(v);
         let cx = Cx { ctx, f, an };
         let (mut a, mut c) = (se.at(cx, x, b), se.at(cx, y, b));
-        let mut p = p;
+        let (mut p, mut limit) = (p, y);
         if se.affine_in(a, h).is_none() {
-            (a, c, p) = (c, a, p.swapped());
+            (a, c, p, limit) = (c, a, p.swapped(), x);
         }
         if se.affine_in(a, h).is_some() && se.affine_in(c, h).is_some() {
             // Both move: both wide, or nothing.
@@ -402,6 +406,7 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
                 && let Some(n) = from_counter(ctx, f, an, se, wide, wc, v)
             {
                 *f.inst_mut(v) = Inst::icmp(p, m, n);
+                changed = true;
             }
             continue;
         }
@@ -421,23 +426,33 @@ fn widen_tests(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, wi
             // Or its value at the next iteration, when the step is not a constant.
             let next = if near { None } else { next_counter(cx, se, wide, wa, v, l) };
             let end = f.term(pre);
-            if !near && next.is_none() || !se.can_expand(cx, wc, end) || se.cost(wc) > CHEAP {
+            if !near && next.is_none() {
                 continue;
             }
-            let k = se.expand(ctx, f, an, wc, Ty::I64, end);
+            // Computed anew, or what is there already, extended.
+            let k = if se.can_expand(cx, wc, end) && se.cost(wc) <= CHEAP {
+                se.expand(ctx, f, an, wc, Ty::I64, end)
+            } else if !an.defined_in(f, limit, l) {
+                f.insert_before(end, Inst::un(if signed { Op::SExt } else { Op::ZExt }, Ty::I64, limit))
+            } else {
+                continue;
+            };
             if let Some(n) = next {
                 if !crate::available(Cx { ctx, f, an }, n, v) {
                     f.move_before(v, n);
                 }
                 *f.inst_mut(v) = Inst::icmp(p, n, k);
+                changed = true;
             } else if let Some(n) = from_counter(ctx, f, an, se, wide, wa, v) {
                 *f.inst_mut(v) = Inst::icmp(p, n, k);
+                changed = true;
             }
             // `k` may come straight from another loop.
             outside.note(f, an, v);
             break;
         }
     }
+    changed
 }
 
 /// Counters that always hold the same number become one.

@@ -119,8 +119,18 @@ impl Scev {
     /// Computes `e` before the instruction `at`, as a value of type `ty` (an integer of that width, or a pointer). Check
     /// [`Scev::can_expand`] first. `an` must describe `f` (new instructions are fine, not new blocks).
     pub fn expand(&mut self, ctx: &Ctx, f: &mut Func, an: &Analyses, e: Ex, ty: Ty, at: Val) -> Val {
-        let mut x = Expander { se: self, ctx, an, made: Vec::new() };
-        x.typed(f, e, ty, at)
+        let made = self.shared.take();
+        let keep = made.is_some();
+        let mut x = Expander { se: self, ctx, an, made: made.unwrap_or_default() };
+        let v = x.typed(f, e, ty, at);
+        let made = std::mem::take(&mut x.made);
+        self.shared = keep.then_some(made);
+        v
+    }
+    /// From now on and until it is called with `false`, what is computed at a place serves again for what comes later at this place. Nothing
+    /// may be removed meanwhile.
+    pub(crate) fn share(&mut self, on: bool) {
+        self.shared = on.then(Vec::new);
     }
     /// A new counter in the header of the loop of an affine Rec: (its phi, its value after the step, computed in the latch).
     pub fn expand_rec(&mut self, ctx: &Ctx, f: &mut Func, an: &Analyses, e: Ex) -> (Val, Val) {

@@ -147,3 +147,23 @@ to 1.23, rs-wasmi 0.85 to 0.96, awfy-cd 0.82 to 0.92, rs-collections 0.93 to 0.9
 0.92 with both), ms-em3d 0.95 to 0.91 and ss-st-bubblesort 0.66 to 0.62 (fewer loads, more waiting: not understood).
 Unrolling a loop that only searches: with four copies the B-tree search of rs-collections loses 5 %, with one em3d loses 27 %. Two when nothing says how long it is.
 
+**Vectors and loops, night of 2026-12-30** (nest and loops; cycles of one program at a time, against clang -O3 in the same run; machine at a load of 10 to 25):
+
+| Program | Before | After | What did it | `tests/perf/` |
+|---|---|---|---|---|
+| ms-automotive-susan | 0.75 | 1.03 | a table read lane by lane must gain 40 % on paper; no more lanes than the count is likely to have; LSR: values read after the loop come from the next counter | short_loop_around_a_table.ll |
+| ms-telecomm-gsm | 0.81 | 1.12 | sums of 16-bit products by `pmaddwd`, in 64 bits too | long_sum_of_short_products.ll |
+| ms-automotive-bitcount | 0.88 | 0.99 | a loop over a constant table of functions is unrolled before inlining | calls_through_a_table.ll |
+| tuned-adi, tunedn-adi | 0.88, 0.88 | 1.03, 1.07 | the test of a loop left on a `trunc` is widened, so vectors take the loop: nothing waits for eight lanes written one by one; LSR counts what a scale of 4000 costs | columns_into_a_row.ll |
+| box2d-joints, -smash, -pyramid, -tumbler | 1.01, 0.99, 0.97, 0.94 | 1.07, 1.00, 0.99, 0.98 | SLP starts from vectors written lane by lane | vector_built_lane_by_lane.ll |
+| llama2 | 0.88 | 0.93 | a maximum whose choice was a branch: `nsz` is only on the comparison | maximum_from_a_branch.ll |
+| ss-fftbench | 0.95 | 0.97 | `while (l >>= 1)` was read as `l > 1`: 11 instructions to 8 | shift_until_zero.ll |
+| ss-sh-sieve | 0.86 | 0.87 | clang's four instructions now; what is left is 4.0 M mispredictions against 1.1, on the same branch taken the same way: where the code lies | test_after_a_variable_step.ll |
+
+Not won, with what is known: **ms-security-rijndael 0.90** and part of ms-consumer-jpeg are x64's: the address of a static table is computed again before each of its uses, twice
+in a row each time (`tables_of_one_static.ll`: 72 `lea` where clang has 1, 275 instructions against 176). **ms-minife 0.91**: the time is not in the solver
+but in the assembly of the elements (27 M cycles against 22), spread thin; four copies of the row product, as clang does, give 0.7 %, and cost ms-hpccg 11 %. **ms-power 0.96**:
+22 % more instructions, mostly copies between registers. **tunedn-jacobi-2d, heat-3d 0.95**: the loads of the second copy of a loop are not folded, a store
+stands in between. Three other orders were tried (each copy whole; all the stores last): 13 % fewer instructions, the same time, and TSVC's s3251 (loads that
+straddle the store just before) and s132 (loads 4 KB after it) lose half their speed. Not kept. heat-3d copies a constant before each `vfmadd213`: x64.
+**ms-crystalmk loses 2 to 3 %** (0.97 to 0.95) with fewer instructions and the same inner loop: not understood.

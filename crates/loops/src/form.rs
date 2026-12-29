@@ -1,12 +1,20 @@
 //! The loop form other passes start from: a preheader, one latch, exits of its own.
 use crate::an::Analyses;
-use zeus_ir::{Block, Func, Inst, Op};
+use zeus_ir::{Block, Func, Inst, Op, Val};
+use zeus_opt::fwd::Fwd;
 
 /// Gives every loop that can have them a preheader, a single latch and dedicated exits (blocks only entered from the loop).
 /// Loops entered or left by an indirect branch or a landing pad may miss some: passes check with [`Analyses::preheader`],
 /// [`Analyses::latch`] and [`dedicated`]. True if the function changed; `an` is up to date after it.
 pub fn run(f: &mut Func, an: &mut Analyses) -> bool {
     let mut changed = false;
+    // Each time makes one loop more of those that hide several.
+    for _ in 0..3 {
+        if !separate(f, an) {
+            break;
+        }
+        changed = true;
+    }
     for exit in [false, true] {
         let mut e = Editor { f, placed: Vec::new() };
         for l in (0..an.loops.loops.len() as u32).rev() {
@@ -24,6 +32,62 @@ pub fn run(f: &mut Func, an: &mut Analyses) -> bool {
         }
     }
     changed
+}
+
+/// Ways back that make two loops of one: the one that goes on and leaves a variable alone, and the one that changes it.
+/// `for (;;) { while (plain(s[i])) i++; .. start = i; }` often arrives as a single loop, whose short way pays for the variables of the long one.
+fn separate(f: &mut Func, an: &mut Analyses) -> bool {
+    let mut placed: Vec<(Block, Block, bool)> = Vec::new();
+    let mut fwd = Fwd::default();
+    for l in 0..an.loops.loops.len() as u32 {
+        let h = an.header(l);
+        let latches = unique(an.loops.loops[l as usize].latches.iter().copied());
+        if !(2..=8).contains(&latches.len()) || h == f.entry() || starts_with_pad(f, h) {
+            continue;
+        }
+        let preds = unique(an.cfg.preds(h).iter().copied());
+        if preds.iter().any(|&p| f.op(f.term(p)) == Op::IndirectBr) {
+            continue;
+        }
+        let phis: Vec<Val> = f.block_insts(h).take_while(|&v| f.op(v) == Op::Phi).collect();
+        // The ways back that leave a variable as it is.
+        let short = phis.iter().find_map(|&v| {
+            let same: Vec<Block> = latches.iter().copied().filter(|&b| f.phi_pairs(v).filter(|p| p.1 == b).all(|p| p.0 == v)).collect();
+            (!same.is_empty() && same.len() < latches.len()).then_some(same)
+        });
+        let Some(short) = short else { continue };
+        // Only when the long way calls: the short one no longer pays for the registers a call takes. Without one, two loops test twice what one
+        // tests once, and most ways are short (quicksort's `while (a[i] < x) i++` loses 3 %).
+        let mut inner = vec![h];
+        let mut todo = short.clone();
+        while let Some(b) = todo.pop() {
+            if !inner.contains(&b) {
+                inner.push(b);
+                todo.extend(an.cfg.preds(b).iter().copied().filter(|&p| an.loops.contains(l, p)));
+            }
+        }
+        let calls = |b: Block| f.block_insts(b).any(|v| matches!(f.op(v), Op::Call | Op::Invoke));
+        if inner.iter().any(|&b| calls(b)) || !an.loops.loops[l as usize].blocks.iter().any(|b| !inner.contains(b) && calls(*b)) {
+            continue;
+        }
+        let rest: Vec<Block> = preds.into_iter().filter(|b| !short.contains(b)).collect();
+        let n = merge_edges(f, &rest, h);
+        placed.push((n, h, false));
+        // What the short way leaves alone does not change in the inner loop.
+        for v in phis {
+            let own = f.phi_from(v, n).unwrap();
+            if f.phi_pairs(v).all(|p| p.0 == v || p.0 == own) {
+                fwd.set(v, own);
+                f.remove(v);
+            }
+        }
+    }
+    if !place(f, &placed) {
+        return false;
+    }
+    fwd.apply(f);
+    an.update(f);
+    true
 }
 
 /// Are all the ways into the exit blocks from the loop itself?

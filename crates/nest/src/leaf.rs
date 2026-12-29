@@ -6,7 +6,7 @@ use crate::lift::{Item, Kind, NOR, Nest, OUT, R};
 use crate::mem::Mem;
 use crate::poly::{Atom, Poly, Polys};
 use crate::slp::const_vector;
-use zeus_ir::util::Map;
+use zeus_ir::util::{Map, Set};
 use zeus_ir::{Block, Ctx, Feat, Fl, Func, IPred, Inst, Intrinsic, Mem as Access, Op, Ty, Val};
 
 /// What a recurrence is, when its iterations can run side by side.
@@ -357,6 +357,22 @@ pub fn poly_nodes(nest: &Nest, p: u32) -> &[u32] {
     &nest.poly_nodes[p as usize]
 }
 
+/// A table: is this address made from something that loop `l` reads?
+fn at_loaded(nest: &Nest, l: u32, address: u32) -> bool {
+    let (mut todo, mut seen) = (poly_nodes(nest, address).to_vec(), Set::default());
+    while let Some(x) = todo.pop() {
+        let Some(n) = nest.node(x).filter(|n| n.vary >> l & 1 != 0 && seen.insert(x)) else { continue };
+        if n.kind == Kind::Load {
+            return true;
+        }
+        todo.extend(n.args.iter().copied().filter(|&a| a != NOR));
+        if n.poly != u32::MAX {
+            todo.extend(poly_nodes(nest, n.poly));
+        }
+    }
+    false
+}
+
 /// Of two accesses to one place, the one whose alias information is true of both. None: they say different things.
 pub fn either_source(f: &Func, a: Val, b: Val) -> Option<Val> {
     let (x, y) = (f.inst(a).c, f.inst(b).c);
@@ -419,6 +435,9 @@ const FEW_CHECKS: usize = 12;
 const MAX_CHECKS: usize = 80;
 const USUAL_TURNS: f64 = 32.0;
 const CHECK_COST: f64 = 10.0;
+/// Tenths of the scalar cost that a loop may keep when it reads a table, lane by lane. susan's smoothing, 15 turns around a table: 0.68 on
+/// paper, and 17 % slower than without vectors.
+const SINGLE_GAIN: f64 = 6.0;
 
 pub fn why(what: &str) {
     if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -523,8 +542,7 @@ impl Leaf<'_> {
 
         // The best number of lanes.
         let small = accs.iter().map(|a| a.size as u32 * 8).min().unwrap().max(8);
-        let mut best: Option<Plan> = None;
-        let mut best_cost = i32::MAX;
+        let mut found: Vec<(i32, Plan)> = Vec::new();
         let mut vf = 2;
         while vf <= self.cost.width() / small && vf as i64 <= width && nest.loops[l as usize].trip.exact.is_none_or(|n| n >= vf as u64) {
             let mut p = Plan {
@@ -560,21 +578,31 @@ impl Leaf<'_> {
                     c = self.whole(nest, &p, c, n) * vf as f64 / n as f64;
                 }
                 let per = (c * 64.0 / vf as f64).round() as i32;
-                if per < best_cost {
-                    best_cost = per;
-                    p.each = c / vf as f64;
-                    best = Some(p);
-                }
+                p.each = c / vf as f64;
+                found.push((per, p));
             }
             vf *= 2;
         }
-        let mut p = best?;
+        // The cheapest. With a count that nobody knows, many lanes must bring something clear, or the fewest that come close are taken, from 4 on: a
+        // loop of 15 turns never gets to the 16th.
+        let least = found.iter().map(|x| x.0).min()?;
+        let close = if nest.loops[l as usize].trip.exact.is_some() { least } else { least + least / 5 };
+        let (best_cost, mut p) = found.into_iter().find(|x| x.0 <= if x.1.vf < 4 { least } else { close })?;
         // A short loop left alone is unrolled whole: nothing to count.
         let ops = nodes.iter().filter(|&&n| nest.nodes[n as usize].vary >> l & 1 != 0).count() as u64;
         let gone = nest.loops[l as usize].trip.exact.is_some_and(|n| n * ops <= 200);
         let scalar = if gone { (scalar - 3).max(1) } else { scalar };
         if best_cost * 10 > scalar * 64 * 9 {
             why("no gain");
+            return None;
+        }
+        // Lanes put in one by one go through one or two ports, and a short loop pays for its way in: such a loop must gain more than on paper.
+        let single = |x: (&u32, &Way)| {
+            let n = &nest.nodes[*x.0 as usize];
+            *x.1 == Way::Each && n.kind == Kind::Load && p.need[*x.0 as usize] & VECTOR != 0 && at_loaded(nest, l, n.poly)
+        };
+        if nest.loops[l as usize].trip.exact.is_none() && p.each * 10.0 > scalar as f64 * SINGLE_GAIN && p.ways.iter().any(single) {
+            why("a table read lane by lane, for little");
             return None;
         }
         let uf = p.uf;
@@ -1207,7 +1235,13 @@ impl Leaf<'_> {
                     let write = n.kind == Kind::Store;
                     let way = p.ways.get(&(id as u32)).copied().unwrap_or(Way::Each);
                     let regs = self.cost.regs(n.ty, vf);
-                    match way {
+                    // Wanted as a vector and lane by lane: taken apart.
+                    let apart = if n.kind == Kind::Load && need & VECTOR != 0 && need & LANES != 0 && way != Way::Each {
+                        (0..vf).map(|i| self.cost.extract(n.ty, i, vf)).sum()
+                    } else {
+                        0
+                    };
+                    apart + match way {
                         Way::Group(..) => 0,
                         _ if masked && !matches!(way, Way::Row | Way::Back) => return NEVER,
                         Way::Row => 2 * regs + if masked { 2 * regs } else { 0 },

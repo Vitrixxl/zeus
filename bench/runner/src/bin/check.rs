@@ -75,6 +75,14 @@ fn main() {
         let t = Instant::now();
         let ready = prepare(s, &only, jobs);
         println!("\n{s}: {} tests ({:.0} s to prepare)", ready.len(), t.elapsed().as_secs_f64());
+        // Our own tests must all count: one that clang refuses compares nothing, and nobody would know.
+        if s == "ll" {
+            for t in collect(s).iter().filter(|t| t.name.contains(&only) && !ready.iter().any(|r| r.name == t.name)) {
+                let why = std::fs::read_to_string(work().join("check").join(s).join(format!("{}.no", t.name.replace('/', "~")))).unwrap_or_default();
+                println!("  NOT USED {:<50} {}", t.name, why.lines().nth(1).unwrap_or("?").chars().take(200).collect::<String>());
+                bad = true;
+            }
+        }
         for c in &configs {
             let t = Instant::now();
             let v = par_map(&ready, jobs, |_, r| judge(c, r, s, keep));
@@ -155,7 +163,7 @@ fn prepare(suite: &str, only: &str, jobs: usize) -> Vec<Ready> {
         };
         let cc = if t.cpp { "clang++" } else { "clang" };
         let link: Vec<OsString> = vec!["-lm".into()];
-        let ready = |want: Vec<u8>| Some(Ready { name: t.name.clone(), bc: vec![bc.clone()], link: if t.cpp { vec!["-lm".into(), "-lstdc++".into()] } else { link.clone() }, run: Run::default(), want, tol: 0.0, program: None, compile_only });
+        let ready = |want: Vec<u8>| Some(Ready { name: t.name.clone(), bc: vec![bc.clone()], link: if t.cpp || ll { vec!["-lm".into(), "-lstdc++".into()] } else { link.clone() }, run: Run::default(), want, tol: 0.0, program: None, compile_only });
         if let Ok(w) = std::fs::read(&want)
             && let Some(w) = w.strip_prefix(stamp.as_bytes())
         {
@@ -176,6 +184,18 @@ fn prepare(suite: &str, only: &str, jobs: usize) -> Vec<Ready> {
         let r = ready(Vec::new()).unwrap();
         if compile_only {
             return Some(r);
+        }
+        // `; wanted: 40` (what it prints) and `; wanted: exit 42`: when clang cannot say, for lack of stack at -O0 or because it is wrong itself.
+        if ll {
+            let text = std::fs::read_to_string(&t.src).unwrap_or_default();
+            let told: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("; wanted: ")).collect();
+            if !told.is_empty() {
+                let code = told.iter().find_map(|l| l.strip_prefix("exit ")).unwrap_or("0");
+                let out: String = told.iter().filter(|l| !l.starts_with("exit ")).map(|l| format!("{l}\n")).collect();
+                let w = format!("exit {code}\n{out}").into_bytes();
+                let _ = std::fs::write(&want, [stamp.as_bytes(), &w].concat());
+                return ready(w);
+            }
         }
         let mut outs = Vec::new();
         for level in ["O0", "O3"] {

@@ -41,7 +41,8 @@ libc). Until it ran, or in freestanding code that runs no constructors, the base
 - SLP. A tree starts from stores, sums, phis, and since the evening of 2026-12-29 from divisions and square roots, and from the terms of sums that keep their
   order. Vectors made for an earlier tree are used as they are (`Kind::Taken`), overlapping loads are read twice rather than shuffled (`Again`), bytes at a regular
   distance are parts of wide integers (`Every`; only if everything between them can be read: `Slp::readable`).
-  A common factor leaves integer sums first (`Slp::factor`).
+  A common factor leaves integer sums first (`Slp::factor`). Since the night of 2026-12-30 also from vectors written lane by lane (`Slp::inserts`: clang passes two floats as
+  `<2 x float>`), and sums of 16-bit products are made by `pmaddwd` (`Slp::dots`; in 64 bits, the opposite of what it gives is widened: two products can make 2^31).
 - AVX2 copies chosen at run time.
 - Searches (`search.rs`), only when the loop may go on for 512 iterations or more, a number known in the code (`lib.rs`, `LONG_SEARCH`).
 - A loop entered from several places gets the block it lacks (`one_way_in`).
@@ -49,8 +50,9 @@ libc). Until it ran, or in freestanding code that runs no constructors, the base
 - Measured on the whole of Zeus at default flags against `clang -O3` (14:58): PolyBench 1.96, `clang -march=native` 0.95; TSVC 1.04. Later, on `tools/leaf.c` at 1024
   elements: 1.97 (sum8 10x, sad 8x, dot16 5x).
 
-**Checked** on 2026-12-29 at 23:15: `tests/ll`, c-testsuite, torture, unit and the 341 programs at -O1 and -O3 (only 941014-2, which reads uninitialized memory), `zeus-gate`,
-`check.sh leaf.c` and `slp.c`, `poly.sh` 60 of 60, `cargo test`. Fuzz: `PICK=1` 1 150 programs, `FIND=1` 900, `LATE=1` 250, `STRAIGHT=1` 250, general mode 500: 0 wrong. `zeus --verify` on the 1 650 bitcode files of the bench: no invalid IR. Compile time of `vectorize`: the same on SQLite and tramp3d.
+**Checked** on 2026-12-30 at 0:40: `tests/ll`, c-testsuite, torture, unit and the 341 programs at -O1 and -O3 (only 941014-2, which reads uninitialized memory), `zeus-gate`,
+`check.sh leaf.c` and `slp.c`, `poly.sh` 60 of 60, `cargo test`. Fuzz, on new seeds: `STRAIGHT=1` (now with vectors written lane by lane) 2 000 programs, general mode and `PICK=1` 670 each,
+`LATE=1` and `FIND=1` 420 each: 0 wrong; `random.sh` 320 with both pass orders. `zeus --verify` on all the bitcode of the bench: no invalid IR. Compile time: +0.2 % of the instructions on SQLite and tramp3d.
 
 **Compile time.** The slow part is `sched::choose`: each order of the loops times each pair of widened loops times each way to take lanes. Costs are kept by
 piece of code, widths and lanes (`Open::pack`), dependence answers by pair and distances (`order::pack`), so most of what is tried is a lookup.
@@ -67,8 +69,7 @@ Explicit limits, all far above what the 1532 files of the bench need (`nestopt -
 
 **Open bugs**
 - None known in nest.
-- Slower than clang -O3 (whole Zeus, 2026-12-29 at 23:00): tuned-adi 0.89 and tunedn-adi 0.85 (a loop writes eight lanes one by one, a vector reads them right after: 1.2 million
-  loads wait some ten cycles), ss-st-oscar 0.9. TSVC: s257 (LICM: `tests/perf/far_row_in_one_object.ll`), s293, s291 (stores that cross cache lines after `peel`: taking
+- Slower than clang -O3 (whole Zeus, 2026-12-30 at 0:40): see the end of `perf.md`; ss-st-oscar 0.9. TSVC: s257 (LICM: `tests/perf/far_row_in_one_object.ll`), s293, s291 (stores that cross cache lines after `peel`: taking
   out as many iterations as it takes to align the store would do it). s277 was said to be a question of alignment: aligning loops to 32 or
   64 bytes changes nothing on six programs, it is the jump after the branch (`loops`, `unroll::factor`). `histo` in leaf.c gives 960 to 3 700 cycles from one run
   to the next, with clang too: not understood.
@@ -83,7 +84,8 @@ searches are short.
 
 **Next, by value**
 1. Never slower: the list above.
-2. SLP: stores of interleaved fields (tiny-skia's `store_8888`); lanes stored one by one, then read as a vector, cost a wait the model ignores.
+2. SLP: stores of interleaved fields (tiny-skia's `store_8888`); lanes stored one by one, then read as a vector, cost a wait the model ignores (adi's were won by making the
+   first loop vectors, no rule knows about it).
 3. Jam of loops whose inner count depends on the outer counter (cholesky, lu, ludcmp, trisolv: common part together, the ends one by one).
 4. Tiling for the caches and packing for large matrix products (nothing done yet; all measures are on MEDIUM sizes).
 5. Masked last turn with AVX2 for short loops: at 40 elements the gain over clang is about 1.1, against 2 at 1024.
@@ -94,6 +96,10 @@ searches are short.
 - With a known short count, what matters is the whole loop: the sums across and the iterations left over (`Leaf::whole`), not the cost of one turn. A vector of
   pointers or indices that is only taken apart again must be read lane by lane (end of `Leaf::mark`).
 - Loads first, operations when something asks for them: past a dozen loads, they all go to the stack (`stage`, `in_order`).
+- The number of turns nobody knows is often under 16: the fewest lanes within a fifth of the best win, from 4 on (`Leaf::plan`), and a table read lane by lane must gain 40 %
+  (`SINGLE_GAIN`). A column read lane by lane needs neither: coremark and oourafft lost with that rule on all single loads.
+- A tree changes the operands of what is not in it yet: a list of values made before `finish` is stale after it (`dots` keeps the extensions and reads them again).
+  And a root made lane by lane (`Slp::loose`) still wants its scalars.
 - `MAX_NODES` of slp.rs cuts a tree anywhere: at 96, the order of two loads was worth 4 % on n-body; 192 gave 18 % on awfy-nbody.
 - The scalar cost of a loop with conditions is what *runs*: each instruction counts for how often its block does (`Leaf::share`). The wait for a store that a load straddles
   is per turn, whatever the number of vectors in it: interleaving pays for it (`leaf::waits`, measured: 21, 10, 5, 3 cycles for a store 0, 1, 2, 3 turns before).

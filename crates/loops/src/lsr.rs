@@ -4,7 +4,7 @@
 use crate::an::{Analyses, Cx, NO_LOOP};
 use crate::expr::{Ek, Ex, Nw, Scev};
 use crate::indvars::Outside;
-use zeus_ir::{Block, Ctx, Func, IPred, Inst, Op, Ty, Val};
+use zeus_ir::{Block, Ctx, Fl, Func, IPred, Inst, Op, Ty, Val};
 use zeus_opt::fwd::Fwd;
 
 /// A use of something derived from the counters, by something that is not.
@@ -51,6 +51,9 @@ struct Form {
     disp: i64,
 }
 
+/// Displacement of a form that is its counter after one more step.
+const NEXT: i64 = i64::MIN;
+
 /// Loops must be in form; the control flow stays. True if something changed: dead code is left.
 pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd) -> bool {
     se.start(f);
@@ -69,6 +72,81 @@ pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd)
     }
     fwd.apply(f);
     changed
+}
+
+/// `while ((x >>= 1) != 0)` was read as `x > 1`: with what `x` becomes, the old value need not live past its last step. Digits (`n /= 10`), bits.
+pub fn after_step(f: &mut Func, an: &Analyses) -> bool {
+    let mut changed = false;
+    for lp in &an.loops.loops {
+        for &b in &lp.blocks {
+            let t = *f.inst(f.term(b));
+            if t.op != Op::CondBr || f.block_of(t.va()) != b {
+                continue;
+            }
+            let (test, i) = (t.va(), *f.inst(t.va()));
+            let Some(k) = (i.op == Op::ICmp).then(|| f.as_iconst(i.vb())).flatten() else { continue };
+            let bits = f.ty(i.vb()).bits();
+            // The first number that is not zero after the step, and is it signed?
+            let (at, sign, zero) = match i.ipred() {
+                IPred::Ugt => (k.checked_add(1), false, false),
+                IPred::Uge => (Some(k), false, false),
+                IPred::Ult => (Some(k), false, true),
+                IPred::Ule => (k.checked_add(1), false, true),
+                IPred::Sgt if k >> (bits - 1) == 0 => (k.checked_add(1), true, false),
+                IPred::Slt if k >> (bits - 1) == 0 => (Some(k), true, true),
+                _ => continue,
+            };
+            let Some(at) = at.filter(|&a| a > 1) else { continue };
+            let step = |f: &Func, n: Val| {
+                let s = f.inst(n);
+                s.va() == i.va()
+                    && match s.op {
+                        Op::LShr if !sign => f.as_iconst(s.vb()).is_some_and(|c| c < 63 && 1 << c == at),
+                        Op::AShr if sign => f.as_iconst(s.vb()).is_some_and(|c| c < 63 && 1 << c == at),
+                        Op::UDiv if !sign => f.as_iconst(s.vb()) == Some(at),
+                        Op::SDiv if sign => f.as_iconst(s.vb()) == Some(at),
+                        _ => false,
+                    }
+            };
+            let Some(n) = f.block_insts(b).find(|&n| step(f, n)) else { continue };
+            // Nobody else wants the old value later.
+            let last = |f: &Func, u: Val| f.block_of(u) == b && (u == test || u == n || f.op(u) != Op::Phi && before(f, u, test));
+            if f.layout.iter().any(|&c| f.block_insts(c).any(|u| uses(f, u, i.va()) && !last(f, u))) {
+                continue;
+            }
+            if !before(f, n, test) {
+                f.move_before(test, n);
+            }
+            // `exact` was only a promise about the turns that go on.
+            f.inst_mut(n).flags = Fl::NONE;
+            let none = f.iconst(f.ty(n), 0);
+            let p = match (sign, zero) {
+                (false, false) => IPred::Ne,
+                (false, true) => IPred::Eq,
+                (true, false) => IPred::Sgt,
+                (true, true) => IPred::Sle,
+            };
+            *f.inst_mut(test) = Inst::icmp(p, n, none);
+            changed = true;
+        }
+    }
+    changed
+}
+fn uses(f: &Func, u: Val, v: Val) -> bool {
+    let mut x = false;
+    f.each_operand(u, |o| x |= o == v);
+    x
+}
+/// Of two instructions of one block, is `a` the first one?
+fn before(f: &Func, a: Val, b: Val) -> bool {
+    let mut v = f.next(a);
+    while v.is_some() {
+        if v == b {
+            return true;
+        }
+        v = f.next(v);
+    }
+    false
 }
 
 fn is_web(f: &Func, v: Val) -> bool {
@@ -184,6 +262,8 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
                 0
             }
             Op::Mul => 2,
+            // An index that no address can scale by itself.
+            Op::Gep if i.vb().is_some() && i.sub > 8 => if i.sub.is_power_of_two() { 2 } else { 3 },
             _ => 1,
         };
         f.each_operand(v, |o| {
@@ -243,6 +323,16 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
                 bases.push(x.base);
             }
             forms[n] = Some(x);
+            continue;
+        }
+        // The test at the end reads the counter after a step that is no constant: a counter that starts one step before gives it for free.
+        if have.is_none() && u.k.is_none() && !wants_ptr && steps_there(f, &lp, &u) {
+            let early = se.sub(cx, u.start, u.step);
+            let c = counters.iter().position(|c| se.bits(c.start) == bits && se.same(c.step, u.step) && se.same(c.start, early)).unwrap_or_else(|| {
+                counters.push(blank(early, u.step, None));
+                counters.len() - 1
+            });
+            forms[n] = Some(Form { counter: c, scale: 1, base: Ex::NONE, disp: NEXT });
             continue;
         }
         let c = have.unwrap_or_else(|| {
@@ -439,14 +529,32 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
     }
     let after_regs = (counters.len() + bases.len()) as u32;
     let better = after < before || after == before && after_regs < before_regs;
+    // The starts of the counters that go away are no longer computed.
+    let mut spared = 0;
+    for &(v, e) in &web {
+        if f.op(v) == Op::Phi && f.block_of(v) == lp.head {
+            let (s, _) = se.affine_in(e, lp.head).unwrap();
+            spared += if se.outermost(cx, s, end) != end { 0 } else { se.cost(s) };
+        }
+    }
+    let setup = setup - spared.min(setup);
     // Iterations it takes to pay for what is done before the loop.
     let runs = se.trip(cx, l).max.map_or(12, |m| m.min(12) as u32 + 1);
     let paid = after == before || (before - after.min(before)) * runs >= setup;
     if !ok || !better || !paid || after_regs > before_regs.max(9) + 2 {
         return false;
     }
+    se.share(true);
     rewrite(ctx, f, &lp, se, &uses, &forms, &finals, &mut counters, test, keep_test, fwd);
+    se.share(false);
     true
+}
+
+/// Is this a comparison at the end of the loop, that reads what a phi of the header takes from there?
+fn steps_there(f: &Func, lp: &Loop, u: &Use) -> bool {
+    f.op(u.user) == Op::ICmp
+        && f.block_of(u.user) == lp.latch
+        && f.block_insts(lp.head).take_while(|&p| f.op(p) == Op::Phi).any(|p| f.phi_from(p, lp.latch) == Some(u.v))
 }
 
 /// The block, in the loop but in none inside, that dominates everything that reads `v` as a value.
@@ -641,6 +749,8 @@ fn rewrite(
             regs.push((x.base, v));
         }
     }
+    // Left from its end only: the counters have moved then.
+    let at_end = an.exits(lp.l).all(|e| e.0 == lp.latch);
     let base_of = |regs: &[(Ex, Val)], e: Ex| regs.iter().find(|r| r.0 == e).unwrap().1;
     for c in counters.iter_mut() {
         let ptr = se.node(c.start).ptr;
@@ -668,7 +778,27 @@ fn rewrite(
             let ty = f.ty(u.v);
             let v = match (finals[n], forms[n]) {
                 (Some(e), _) => se.expand(ctx, f, an, e, ty, at),
-                (_, Some(x)) => value(ctx, f, &counters[x.counter], x, (x.base != Ex::NONE).then(|| base_of(&regs, x.base)), ty, at),
+                (_, Some(x)) => {
+                    let base = (x.base != Ex::NONE).then(|| base_of(&regs, x.base));
+                    let c = &counters[x.counter];
+                    match c.k.filter(|&k| at_end && k.checked_mul(x.scale).is_some_and(|d| i32::try_from(d).is_ok())) {
+                        // From the value after the last step: the one before would need a register of its own, and a copy at each turn.
+                        Some(k) => {
+                            // Zero, for a counter that ends there.
+                            let next = if c.ends && test.is_some() && !keep_test && !f.ty(c.next).is_ptr() { f.iconst(f.ty(c.next), 0) } else { c.next };
+                            let moved = Counter { phi: next, ..c.clone() };
+                            let v = value(ctx, f, &moved, x, base, ty, at);
+                            let back = -(k * x.scale);
+                            if ty.is_ptr() {
+                                far(ctx, f, v, back, at)
+                            } else {
+                                let d = f.iconst(ty, back as u64);
+                                zeus_opt::simplify::emit(ctx, f, at, Inst::bin(Op::Add, ty, v, d))
+                            }
+                        }
+                        None => value(ctx, f, c, x, base, ty, at),
+                    }
+                }
                 _ => unreachable!(),
             };
             // A copy at the exit goes; any other phi gets it from the block the value comes from.
@@ -692,7 +822,7 @@ fn rewrite(
         // A value: the counter, its next value, or one computed from it, once, where the old one was.
         let ty = f.ty(u.v);
         let simple = x.scale == 1 && x.base == Ex::NONE;
-        let shared = if simple && (x.disp == 0 || c.k == Some(x.disp)) {
+        let shared = if simple && (x.disp == 0 || x.disp == NEXT || c.k == Some(x.disp)) {
             None
         } else {
             Some(match made.iter().find(|m| m.0 == u.v) {
@@ -755,8 +885,11 @@ fn near(ctx: &Ctx, f: &mut Func, lp: &Loop, c: &Counter, disp: i64, ty: Ty, at: 
     let from = f.ty(c.phi);
     let v = if disp == 0 {
         c.phi
-    } else if c.k == Some(disp) && ready(f, lp, c.next, at) {
+    } else if (disp == NEXT || c.k == Some(disp)) && ready(f, lp, c.next, at) {
         c.next
+    } else if disp == NEXT {
+        let i = *f.inst(c.next);
+        emit(ctx, f, at, i)
     } else if from.is_ptr() {
         far(ctx, f, c.phi, disp, at)
     } else {

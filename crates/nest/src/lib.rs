@@ -24,7 +24,7 @@ use cost::Cost;
 use mem::Mem;
 use poly::Polys;
 use std::cell::OnceCell;
-use zeus_ir::{Block, Cfg, Ctx, Dom, Feat, Freq, Func, Inst, Loops, Op, Target, Val};
+use zeus_ir::{Block, Cfg, Ctx, Dom, FPred, Feat, Fl, Freq, Func, Inst, Intrinsic, Loops, Op, Target, Val};
 
 /// Prints what is done and why not, on the standard error. For work on this crate.
 #[doc(hidden)]
@@ -79,6 +79,7 @@ impl Nest {
             let g = Graph::new(cfg, dom, loops);
             if first {
                 first = false;
+                changed |= extremes(f, &g);
                 if several_ways_in(f, &g).next().is_some() && one_way_in(f) {
                     changed = true;
                     first = true;
@@ -209,6 +210,50 @@ struct Graph {
     loops: Loops,
     leaving: OnceCell<Vec<(Val, Block)>>,
     freq: OnceCell<Freq>,
+}
+
+/// `if (x > most) most = x;` around a loop, when no NaN and no sign of a zero matter: the maximum it is. Only the comparison says so, as in LLVM: the
+/// choice was a branch.
+fn extremes(f: &mut Func, g: &Graph) -> bool {
+    let mut changed = false;
+    for lp in &g.loops.loops {
+        let &[latch] = &lp.latches[..] else { continue };
+        let phis: Vec<Val> = f.block_insts(lp.header).take_while(|&v| f.op(v) == Op::Phi).filter(|&v| f.ty(v).is_float()).collect();
+        for p in phis {
+            let Some(v) = f.phi_from(p, latch) else { continue };
+            let s = *f.inst(v);
+            if s.op != Op::Select || s.ty.is_vec() || s.vb() != p && s.vc() != p {
+                continue;
+            }
+            let c = *f.inst(s.va());
+            if c.op != Op::FCmp || !c.flags.has(Fl::NNAN | Fl::NSZ) {
+                continue;
+            }
+            // Is the first one of the comparison taken when it is the smaller one?
+            let less = match c.fpred() {
+                FPred::Olt | FPred::Ole | FPred::Ult | FPred::Ule => true,
+                FPred::Ogt | FPred::Oge | FPred::Ugt | FPred::Uge => false,
+                _ => continue,
+            };
+            let first = match (s.vb(), s.vc()) {
+                (a, b) if (a, b) == (c.va(), c.vb()) => true,
+                (a, b) if (b, a) == (c.va(), c.vb()) => false,
+                _ => continue,
+            };
+            let what = if less == first { Intrinsic::MinNum } else { Intrinsic::MaxNum };
+            let args = f.add_extra_vals(&[c.va(), c.vb()]);
+            *f.inst_mut(v) = Inst { sub: what as u16, flags: c.flags, ..Inst::new(Op::Intrin, s.ty, args, 2, 0) };
+            let mut wanted = false;
+            for &b in &f.layout {
+                f.block_insts(b).for_each(|u| f.each_operand(u, |o| wanted |= o == s.va()));
+            }
+            if !wanted {
+                f.remove(s.va());
+            }
+            changed = true;
+        }
+    }
+    changed
 }
 
 impl Graph {

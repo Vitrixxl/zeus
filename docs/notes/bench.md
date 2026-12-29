@@ -146,3 +146,8 @@ Work stopped on 2026-12-29 at 15:35, by the user's decision (load of the compute
 - `--emit-ll` must come after `-c` on the command line.
 - Hand-written "same result" kernels must be checked bit by bit (`POLY_BITS=1`): the first `gemm` here added its terms in another order.
 - To stop the random tests, kill `fuzz`, `llvm-reduce` and `zeus` on each machine: ending the local script leaves them running.
+
+**Tests that did not count** (2026-12-30): `zeus-check --suite ll` skipped without a word the tests on which clang -O0 and -O3 disagree or that it refuses: twelve of ours. It now lists them (`NOT USED`)
+and fails. A test may say what it wants when clang cannot: `; wanted: 40`, `; wanted: exit 42`.
+Two builds that share one `CARGO_TARGET_DIR` can take each other's binary: one directory each.
+

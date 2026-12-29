@@ -352,7 +352,7 @@ class Straight:
 
     def program(self):
         r = self.r
-        types = r.sample(["float", "double", "double", "float", "i32", "i64", "i16", "u8"], r.choice([1, 1, 2])) if r.random() < 0.7 else r.sample(["u8", "u8", "i16", "i32"], 3)
+        types = r.sample(["float", "double", "double", "float", "i32", "i64", "i16", "u8"], r.choice([1, 1, 2])) if r.random() < 0.7 else r.sample(["u8", "u8", "i16", "i32"] + ["i16"] * 2, 3)
         self.odd = r.choice([1, 1, 1, 0.95, 0.8])
         self.arrays, args, setup, final, glob, calls = [], [], [], [], [], []
         for i in range(r.randint(2, 4)):
@@ -367,6 +367,7 @@ class Straight:
                 calls.append((i, ty))
                 self.arrays.append((f"A{i}", ty))
         self.groups, self.shared, body, n = [], ["p", "q"], [], 0
+        pre, post = [], []
         for _ in range(r.randint(1, 5)):
             ty = r.choice(types)
             lanes = r.choice([2, 2, 3, 4, 4, 5, 8, 8])
@@ -378,6 +379,36 @@ class Straight:
                 t = ("ref", r.choice(small), r.randint(0, 3), step)
                 if r.random() < 0.5:
                     t = (r.choice("+-*^"), t, ("ref", t[1], r.randint(0, 3), r.choice([step, step, 1])))
+            shorts = [a for a in self.arrays if a[1] == "i16"]
+            if shorts and r.random() < 0.35:
+                # A sum of products of 16-bit numbers, in 32 or 64 bits, in some order.
+                (x, _), (y, _), m = r.choice(shorts), r.choice(shorts), r.choice([8, 8, 9, 16, 12])
+                i, j, d, w = r.randint(0, 7), r.randint(0, 7), r.choice([1, 1, -1, 2]), r.choice(["i64", "i64", "u32"])
+                part = [f"({w})({' * '.join(r.sample([f'{x}[{i + l}]', f'{y}[{(j + l * d) % 24}]'], 2))})" for l in range(m)]
+                if r.random() < 0.3:
+                    r.shuffle(part)
+                body.append(f"{w} t{n} = " + " + ".join(part + [f"({w})n"] * r.randint(0, 1)) + ";")
+                self.shared.append(f"(i32)t{n}")
+                body.append(f"mix(&t{n}, sizeof t{n});")
+                n += 1
+                continue
+            if r.random() < 0.3:
+                # A vector written lane by lane in any order, sometimes one that goes around the loop.
+                size = {"u8": 1, "i16": 2, "i32": 4, "float": 4}.get(ty, 8)
+                m = r.choice([b // size for b in (8, 16, 16, 32) if b > size])
+                order, names = list(range(m)), [f"v{n}[{l}]" for l in range(m)]
+                if r.random() < 0.5:
+                    r.shuffle(order)
+                carried = r.random() < 0.5
+                (pre if carried else body).append(f"{ty} v{n} __attribute__((vector_size({m * size}))) = {{{'q' if r.random() < 0.5 else '1'}}};")
+                own = r.choice(["+", "-", "*", "?"]) if carried else ""
+                w = [self.write(t, ty, l) for l in range(m)]
+                w = [x if not own else f"({names[l]} < {x} ? {names[l]} : {x})" if own == "?" else f"({ty})({names[l]} {own} {x})" for l, x in enumerate(w)]
+                body += [f"v{n}[{l}] = {w[l]};" for l in order]
+                (post if carried else body).append(f"mix(&v{n}, sizeof v{n});")
+                self.groups.append((names, ty))
+                n += 1
+                continue
             k = r.random()
             if k < 0.6:
                 names = [f"t{n + l}" for l in range(lanes)]
@@ -405,6 +436,7 @@ class Straight:
         text.append(f"__attribute__((noinline)) void kernel(double p, double q, int n{''.join(', ' + a for a in args)}) {{")
         if loop:
             body = ["for (int i = 0; i < n; i++) {"] + body + ["}"]
+        body = pre + body + post
         text += ["  " + b for b in body] + ["}", "int main(void) {", "  for (int s = 0; s < 6; s++) {"] + ["    " + x for x in setup]
         # The same array twice, a little further: no `restrict` lies, or the sanitizers say so only in part.
         shift, ptrs = r.randint(0, 5), []

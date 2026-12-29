@@ -91,6 +91,8 @@ pub struct Scev {
     /// Scratch stack for lists being built.
     pub(crate) tmp: Vec<(u64, Ex)>,
     pub(crate) s: crate::scev::State,
+    /// What was computed, where, and the value: while [`Scev::share`] is on.
+    pub(crate) shared: Option<Vec<(Ex, zeus_ir::Val, zeus_ir::Val)>>,
     valid: bool,
 }
 

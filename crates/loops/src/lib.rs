@@ -1,4 +1,5 @@
 //! Loop analysis and optimizations. API: `docs/notes/loops.md`.
+mod ahead;
 mod an;
 mod brute;
 mod carry;
@@ -166,12 +167,17 @@ impl LoopOpt {
     }
     /// Loops of a few turns known in advance: gone before anybody weighs the function.
     fn tiny(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
-        let short = |l| zeus_ir::constant_trips(f, &an.loops, l).is_some_and(|t| t.0 <= unroll::Limits::TINY.turns);
+        let short = |l| zeus_ir::constant_trips(f, &an.loops, l).is_some_and(|t| t.0 <= unroll::CALLER_TURNS);
         if !(0..an.loops.loops.len() as u32).any(short) {
             return false;
         }
         let c = self.timed("form", |_| form::run(f, an));
-        self.small_loops(ctx, f, an, unroll::Limits::TINY) | c
+        let mut c = self.small_loops(ctx, f, an, unroll::Limits::TINY) | c;
+        if self.go() && self.timed("callers", |s| unroll::callers(ctx, f, an, &mut s.se, &mut s.copier, &mut s.fwd)) {
+            c = true;
+            self.timed("form", |_| form::run(f, an));
+        }
+        c
     }
     /// Short loops around loops whose count depends on them: both go.
     fn nested(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
@@ -203,7 +209,8 @@ impl LoopOpt {
             c = true;
             self.timed("dce", |s| zeus_opt::dce::dce(ctx, f, &mut s.uses, &mut s.stack));
         }
-        c
+        c |= self.go() && self.timed("steps", |_| lsr::after_step(f, an));
+        c | (self.go() && self.timed("ahead", |s| ahead::run(f, an, &mut s.fwd)))
     }
     fn unroll(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {
         let mut c = self.timed("form", |_| form::run(f, an));
@@ -220,6 +227,7 @@ impl LoopOpt {
             c = true;
             self.timed("form", |_| form::run(f, an));
         }
+        c |= self.go() && self.timed("ahead", |s| ahead::run(f, an, &mut s.fwd));
         c
     }
 }

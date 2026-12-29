@@ -38,6 +38,14 @@ impl Cx<'_> {
         if vt.scalar().is_ptr() {
             return self.icmp_ptr(p, a, b);
         }
+        // Addresses read as numbers: the ends of Rust's slices.
+        if vt == Ty::I64
+            && let (Some(x), Some(y)) = (crate::simplify::is_op(self.f, a, Op::PtrToInt), crate::simplify::is_op(self.f, b, Op::PtrToInt))
+            && self.f.ty(x.va()) == Ty::PTR
+            && self.f.ty(y.va()) == Ty::PTR
+        {
+            return self.cmp(p, x.va(), y.va());
+        }
         if is_const(self.f, b) {
             return None;
         }
@@ -1060,6 +1068,10 @@ impl Cx<'_> {
                 _ => du >= dv,
             };
             return Some(To::Val(self.f.iconst(Ty::I1, r as u64)));
+        }
+        if eq && x.op == Op::SymAddr && y.op == Op::SymAddr && x.a == y.a {
+            let same = x.sym_off() == y.sym_off();
+            return Some(To::Val(self.f.iconst(Ty::I1, (same == (p == IPred::Eq)) as u64)));
         }
         // p + i against p, or p + i against p + j: the indices.
         for (d, other, q) in [(&x, b, p), (&y, a, p.swapped())] {

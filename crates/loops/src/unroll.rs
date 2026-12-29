@@ -2,7 +2,7 @@
 //! the overhead of the loop is what costs.
 use crate::an::{Analyses, Cx, NO_LOOP};
 use crate::copy::Copier;
-use crate::expr::Scev;
+use crate::expr::{Ek, Ex, Scev};
 use crate::fork::{Fork, Plan, copy_simplified, counted_exits, expected_turns, is_cold, rarely_loops};
 use crate::form::place;
 use crate::scev::{always_goes_on, both_of};
@@ -36,6 +36,10 @@ const NEST_TURNS: u64 = 8;
 /// Instructions left: more when the two are themselves repeated.
 const NEST_SIZE: u64 = 300;
 const NEST_SIZE_INSIDE: u64 = 600;
+
+/// The same for a loop that calls what a constant table says.
+pub const CALLER_TURNS: u64 = 16;
+const CALLER_SIZE: u32 = 500;
 
 /// Instructions that all the copies of a loop leave, its counter and those of the loops inside being constants in each. `times` tells how many
 /// copies of a block there will be.
@@ -287,6 +291,62 @@ pub fn nested(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier:
     let made = std::mem::take(&mut w.inner);
     w.finish(f, an, fwd);
     made
+}
+
+/// Unrolls completely the loops that call through a constant table of functions, at another place of it at each turn: what each copy calls is
+/// known then, and can go in line. A loop inside does not matter, however long: it is copied as it is.
+pub fn callers(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier: &mut Copier, fwd: &mut Fwd) -> bool {
+    let loops = &an.loops.loops;
+    se.start(f);
+    let mut w = Work::default();
+    let (mut freq, mut total) = (None, 0);
+    let mut done: Vec<u32> = Vec::new();
+    for l in (0..loops.len() as u32).rev() {
+        let inside: Vec<u32> = (0..loops.len() as u32).filter(|&m| loops[m as usize].parent == l).collect();
+        if inside.iter().any(|&m| done.contains(&m) || an.latch(m).is_none() || loops.iter().any(|x| x.parent == m)) {
+            continue;
+        }
+        let (Some(pre), Some(_)) = (an.preheader(l), an.latch(l)) else { continue };
+        let cx = Cx { ctx, f, an };
+        if !calls_table(cx, se, l) {
+            continue;
+        }
+        let consts = constant_exits(cx, se, l);
+        let Some(n) = consts.iter().map(|e| e.2 + 1).min().filter(|n| (2..=CALLER_TURNS).contains(n)) else { continue };
+        let Some(size) = copy_size(ctx, f, an, l, CALLER_SIZE / n as u32) else { continue };
+        if total + size * n as u32 > 2 * CALLER_SIZE || is_cold(ctx, f, an, l, &mut freq) {
+            continue;
+        }
+        total += size * n as u32;
+        done.push(l);
+        w.out.get_or_insert_with(|| escaping(f, an));
+        full(ctx, f, an, l, pre, n, &consts, copier, &mut w);
+    }
+    w.finish(f, an, fwd)
+}
+
+/// Does each turn of `l` call a function read at a place of its own of a constant?
+fn calls_table(cx: Cx, se: &mut Scev, l: u32) -> bool {
+    let mut read = |v: Val| {
+        let i = cx.f.inst(v);
+        if i.op != Op::Load || !cx.an.defined_in(cx.f, v, l) {
+            return false;
+        }
+        let a = se.of(cx, i.va());
+        let Some((start, _)) = se.affine_in(a, cx.an.header(l)).filter(|_| !se.invariant(cx, a, l)) else { return false };
+        let (mut table, mut other) = (false, false);
+        se.walk(start, &mut |_, n| {
+            match n.kind {
+                Ek::Sym => table |= zeus_opt::fold::constant_data(cx.ctx, zeus_ir::Sym(n.a)).is_some(),
+                Ek::Unknown | Ek::Rec => other = true,
+                _ => {}
+            }
+            true
+        });
+        table && !other
+    };
+    let blocks = &cx.an.loops.loops[l as usize].blocks;
+    blocks.iter().any(|&b| cx.f.block_insts(b).any(|v| matches!(cx.f.op(v), Op::Call | Op::Invoke) && read(cx.f.callee(v))))
 }
 
 /// How many times the loop `m` turns during turn `k` of `l`, the one around it. `None` when this is not known, or too many.
@@ -664,6 +724,8 @@ fn loads_address(f: &Func, all: &[Val], v: Val) -> bool {
     })
 }
 
+/// Operations to count the turns of a loop, worth it whatever their number.
+const COUNTING: u32 = 4;
 /// Branches inside of a loop worth several copies.
 const MOST_INNER: u32 = 2;
 
@@ -687,6 +749,16 @@ fn factor(c: &Cost, tests: u32, long: bool) -> u32 {
         }
     }
     best.0
+}
+
+/// Operations to compute a count before the loop. The counters of the loops around it are there already.
+fn counting(se: &Scev, e: Ex) -> u32 {
+    let mut there = 0;
+    se.walk(e, &mut |_, n| {
+        there += 2 * (n.kind == Ek::Rec) as u32;
+        true
+    });
+    se.cost(e).saturating_sub(there)
 }
 
 /// Small loops whose count is known before they start.
@@ -728,6 +800,10 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         let mut by = factor(&c, counted.len() as u32 - 1, long);
         if open && !long && by > 2 && !crate::indvars::has_effects(cx, l) {
             by = 2;
+        }
+        // How many turns there are must be known before the first one: when that takes as long as a few turns, only for those that last.
+        if by > 1 && !long && counted.iter().map(|c| counting(se, c.2)).sum::<u32>() > COUNTING {
+            by = 1;
         }
         while by > 1 && turns.is_some_and(|n| n < (2.0 * by as f32).max(8.0)) {
             by /= 2;
