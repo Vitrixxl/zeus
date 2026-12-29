@@ -30,6 +30,11 @@ const MIN_WORK: i64 = 800;
 
 /// Loops of a function worth a second version, by header. Only reads: can run in parallel on all functions.
 pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
+    look(ctx, f, target, &mut Vec::new())
+}
+
+/// The same; `peel` receives the loops that lack one iteration to be worth it, maybe.
+fn look(ctx: &Ctx, f: &Func, target: &Target, peel: &mut Vec<Block>) -> Vec<Block> {
     let feat = target.feat | ctx.sym(f.sym).feat;
     let mut out = Vec::new();
     if feat.has(Feat::AVX2)
@@ -50,8 +55,9 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
         return out;
     }
     let g = crate::Graph::new(cfg, dom, loops);
-    let (cfg, dom, loops) = (&g.cfg, &g.dom, &g.loops);
     let mut polys = Polys::default();
+    *peel = crate::peel::wanted(ctx, f, &g, &mut polys);
+    let (cfg, dom, loops) = (&g.cfg, &g.dom, &g.loops);
     let mut mem = Mem::default();
     let n = loops.loops.len();
     // Innermost loops that gain.
@@ -75,11 +81,14 @@ pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
         let Some(mut nest) = lift::lift(ctx, f, cfg, dom, loops, g.leaving(f), &mut polys, l as u32) else { continue };
         let Some(mut again) = lift::lift(ctx, f, cfg, dom, loops, g.leaving(f), &mut polys, l as u32) else { continue };
         let turns = nest.loops[0].trip.exact.unwrap_or(256) as i64;
-        let mut plan = |feat, nest: &mut lift::Nest| Leaf { ctx, f, polys: &polys, mem: &mut mem, cost: Cost::new(feat) }.plan(nest, 0);
+        let mut plan = |feat, nest: &mut lift::Nest| Leaf { ctx, f, polys: &polys, mem: &mut mem, cost: Cost::new(feat), graph: Some(&g) }.plan(nest, 0);
         let Some(new) = plan(feat | EXTRA, &mut nest) else { continue };
         let old = plan(feat, &mut again).map_or(new.scalar as f64, |p| p.each);
         let around = loops.loops[l].depth > 1;
         gains[l] = new.each < 0.78 * old && (around || turns * new.scalar as i64 >= MIN_WORK);
+    }
+    for (l, gain) in gains.iter_mut().enumerate().filter(|g| *g.1) {
+        *gain = !g.seldom(ctx, f, l as u32);
     }
     // The largest nests without anything foreign that hold one of them.
     for l in 0..n {
@@ -142,18 +151,28 @@ fn movable(f: &Func, cfg: &Cfg, loops: &Loops, l: u32) -> Option<Vec<(Block, Blo
 /// Finds the loops worth it in the whole module and gives each a second version. Sequential; see [`candidates`] and [`split_off`]
 /// to do the first half in parallel.
 pub fn multiversion(m: &mut Module, target: &Target) -> Changed {
-    let found: Vec<(usize, Vec<Block>)> = m
-        .funcs
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (i, candidates(&m.ctx, f, target)))
-        .filter(|c| !c.1.is_empty())
-        .collect();
-    split_off(m, &found)
+    let mut polys = Polys::default();
+    let (mut found, mut peeled) = (Vec::new(), Vec::new());
+    for (i, f) in m.funcs.iter_mut().enumerate() {
+        let mut peel = Vec::new();
+        let mut headers = look(&m.ctx, f, target, &mut peel);
+        if !peel.is_empty() && crate::peel::run(&m.ctx, f, target.feat | m.ctx.sym(f.sym).feat | EXTRA, &peel, &mut polys) {
+            peeled.push(i);
+            headers = candidates(&m.ctx, f, target);
+        }
+        if !headers.is_empty() {
+            found.push((i, headers));
+        }
+    }
+    let mut out = split_off(m, &found, target);
+    out.touched.extend(peeled);
+    out.touched.sort_unstable();
+    out.touched.dedup();
+    out
 }
 
 /// Gives a second version to these loops.
-pub fn split_off(m: &mut Module, found: &[(usize, Vec<Block>)]) -> Changed {
+pub fn split_off(m: &mut Module, found: &[(usize, Vec<Block>)], target: &Target) -> Changed {
     let start = m.funcs.len();
     let mut out = Changed { new: start..start, touched: Vec::new() };
     if found.iter().all(|c| c.1.is_empty()) {
@@ -164,13 +183,14 @@ pub fn split_off(m: &mut Module, found: &[(usize, Vec<Block>)]) -> Changed {
         let mut any = false;
         // Each one makes the graph of the function be found again, twice.
         let mut left = (crate::MAX_REBUILT + crate::MAX_CHANGES * m.funcs[*i].insts.len()) / 2;
+        let widest = if (target.feat | m.ctx.sym(m.funcs[*i].sym).feat).has(Feat::AVX) { 256 } else { 128 };
         for (k, &h) in headers.iter().enumerate() {
             let size = m.funcs[*i].insts.len();
             if left < size {
                 break;
             }
             left -= size;
-            any |= outline(m, *i, h, flag, k).is_some();
+            any |= outline(m, *i, h, flag, k, widest).is_some();
         }
         if any {
             out.touched.push(*i);
@@ -183,7 +203,9 @@ pub fn split_off(m: &mut Module, found: &[(usize, Vec<Block>)]) -> Changed {
 
 /// Values made outside of a loop and used in there, constants left out; values it makes that are used after it; and those of the outside that
 /// are better made again: a widened number says how small it is, a 64-bit parameter does not.
-fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> Option<(Vec<Val>, Vec<Val>, Vec<Val>)> {
+///
+/// `widest`: bits of a vector that both versions pass the same way. One of 256 bits goes by halves without AVX, in one register with it.
+fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)], widest: u32) -> Option<(Vec<Val>, Vec<Val>, Vec<Val>)> {
     let inner = |v: Val| !f.block_of(v).is_none() && blocks.contains(&f.block_of(v));
     let (mut ins, mut outs, mut again) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = vec![false; f.insts.len()];
@@ -238,12 +260,12 @@ fn crossing(f: &Func, cfg: &Cfg, blocks: &[Block], exits: &[(Block, Block)]) -> 
     }
     let ok = ins.iter().chain(&outs).all(|&v| {
         let t = f.ty(v);
-        !t.is_agg() && !t.is_void() && t.bits() <= 256 && t.scalar() != Ty::I1 || t == Ty::I1
+        !t.is_agg() && !t.is_void() && t.bits() <= widest && t.scalar() != Ty::I1 || t == Ty::I1
     });
     (ok && ins.len() <= 24 && outs.len() <= 12).then_some((ins, outs, again))
 }
 
-fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -> Option<()> {
+fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize, widest: u32) -> Option<()> {
     let f = &mut m.funcs[at];
     let mut cfg = Cfg::new(f);
     let mut dom = Dom::new(&cfg);
@@ -268,7 +290,7 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize) -
         b.sort_unstable_by_key(|b| cfg.order[b.ix()]);
         b
     };
-    let (ins, outs, again) = crossing(f, &cfg, &blocks, &exits)?;
+    let (ins, outs, again) = crossing(f, &cfg, &blocks, &exits, widest)?;
     // Values also live in the first version after the loop: one place where both meet, or phis there already.
     let from = *cfg.preds(header).iter().find(|p| !blocks.contains(p))?;
 

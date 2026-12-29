@@ -55,22 +55,31 @@ K void quat(float *restrict r, const float *a, const float *b) { r[0] = a[3] * b
 K void ptrs(char **p, char *a) { p[0] = a; p[1] = a + 16; p[2] = a + 32; p[3] = a + 48; }
 K void divs(double *a, const double *b) { a[0] = b[0] / b[2]; a[1] = b[1] / b[3]; }
 K void shl(u32 *a, const u32 *b) { a[0] = b[0] << 1; a[1] = b[1] << 5; a[2] = b[2] << 3; a[3] = b[3] << 7; }
-
+K void forces(Body *b, double dt) { for (int i = 0; i < 2; i++) for (int j = i + 1; j < 4; j++) {
+  double dx = b[i].x - b[j].x, dy = b[i].y - b[j].y, dz = b[i].z - b[j].z, d2 = dx * dx + dy * dy + dz * dz, mag = dt / (d2 * sqrt(d2));
+  b[i].vx -= dx * b[j].m * mag; b[i].vy -= dy * b[j].m * mag; b[i].vz -= dz * b[j].m * mag; b[j].vx += dx * b[i].m * mag; b[j].vy += dy * b[i].m * mag; b[j].vz += dz * b[i].m * mag; } }
+K void planes(u16 *restrict r, const u8 *p) { for (int c = 0; c < 4; c++) for (int i = 0; i < 8; i++) r[8 * c + i] = p[4 * i + c]; }
+K void second(u16 *restrict r, const u8 *p) { for (int i = 0; i < 8; i++) r[i] = p[2 * i + 1] * 3; }
+K void next(float *restrict r, const float *a) { for (int i = 0; i < 4; i++) r[i] = a[i] * a[i + 1]; }
+K void nexts(i32 *a) { for (int i = 0; i < 4; i++) a[i] = a[i] * a[i + 1]; }
+K double inorder(const double *a, const double *b) { return a[0] * b[1] + a[1] * b[2] - a[2] * b[3] + a[3] * b[0] + a[4] * b[5] - a[5] * b[4]; }
+K void ratios(double *restrict r, const double *a, double k) { double p = k / (a[0] * a[3] + 1), q = k / (a[5] * a[2] + 1), s = p / (a[4] + 1); r[0] = p * 3; r[7] = q + s; r[3] = q; }
 static u64 hash = 14695981039346656037ull;
 static void mix(const void *p, size_t n) { const u8 *b = p; for (size_t i = 0; i < n; i++) hash = (hash ^ b[i]) * 1099511628211ull; }
 static u32 seed;
 static u32 rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; return seed ^= seed << 5; }
-static _Alignas(64) i32 A[64], B[64]; static _Alignas(64) float F[64], G[64], H[64]; static _Alignas(64) double D[64], E[64], C[64]; static _Alignas(64) Body S[2];
+static _Alignas(64) i32 A[64], B[64]; static _Alignas(64) float F[64], G[64], H[64]; static _Alignas(64) double D[64], E[64], C[64]; static _Alignas(64) Body S[4];
 static void fill(void) {
   for (int i = 0; i < 64; i++) { A[i] = rnd(); B[i] = (i32)(rnd() % 2001) - 1000; F[i] = (i32)(rnd() % 2001 - 1000) / 8.0f; G[i] = (i32)(rnd() % 2001 - 1000) / 16.0f; H[i] = 0; D[i] = rnd() % 1000 / 7.0; E[i] = 1 + rnd() % 1000 / 3000.0; C[i] = 0; }
-  for (int i = 0; i < 2; i++) S[i] = (Body){ rnd() % 100 / 7., rnd() % 100 / 3., rnd() % 100 / 9., 3 + i, .1, .2, .3 };
+  for (int i = 0; i < 4; i++) S[i] = (Body){ rnd() % 100 / 7., rnd() % 100 / 3., rnd() % 100 / 9., 3 + i, .1, .2, .3 };
 }
 #define KERNELS \
   X(add4, add4((V4 *)F, (V4 *)G, (V4 *)(H + o))) X(add4b, add4((V4 *)F, (V4 *)(F + o), (V4 *)G)) X(cmul, cmul(C, D, E)) X(cmulf, cmulf(H, F, G)) X(mat4, mat4(H, F, G)) X(mat4v, mat4v(H, F, G)) \
   X(copy, copy(A, B)) X(copyb, copy(A + o, A)) X(swapv, swapv((i64 *)A, (i64 *)(A + o * 2))) X(rev, rev(A, B)) X(init, init(A, o)) X(setall, setall((i64 *)A, o)) X(adv, adv(S, 0.1)) X(pair, pair(S, S + 1, 0.01)) \
   X(sad8, r = sad8((u8 *)A, (u8 *)B)) X(sum8, r = sum8(B)) X(dot8, r = dot8((i16 *)A, (i16 *)B)) X(mixsum, r = mixsum(B, o, 5)) X(dct, dct(B)) X(hada, hada((i16 *)A, (i16 *)B)) \
   X(addsub, addsub(D, E)) X(sel, sel(F, G)) X(chain, chain(D, E, 20)) X(rot4, rot4((u32 *)A)) X(chacha, chacha((u32 *)A, (u32 *)B)) X(overlap, overlap(A)) X(between, between(A, B)) X(betweenb, between(A, A + 1)) \
-  X(toflt, toflt(F, A)) X(u8tof, u8tof(F, (u8 *)A)) X(partial, fr = partial(D, E)) X(quat, quat(H, F, G)) X(ptrs, ptrs((char **)D, (char *)64)) X(divs, divs(D, E)) X(shl, shl((u32 *)A, (u32 *)B))
+  X(toflt, toflt(F, A)) X(u8tof, u8tof(F, (u8 *)A)) X(partial, fr = partial(D, E)) X(quat, quat(H, F, G)) X(ptrs, ptrs((char **)D, (char *)64)) X(forces, forces(S, 0.01)) X(planes, planes((u16 *)A, (u8 *)B + o)) X(second, second((u16 *)A, (u8 *)B + o)) X(next, next(H, F + o)) X(nexts, nexts(A + o)) \
+  X(inorder, fr = inorder(D, E + o)) X(ratios, ratios(C, D + o, 2)) X(divs, divs(D, E)) X(shl, shl((u32 *)A, (u32 *)B))
 
 int main(int argc, char **argv) {
   if (argc > 1) {

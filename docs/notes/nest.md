@@ -27,25 +27,28 @@ not FMA (`version::EXTRA`): same results on every computer. The latch of a scala
 **CPU flag**: `multiversion` adds one hidden linkonce byte `__zeus_v3`, set by a constructor (priority 0, `cpuid` + `xgetbv` in inline asm, no
 libc). Until it ran, or in freestanding code that runs no constructors, the baseline code runs.
 
-## State and next steps (2026-12-29, 20:10; nothing of nest is running)
+## State and next steps (2026-12-29, 21:00; nothing of nest is running)
 
 **Files.** `lift` (CFG to a tree of loops, counts, predicates) → `leaf` (innermost loops) or `order` + `system` (dependences, legality of a schedule),
 `sched` (estimate and choice of the schedule), `weave` (writes a nest). Both write through `emit::Gen` (values by node and copy). Around: `poly`, `facts`,
-`mem`, `dep`, `cost`, `narrow` (lane widths, saturation), `mesh` (interleaving), `slp`, `version` (AVX2 copies), `search` (off).
+`mem`, `dep`, `cost`, `narrow` (lane widths, saturation), `mesh` (interleaving), `peel` (first iterations taken out), `slp`, `version` (AVX2 copies), `search` (off).
 
 **Works**
 - Innermost loops: unknown counts, interleaving, tail loop, run-time overlap checks, sums/minima/maxima, pmaddwd/psadbw sums, value of the iteration before,
   last index where a condition held, if-conversion, structures of 2 to 4 fields, reversed and strided accesses, narrower lanes, saturating additions.
 - Nests: interchange, unroll-and-jam (also of loops around imperfect bodies), lanes from an outer loop, cutting an innermost loop into independent parts, places
   kept in registers, one overlap test before the whole nest. Triangular bounds. Never reorders float sums without `reassoc`.
-- SLP, AVX2 copies chosen at run time.
+- SLP. A tree starts from stores, sums, phis, and since the evening of 2026-12-29 from divisions and square roots, and from the terms of sums that keep their
+  order. Vectors made for an earlier tree are used as they are (`Kind::Taken`), overlapping loads are read twice rather than shuffled (`Again`), bytes at a regular
+  distance are parts of wide integers (`Every`; only if everything between them can be read: `Slp::readable`).
+- AVX2 copies chosen at run time.
+- Loops whose first iterations alone are in the way (`last = i`, `a[i] = a[0]`): `peel.rs`, kept only if vectors then take the loop.
 - Measured on the whole of Zeus at default flags against `clang -O3` (14:58): PolyBench 1.96, `clang -march=native` 0.95; TSVC 1.04. Later, on `tools/leaf.c` at 1024
   elements: 1.97 (sum8 10x, sad 8x, dot16 5x).
 
-**Checked** on 2026-12-29 around 20:10, all on the sources as they are: `tests/ll` and `tests/fuzz` (79 of 79 at -O1 and -O3), `zeus-gate` all right,
-`check.sh leaf.c` and `slp.c`, `poly.sh` 60 of 60, `cargo test`, `fuzz.py 0 3000` then `3000 900`: 0 wrong (before the changes of the evening too). Against the build of
-the day, `same.sh` finds 14 outputs of 3 316 changed: 12 because remainders are now counted right (as many lanes, less code,
-instructions run within 0.7 %), 2 in lame because only three levels are widened (59 estimated cycles before, 63 now, 274 without).
+**Checked** on 2026-12-29 at 21:00, on the sources as they are: `tests/ll` (103 of 103), torture and unit at -O2 and -O3 (only 941014-2, which reads uninitialized memory),
+`zeus-gate` all right, `check.sh leaf.c` and `slp.c`, `poly.sh` 60 of 60, `cargo test`, `fuzz.py 700000 1500`: 0 wrong. New modes of the fuzzer during the work:
+`STRAIGHT=1` 2 300 programs, `LATE=1` 1 500, 0 wrong because of nest. Compile time of `vectorize`: the same on SQLite (0.25 s, one thread), 9 % more on tramp3d.
 
 **Compile time.** The slow part is `sched::choose`: each order of the loops times each pair of widened loops times each way to take lanes. Costs are kept by
 piece of code, widths and lanes (`Open::pack`), dependence answers by pair and distances (`order::pack`), so most of what is tried is a lookup.
@@ -62,18 +65,22 @@ Explicit limits, all far above what the 1532 files of the bench need (`nestopt -
 
 **Open bugs**
 - None known in nest.
-- Slower than clang -O3 (whole Zeus): floyd-warshall 0.72, adi 0.74, nussinov 0.88 (14:58; adi now gets lanes, not measured since). TSVC s293 0.23, s332 0.39, s291 0.40, s161 0.50, s277 0.53, s257 and s116 0.62,
-  s341/s342 0.74 (15:50). `histo` in leaf.c gives 960 to 3 700 cycles from one run to the next, with clang too: not understood.
-- Code size: 2.4 times clang's on PolyBench (14:58).
+- Slower than clang -O3 (whole Zeus, 2026-12-29 at 21:00): poly-nussinov 0.93 (floyd-warshall is at 0.99, adi at 2.9). TSVC, floats then doubles: s332 0.39 and 0.77, s257 0.61
+  and 0.50 (LICM: `tests/perf/far_row_in_one_object.ll`), s277 0.61 and 0.70 (the same scalar code, the start of the loop is not aligned: x64), s293 0.70, s341 and s342
+  0.73 (clang repeats the scalar loop twice: loops), s451 0.79, s291 0.85. After `peel`, s291 and s293 pay for stores that cross cache lines: taking out as many
+  iterations as it takes to align the store would do it. `histo` in leaf.c gives 960 to 3 700 cycles from one run to the next, with clang too: not understood.
+- Code size: 2.5 times clang's on PolyBench (geometric mean of 30, `size` of the objects). Tried: leaving the baseline copy of a nest that has an AVX2 one to the plain
+  vectorizer gives 2.3, and slows processors without AVX2: not kept. Full unrolling of vector loops up to 200 instructions (`loops`, `Limits::LATE`) is 10 KB of
+  doitgen's 31. Loops on cold and dead paths get no second version nor jam (`lib.rs`, `SELDOM`); at 1/32 instead of 1/2000 lodepng lost 13 %.
 - Compile time that is left: a function with many vectorized loops costs a rebuild of its graph for each (400 loops: 0.1 s); the AVX2 copies plan every nest a second and a
   third time (`version::candidates`); `slp::schedule` compares all pairs of accesses again for each tree (stb_image with `-march=x86-64-v3`: 4.5 million, 0.1 s).
 
-**In the middle of**: `search.rs`. Set `SEARCH` to true in `lib.rs` to go on. It must not lose on short searches: let the original loop do the first 16 to 32
-iterations, then vectors. Then fuzz it (the generator only makes few early exits), and let `version::candidates` see it.
+**Left off on purpose**: `search.rs` (`SEARCH` in `lib.rs`). Measured on 60 programs: stb-image +2 %, md4c -4 % and 30 % more code, rs-markdown -2.4 %, lua-json -1.7 %.
+Real searches are short. It only has a future where the length is known to be large (a profile), or for TSVC's s331 and s332.
 
 **Next, by value**
-1. Never slower: the list above. s161/s277: masked stores against a branch that predicts well. s291, s293: peel one iteration. floyd: split the loop where `path[i][k]` is written.
-2. Code size: no jam nor AVX2 copy for nests that run little; fewer remainder loops; `loops` must not unroll the scalar remainders.
+1. Never slower: the list above.
+2. SLP: stores of interleaved fields (tiny-skia's `store_8888`); lanes stored one by one, then read as a vector, cost a wait the model ignores.
 3. Jam of loops whose inner count depends on the outer counter (cholesky, lu, ludcmp, trisolv: common part together, the ends one by one).
 4. Tiling for the caches and packing for large matrix products (nothing done yet; all measures are on MEDIUM sizes).
 5. Masked last turn with AVX2 for short loops: at 40 elements the gain over clang is about 1.1, against 2 at 1024.
@@ -81,6 +88,10 @@ iterations, then vectors. Then fuzz it (the generator only makes few early exits
 7. For `legal`/`x64`, seen by comparing with llc on the same IR: pavgb, pmuldq for products of widened i32, pmovzx from memory (avg 0.33, sumsq 0.28, mixiv 0.48, widen 0.60).
 
 **Traps**
+- The scalar cost of a loop with conditions is what *runs*: each instruction counts for how often its block does (`Leaf::share`). The wait for a store that a load straddles
+  is per turn, whatever the number of vectors in it: interleaving pays for it (`leaf::waits`, measured: 21, 10, 5, 3 cycles for a store 0, 1, 2, 3 turns before).
+- A vector of 256 bits is not passed the same way by baseline and AVX2 code: nothing wider than 128 bits may go in or out of a second version.
+- Two divisions paired for a small estimated gain lose: the first one waits for what the second one needs (`slp::DOUBT`).
 - An alignment, a TBAA tag or an alias scope is only true of *its* address and *when it runs*. A vector that starts elsewhere (`Gen::group_align`), two stores made one
   (`leaf::either_source`), a load made without its condition: work out again what holds. `movaps` faults on the first lie, a wrong tag gives silent wrong results.
 - `weave` and `sched` must agree on what a remainder does: `sched::lanes_along` says for both how many iterations its turns need, code around inner loops (`edge`) included.
@@ -96,5 +107,5 @@ iterations, then vectors. Then fuzz it (the generator only makes few early exits
 - `check.sh leaf.c` / `check.sh slp.c`: results against the scalar version, bit for bit. `run.sh leaf.c && time.sh leaf.c 1024`: cycles against clang; `REAL=1` on both: whole Zeus against llc on the same IR.
 - `poly.sh [kernel...]`: PolyBench results; `poly.sh -t`: cycles. `loops.sh 'tsvc-*-flt'` with `ZEUS=...`: cycles by function of any program of the bench.
 - `same.sh OLD NEW`: two builds of `nestopt` on all the programs of the bench, what changes in the IR. For work on compile time: nothing should.
-- `fuzz.py <seed> <count> <jobs>`, `-k seed` (keep the files), `-l seed...`. `corpus.sh -n 0/8`: every program of the bench, IR verified after each step.
+- `fuzz.py <seed> <count> <jobs>`, `-k seed` (keep the files), `-l seed...`. `STRAIGHT=1`: straight-line code for SLP; `LATE=1`: loops for `peel.rs`. `corpus.sh -n 0/8`: every program of the bench, IR verified after each step.
 - `nestopt -v` says why a loop is refused, `ZEUS_NEST_DUMP=1` prints the lifted nest, the schedules tried and the pairs that forbid them.

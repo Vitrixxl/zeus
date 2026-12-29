@@ -9,6 +9,7 @@ pub mod mem;
 pub mod mesh;
 pub mod narrow;
 pub mod order;
+pub mod peel;
 pub mod poly;
 pub mod sched;
 pub mod search;
@@ -23,7 +24,7 @@ use cost::Cost;
 use mem::Mem;
 use poly::Polys;
 use std::cell::OnceCell;
-use zeus_ir::{Block, Cfg, Ctx, Dom, Feat, Func, Loops, Target, Val};
+use zeus_ir::{Block, Cfg, Ctx, Dom, Feat, Freq, Func, Loops, Target, Val};
 
 /// Prints what is done and why not, on the standard error. For work on this crate.
 #[doc(hidden)]
@@ -32,6 +33,10 @@ pub static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Loops with an early exit, by vectors (`search.rs`). Off: right on `tools/leaf.c`, but never run through the fuzzer nor `zeus-gate`, and slower
 /// than scalar code when the answer comes within some 30 iterations (0.5 to 0.8 times).
 const SEARCH: bool = false;
+
+/// Runs for each call of the function under which a loop gets no second version, nor is its nest turned around: cold and dead paths. Five
+/// conditions are not enough, that is where the hot loop of lodepng is (13 % slower at 1/32).
+const SELDOM: f32 = 1.0 / 2000.0;
 
 /// Each loop that changes makes the graph of the function be found again. Instructions read for that in one function: this many, plus this
 /// many times the function. The loops left over stay as they are. (Some 700 loops vectorized in one function.)
@@ -62,6 +67,7 @@ impl Nest {
         // By header.
         let mut done: Vec<bool> = Vec::new();
         let mut left = MAX_REBUILT + MAX_CHANGES * f.insts.len();
+        let mut first = true;
         // One nest at a time: the graph changes under our feet.
         loop {
             let cfg = Cfg::new(f);
@@ -71,6 +77,14 @@ impl Nest {
                 return changed;
             }
             let g = Graph::new(cfg, dom, loops);
+            if first {
+                first = false;
+                let headers = peel::wanted(ctx, f, &g, &mut self.polys);
+                if !headers.is_empty() && peel::run(ctx, f, cost.feat, &headers, &mut self.polys) {
+                    changed = true;
+                    continue;
+                }
+            }
             let mut mem = Mem::default();
             let mut again = false;
             // Whole nests from the outside in, then what is left: innermost loops alone.
@@ -87,12 +101,12 @@ impl Nest {
                 if lift::hopeless(f, &lp.blocks) {
                     continue;
                 }
-                let first = f.blocks.len();
+                let blocks = f.blocks.len();
                 let ok = if holds(l) { self.nest(ctx, f, &g, &mut mem, cost, l) } else { self.leaf(ctx, f, &g, &mut mem, cost, l) };
                 if ok {
                     f.counts.clear();
                     // The loops it made are done.
-                    done.truncate(first);
+                    done.truncate(blocks);
                     done.resize(f.blocks.len(), true);
                     changed = true;
                     again = true;
@@ -110,7 +124,7 @@ impl Nest {
         let exits = g.loops.loops[l as usize].blocks.iter().flat_map(|&b| g.cfg.succs(b)).filter(|&&s| !g.loops.contains(l, s)).count();
         let lifted = if exits > 1 { None } else { lift::lift(ctx, f, &g.cfg, &g.dom, &g.loops, g.leaving(f), &mut self.polys, l) };
         let Some(mut nest) = lifted else { return self.search(ctx, f, g, cost, l) };
-        let Some(plan) = leaf::Leaf { ctx, f, polys: &self.polys, mem, cost }.plan(&mut nest, 0) else { return false };
+        let Some(plan) = leaf::Leaf { ctx, f, polys: &self.polys, mem, cost, graph: Some(g) }.plan(&mut nest, 0) else { return false };
         let before = f.clone();
         match leaf::emit(ctx, f, &nest, &self.polys, cost.feat, &plan) {
             Ok(()) => true,
@@ -142,6 +156,10 @@ impl Nest {
     fn nest(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
         let Some((nest, deps, moves, choice)) = plan_nest(ctx, f, g, &mut self.polys, mem, cost, l) else { return false };
         let Some((s, _)) = choice.best else { return false };
+        if g.seldom(ctx, f, l) {
+            leaf::why("nest: seldom runs");
+            return false;
+        }
         let before = f.clone();
         match weave::emit(ctx, f, &nest, &self.polys, &moves, &deps, cost, &s) {
             Ok(()) => true,
@@ -185,11 +203,23 @@ struct Graph {
     dom: Dom,
     loops: Loops,
     leaving: OnceCell<Vec<(Val, Block)>>,
+    freq: OnceCell<Freq>,
 }
 
 impl Graph {
     fn new(cfg: Cfg, dom: Dom, loops: Loops) -> Graph {
-        Graph { cfg, dom, loops, leaving: OnceCell::new() }
+        Graph { cfg, dom, loops, leaving: OnceCell::new(), freq: OnceCell::new() }
+    }
+    /// How often blocks run, if anybody asks.
+    fn freq(&self, ctx: &Ctx, f: &Func) -> &Freq {
+        self.freq.get_or_init(|| Freq::new(ctx, f, &self.cfg, &self.loops))
+    }
+    /// Is loop `l` on a path that is seldom taken? Then the plain version is enough: no code for what does not run.
+    fn seldom(&self, ctx: &Ctx, f: &Func, l: u32) -> bool {
+        let h = self.loops.loops[l as usize].header;
+        let q = self.freq(ctx, f);
+        let once: f32 = self.cfg.preds(h).iter().filter(|&&p| !self.loops.contains(l, p)).map(|&p| q.of(p)).sum();
+        once < SELDOM * q.of(f.entry())
     }
     /// [`lift::leaving`], if a loop is ever looked at.
     fn leaving(&self, f: &Func) -> &[(Val, Block)] {

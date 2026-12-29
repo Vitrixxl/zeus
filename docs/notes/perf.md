@@ -38,8 +38,26 @@ No fix was made, and the baseline of all C++ and Rust programs was cut before it
 | **opt**: if-conversion. **Done in the evening**, map-tree 0.84 to 0.93 | tree_descent_select.ll | `cond ? n->right : n->left`: one load from a chosen address, result picked by `cmov`; the only jumps are the test for null at the start and the loop | a jump for each side: 5 jumps, no `cmov`. The way down a tree is a coin toss: 4.1 M mispredictions against 1.0 M, with 5 % fewer instructions | map-tree (326 M cycles against 258 M: 0.79), any `std::map`/`set` |
 | **loops**: full unroll. **Done in the evening**, rs-nbody 0.70 to 0.74 only: see below | triangular_nest_unroll.ll | unrolls a nest whose inner count depends on the outer counter (`for i in 0..5 { for j in i+1..5 }`): no loop left, the array lives in registers, then vectorized two by two | both loops stay, each access goes to the stack: 951 M instructions against 725 M | rs-nbody (273 M cycles against 190 M: 0.70) |
 
-**rs-nbody, what is left**: no loop remains on either side, but clang computes two pairs of bodies at once (`sqrtpd`, `divpd`),
-and nest's SLP only joins x and y of one body, one `sqrtsd` and one `divsd` per pair. Owner: **nest** (SLP across two independent chains).
+**rs-nbody: done** (nest, 21:00): 0.74 to 1.08, 588 to 414 instructions per step. Two causes: a vector made for one tree was taken apart and built again for the next one, and
+nothing started a vector from divisions and square roots (`independent_divisions.ll`).
+
+**Vectors, evening of 2026-12-29** (nest; other crates as of c702a34; speed next to clang -O3 before / after, one program at a time):
+
+| Program | Before | After | What did it |
+|---|---|---|---|
+| rs-nbody | 0.74 | 1.08 | divisions side by side, vectors used again |
+| awfy-nbody | 0.87 | 1.14 | the same, and terms of ordered sums |
+| rs-skia | 0.65 | 0.91 | vectors used again (0.77), then bytes four apart read as 32-bit integers |
+| ss-matmul_f64_4x4 | 0.61 | 1.04 | vectors used again |
+| tsvc-lineardependence-flt | 0.97 | 1.10 | `a[i] * a[i + 1]`: two overlapping loads |
+| tsvc-expansion-dbl | 1.18 | 1.29 | loops that wait for a store are interleaved |
+| tsvc-crossingthresholds-flt | 0.86 | 1.07 | first iterations taken out (`peel.rs`) |
+| ss-oourafft, ss-st-oscar | 0.98, 0.81 | 1.08, 0.90 | vectors used again |
+| ms-tramp3d-v4, ss-pi, lodepng | | the same | looked at for losses: none left |
+
+**Seen on the way, for others:** `far_row_in_one_object.ll` (loops). tsvc-packing 0.77, s277, nussinov 0.93: clang repeats the scalar loop twice, Zeus does not (loops).
+`trunc <n x i32>` of values already masked to 16 bits still gets a `pslld` and a `psrad` before `packssdw` (legal: tiny-skia's `load_dst_tail`). Doubles repeated on two lanes
+by `pshufd` after a `movaps`, where `unpcklpd` or `movddup` does it (x64).
 
 **Run of 20:00** (default subset, 4 at a time, load 8; before the evening's changes / after, against clang -O3): all 1.019 / 1.020; float 1.384 / 1.385, vectors
 1.029 / 1.028, integers 0.957 / 0.951, C++ 0.926 / 0.935, Rust 0.841 / 0.843. The right frequencies (`freq.rs`) gave lulesh +11 % and ms-comd +2 %, and took

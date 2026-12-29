@@ -2,7 +2,9 @@
 """Random loop programs through this crate: `fuzz.py [first seed] [count] [jobs]`. Each program is a few loop nests over small arrays (global or by
 pointer, sometimes overlapping), of every type, with conditions, sums, carried values, early exits and odd bounds. What it prints is compared with
 clang -O0. Failing programs stay in target/nest/fuzz/<seed>.c; `fuzz.py -k seed` runs one again and
-keeps its files, `fuzz.py -l seed...` runs several."""
+keeps its files, `fuzz.py -l seed...` runs several. With STRAIGHT=1 the programs are straight-line code for the SLP vectorizer: the same computation
+on several lanes, more or less alike, in any order, with stores in between that may overlap. With LATE=1 they are plain
+loops that keep the counter of the iteration before, a constant, or read what only their first store changes: what `peel.rs` looks for."""
 import os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -285,21 +287,200 @@ class Gen:
         text.append('    printf("%016llx\\n", (unsigned long long)hash);\n  }\n  return 0;\n}')
         return "\n".join(text) + "\n"
 
+class Straight:
+    """Straight-line code: groups of lanes that compute nearly the same thing from arrays, shared values and earlier groups."""
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+
+    def template(self, ty, depth=0):
+        r, flt = self.r, ty in ("float", "double")
+        k = r.random()
+        if depth > 3 or k < 0.3 and depth:
+            k = r.random()
+            groups = [g for g in self.groups if g[1] == ty]
+            if k < 0.35 and groups:
+                g = r.choice(groups)
+                return ("lane", g, r.choice([0, 0, 0, 1, 2]), r.choice([1, 1, 1, -1, 0]))
+            if k < 0.45 and self.shared:
+                return ("shared", r.choice(self.shared))
+            if k < 0.52:
+                return ("const", r.choice([0, 1]), r.randint(1, 6))
+            arrays = [a for a in self.arrays if a[1] == ty or not flt and r.random() < 0.4 and a[1] not in ("float", "double")] or self.arrays
+            return ("ref", r.choice(arrays), r.randint(0, 9), r.choice([1, 1, 1, 1, 2, 3, -1, 0, 2, 4]))
+        a, b = self.template(ty, depth + 1), self.template(ty, depth + 1)
+        if r.random() < 0.15:
+            b = a
+        if flt:
+            return (r.choice(["+", "-", "*", "+", "-", "*", "/", "sqrt", "?"]), a, b)
+        return (r.choice(["+", "-", "*", "^", "&", "|", "+", "-", "<<", ">>", "?"]), a, b)
+
+    def write(self, t, ty, l):
+        r, flt = self.r, ty in ("float", "double")
+        op = t[0]
+        if op == "lane":
+            _, (names, _), at, step = t
+            return names[(at + l * step) % len(names)]
+        if op == "shared":
+            return f"({ty}){t[1]}"
+        if op == "const":
+            return f"({ty}){t[2] + l * t[1]}"
+        if op == "ref":
+            _, (name, _), at, step = t
+            i = at + l * step
+            # Sometimes one lane goes elsewhere.
+            return f"({ty}){name}[{(i if self.odd > r.random() else i + 1) % 24}]"
+        a, b = self.write(t[1], ty, l), self.write(t[2], ty, l)
+        if op in "+*" and r.random() < 0.15:
+            a, b = b, a
+        if op in "+-" and r.random() < 0.1:
+            op = "+-"[op == "+"]
+        if op == "/":
+            return f"({a} / ({b} * {b} + 1))"
+        if op == "sqrt":
+            return f"{'sqrtf' if ty == 'float' else 'sqrt'}({a} * {a} + 1)"
+        if op == "?":
+            return f"({a} < {b} ? {a} : {b})"
+        if flt:
+            return f"({a} {op} {b})"
+        u = {"i16": "u16", "i32": "u32", "i64": "u64", "u8": "u8"}[ty]
+        if op == "<<":
+            return f"({ty})(({u}){a} << {1 + (l if t[1] == t[2] else 0) % 7})"
+        if op == ">>":
+            return f"({ty})({a} >> 3)"
+        return f"({ty})(({'u32' if ty != 'i64' else 'u64'}){a} {op} ({'u32' if ty != 'i64' else 'u64'}){b})"
+
+    def program(self):
+        r = self.r
+        types = r.sample(["float", "double", "double", "float", "i32", "i64", "i16", "u8"], r.choice([1, 1, 2])) if r.random() < 0.7 else r.sample(["u8", "u8", "i16", "i32"], 3)
+        self.odd = r.choice([1, 1, 1, 0.95, 0.8])
+        self.arrays, args, setup, final, glob, calls = [], [], [], [], [], []
+        for i in range(r.randint(2, 4)):
+            ty = types[i % len(types)]
+            glob.append(f"static {ty} G{i}[40];")
+            setup.append(f"for (int k = 0; k < 40; k++) G{i}[k] = ({ty})(k * {r.randint(3, 60)} % {r.randint(5, 120)} + s)" + (" * 0.25;" if ty in ("float", "double") else ";"))
+            final.append(f"mix(G{i}, sizeof G{i});")
+            if r.random() < 0.4:
+                self.arrays.append((f"G{i}", ty))
+            else:
+                args.append(f"{ty} *{r.choice(['', 'restrict '])}A{i}")
+                calls.append((i, ty))
+                self.arrays.append((f"A{i}", ty))
+        self.groups, self.shared, body, n = [], ["p", "q"], [], 0
+        for _ in range(r.randint(1, 5)):
+            ty = r.choice(types)
+            lanes = r.choice([2, 2, 3, 4, 4, 5, 8, 8])
+            t = self.template(ty)
+            small = [a for a in self.arrays if a[1] in ("u8", "i16")]
+            if small and ty not in ("float", "double") and r.random() < 0.5:
+                # Fields of small structures, side by side.
+                step, lanes = r.choice([2, 2, 4]), r.choice([4, 4, 8, 6])
+                t = ("ref", r.choice(small), r.randint(0, 3), step)
+                if r.random() < 0.5:
+                    t = (r.choice("+-*^"), t, ("ref", t[1], r.randint(0, 3), r.choice([step, step, 1])))
+            k = r.random()
+            if k < 0.6:
+                names = [f"t{n + l}" for l in range(lanes)]
+                n += lanes
+                body += [f"{ty} {names[l]} = {self.write(t, ty, l)};" for l in range(lanes)]
+                self.groups.append((names, ty))
+                if r.random() < 0.3:
+                    # A sum in order; it stays so without -ffast-math.
+                    total = f"t{n}"
+                    n += 1
+                    body.append(f"{ty} {total} = " + "".join(f"{r.choice(['+', '-', '+']) if l else ''} {names[l]} " for l in range(lanes)) + ";")
+                    self.shared.append(total)
+            else:
+                name, to = r.choice(self.arrays)
+                at, step = r.randint(0, 9), r.choice([1, 1, 1, 1, 2, 3])
+                own = r.random() < 0.4
+                body += [f"{name}[{(at + l * step) % 24}] = " + (f"{name}[{(at + l * step) % 24}] {'+-'[l % 2 if self.odd < 1 else 0]} " if own else "") + self.write(t, to, l) + ";" for l in range(lanes)]
+        for names, ty in self.groups:
+            if r.random() < 0.7:
+                name, _ = r.choice(self.arrays)
+                at = r.randint(0, 12)
+                body += [f"{name}[{at + l}] = {v};" for l, v in enumerate(names)]
+        loop = r.random() < 0.3
+        text = [HEAD.replace("#include <stdio.h>", "#include <math.h>\n#include <stdio.h>")] + glob
+        text.append(f"__attribute__((noinline)) void kernel(double p, double q, int n{''.join(', ' + a for a in args)}) {{")
+        if loop:
+            body = ["for (int i = 0; i < n; i++) {"] + body + ["}"]
+        text += ["  " + b for b in body] + ["}", "int main(void) {", "  for (int s = 0; s < 6; s++) {"] + ["    " + x for x in setup]
+        # The same array twice, a little further: no `restrict` lies, or the sanitizers say so only in part.
+        shift, ptrs = r.randint(0, 5), []
+        alias = r.random() < 0.3 and "restrict" not in " ".join(args)
+        for i, ty in calls:
+            same = [j for j, t in calls if t == ty and j < i]
+            ptrs.append(f"G{same[0]} + {shift}" if alias and same else f"G{i}")
+        text += [f"    kernel(s + 0.5, 3 - s, s{''.join(', ' + p for p in ptrs)});"] + ["    " + x for x in final]
+        text += ['    printf("%016llx\\n", (unsigned long long)hash);', "  }", "  return 0;", "}"]
+        return "\n".join(text) + "\n"
+
+class Late:
+    """Loops where only the first iterations are different."""
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+
+    def program(self):
+        r = self.r
+        t = r.choice(["float", "double", "i32", "i16", "i64", "u8"])
+        iv, step, first = r.choice(["int", "long", "int", "unsigned"]), r.choice([1, 1, 1, 1, 2, 3]), r.choice([0, 0, 0, 1, 3])
+        pt = r.choice(["int", "long", "int"])
+        size = r.choice([1, 2, 3, 4, 5, 9, 17, 40, 63])
+        bound = r.choice(["n", "n", str(size), str(size)])
+        # Values kept from one iteration to the next, set at the end or in the middle.
+        kept = [f"k{i}" for i in range(r.randint(1, 3))]
+        news = []
+        for i, k in enumerate(kept):
+            news.append(f"{k} = " + (kept[i + 1] if i + 1 < len(kept) and r.random() < 0.8 else r.choice(["i", "i", "i", "i + 1", "i + 2", "5", "(int)p", "i - 1" if first else "i"])) + ";")
+        ref = lambda: r.choice(["b[i]", "a[i]" if r.random() < 0.5 else "c[i]", "a[0]", "a[at]", "c[3]", "*q", "b[i + 1]"] + [f"b[{k} + 2]" for k in kept] * 2 + [f"({t}){kept[0]}"])
+        ops = ["+", "-", "*"] if t in ("float", "double") else ["+", "-", "^", "&"]
+        body = []
+        for _ in range(r.randint(1, 3)):
+            e = " ".join(f"{r.choice(ops) if j else ''} ({t}){ref()}" for j in range(r.randint(1, 3)))
+            k = r.random()
+            if k < 0.75:
+                body.append(f"{r.choice(['a[i]', 'a[i]', 'd[i]', 'a[i + at]', 'd[i + 1]'])} = {e};")
+            elif k < 0.85:
+                body.append(f"if (b[i] > 3) d[i] = {e};")
+            else:
+                body.append(f"s {'+=' if t in ('float', 'double') else '^='} {e};")
+        at = r.randint(0, len(body))
+        body = body[:at] + news + body[at:] if r.random() < 0.3 else body + news
+        q, d = r.choice(["A", "A + at", "B + 1", "A + 7", "D + at"]), r.choice(["D", "D", "D", "D", "A + 70"])
+        alone = r.choice(["", "restrict "]) if q[0] == "B" and d == "D" else ""
+        text = [HEAD, f"static {t} A[200], B[200], C[200], D[200];",
+                f"__attribute__((noinline)) long kernel({t} *{alone}a, {t} *b, {t} *c, {t} *{alone}d, {t} *q, int n, long p, int at) {{",
+                f"  {t} s = 1;"] + [f"  {pt} {k} = {r.choice([0, 1, 4, size])};" for k in kept]
+        glob = r.random() < 0.6
+        if glob:
+            text += ["#define a A", "#define b B", "#define c C", "#define d D"]
+        text += [f"  for ({iv} i = {first}; i < ({iv}){bound}; i += {step}) {{"] + ["    " + x for x in body] + ["  }"]
+        if glob:
+            text += ["#undef a", "#undef b", "#undef c", "#undef d"]
+        text += ["  mix(&s, sizeof s);", f"  return {' + 3 * '.join(kept) if r.random() < 0.6 else '0'};", "}", "int main(void) {",
+                 f"  static const int sizes[] = {{ 0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17, 23, 31, 33, 63 }};",
+                 "  for (int s = 0; s < 16; s++) for (int at = 0; at < 3; at++) {"]
+        text += [f"    for (int k = 0; k < 200; k++) {x}[k] = ({t})(k * {r.randint(3, 60)} % {r.randint(5, 120)} + s);" for x in "ABCD"]
+        text += [f"    long r = kernel(A, B, C, {d}, {q}, sizes[s], s, at);", "    mix(&r, sizeof r);"]
+        text += [f"    mix({x}, sizeof {x});" for x in "ABCD"] + ['    printf("%016llx\\n", (unsigned long long)hash);', "  }", "  return 0;", "}"]
+        return "\n".join(text) + "\n"
+
 def sh(*cmd, timeout=20):
     return subprocess.run(cmd, env=ENV, capture_output=True, timeout=timeout)
 
 def one(seed, keep=False):
-    base = os.path.join(OUT, str(seed))
+    # Modes may run side by side.
+    base = os.path.join(OUT, "straight" * bool(os.environ.get("STRAIGHT")) + "late" * bool(os.environ.get("LATE")) + str(seed))
     src = base + ".c"
     with open(src, "w") as f:
-        f.write(Gen(seed).program())
+        f.write((Straight if os.environ.get("STRAIGHT") else Late if os.environ.get("LATE") else Gen)(seed).program())
     files, bad = [src], None
     def path(e):
         files.append(base + e)
         return base + e
     try:
-        flags = ["-w", "-ffp-contract=off", "-fwrapv"] if seed % 4 == 0 else ["-w", "-ffp-contract=off"]
-        ref = sh("clang", *flags, "-O0", "-fsanitize=undefined,address", "-fno-sanitize-recover=all", src, "-o", path(".san"))
+        flags = ["-w", "-ffp-contract=off", "-fno-math-errno"] + ["-fwrapv"] * (seed % 4 == 0)
+        ref = sh("clang", *flags, "-O0", "-fsanitize=undefined,address", "-fno-sanitize-recover=all", src, "-o", path(".san"), "-lm")
         if ref.returncode:
             bad = "clang refuses it: " + ref.stderr.decode()[:300]
             skipped.append(seed)
@@ -309,7 +490,7 @@ def one(seed, keep=False):
             skipped.append(seed)
             return seed, None if not keep else "undefined behaviour: " + want.stderr.decode()[:300]
         # Reads far out of an array that the sanitizer does not see: another layout, another result.
-        sh("clang", *flags, "-O0", src, "-o", path(".O0"))
+        sh("clang", *flags, "-O0", src, "-o", path(".O0"), "-lm")
         if sh(base + ".O0").stdout != want.stdout:
             skipped.append(seed)
             return seed, None if not keep else "undefined behaviour: depends on where arrays are"

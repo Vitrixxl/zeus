@@ -409,6 +409,8 @@ pub struct Leaf<'a> {
     pub polys: &'a Polys,
     pub mem: &'a mut Mem,
     pub cost: Cost,
+    /// Where the loop is, to tell how often its conditional parts run.
+    pub(crate) graph: Option<&'a crate::Graph>,
 }
 
 const MAX_CHECKS: usize = 12;
@@ -540,16 +542,19 @@ impl Leaf<'_> {
             };
             self.arrange(nest, &accs, &checks, &mut p, width);
             self.mark(nest, &accs, &mut p);
-            let c = self.vector_cost(nest, &p).saturating_add(waits(&accs, vf));
+            let c = self.vector_cost(nest, &p);
+            let wait = waits(nest, &accs, &p);
+            p.uf = self.parts(nest, l, &reds, p.vf, width, c, wait > MASKED_WAIT);
             if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("  nest: {vf} lanes cost {c}, scalar {scalar} (x{vf} = {})", scalar * vf as i32);
+                eprintln!("  nest: {vf} lanes x{} cost {c} + {wait}, scalar {scalar} (x{vf} = {})", p.uf, scalar * vf as i32);
             }
             if c < NEVER {
-                // Per 64 iterations, to compare.
-                let per = c * (64 / vf.min(64)) as i32;
+                // Per 64 iterations, to compare. All the parts of one turn wait together.
+                let c = c as f64 + wait as f64 / p.uf as f64;
+                let per = (c * 64.0 / vf as f64).round() as i32;
                 if per < best_cost {
                     best_cost = per;
-                    p.each = c as f64 / vf as f64;
+                    p.each = c / vf as f64;
                     best = Some(p);
                 }
             }
@@ -560,23 +565,7 @@ impl Leaf<'_> {
             why("no gain");
             return None;
         }
-        // Several vectors at a time: to fill the ports, and to hide the latency of sums.
-        let one = self.vector_cost(nest, &p);
-        let slow = reds.iter().zip(&nest.loops[l as usize].recs).map(|(r, x)| r.latency(nest.nodes[x.node as usize].ty)).max().unwrap_or(0);
-        let mut uf = if slow > 1 { 60 / one.max(1) } else { 56 / one.max(1) }.clamp(1, if slow > 1 { 8 } else { 4 }) as u32;
-        // A register per sum and per part.
-        let recs = reds.len().max(1) as u32;
-        uf = uf.min(12 / recs).max(1);
-        uf = 1 << uf.ilog2();
-        while uf > 1 && (uf * p.vf) as i64 > width {
-            uf /= 2;
-        }
-        if let Some(n) = nest.loops[l as usize].trip.exact {
-            while uf > 1 && (uf * p.vf) as u64 > n {
-                uf /= 2;
-            }
-        }
-        p.uf = uf;
+        let uf = p.uf;
         p.tail = if uf > 1 {
             p.vf
         } else if p.vf >= 16 && p.reds.iter().all(|r| !matches!(r.sort, Sort::Dot(..) | Sort::Bytes(..))) {
@@ -592,6 +581,26 @@ impl Leaf<'_> {
         }
         p.checks = self.checks(&accs, &checks, &p)?;
         Some(p)
+    }
+
+    /// Several vectors at a time: to fill the ports, to hide the latency of sums, and to wait once for all (`waits`). `one`: cost of
+    /// one of them.
+    #[allow(clippy::too_many_arguments)]
+    fn parts(&self, nest: &Nest, l: u32, reds: &[Red], vf: u32, width: i64, one: i32, wait: bool) -> u32 {
+        let lp = &nest.loops[l as usize];
+        let slow = reds.iter().zip(&lp.recs).map(|(r, x)| r.latency(nest.nodes[x.node as usize].ty)).max().unwrap_or(0);
+        let mut uf = if slow > 1 { 60 / one.max(1) } else { 56 / one.max(1) }.clamp(1, if slow > 1 { 8 } else { 4 }) as u32;
+        if wait && one < 120 {
+            uf = uf.max(4);
+        }
+        // A register per sum and per part.
+        let recs = reds.len().max(1) as u32;
+        uf = uf.min(12 / recs).max(1);
+        uf = 1 << uf.ilog2();
+        while uf > 1 && ((uf * vf) as i64 > width || lp.trip.exact.is_some_and(|n| (uf * vf) as u64 > n)) {
+            uf /= 2;
+        }
+        uf
     }
 
     /// `c ? sum + x : sum` is `sum + (c ? x : 0)`, and a blend with zero is a mere `and`.
@@ -1064,24 +1073,38 @@ impl Leaf<'_> {
 
     /// One iteration of the original loop, in half micro-operations.
     pub fn scalar_cost(&self, nest: &Nest, l: u32, nodes: &[u32], reds: &[Red]) -> i32 {
-        let mut c = 3;
+        let mut c = 3.0;
         for &id in nodes {
             let n = &nest.nodes[id as usize];
             if n.vary >> l & 1 == 0 {
                 continue;
             }
-            c += match n.kind {
+            let once = match n.kind {
                 Kind::Load | Kind::Store => 2,
                 Kind::Op if n.src.is_none() => 1,
                 Kind::Op => self.cost.op(self.shape(nest, n, 1)),
                 _ => 0,
             };
+            // What is behind a branch does not run each time. (Stores of two branches made one: always.)
+            c += once as f32 * if n.kind == Kind::Store && n.pred == NOR { 1.0 } else { self.share(n) };
         }
+        let mut c = c.round() as i32;
         // A chain of slow operations sets the pace: ten halves go through each cycle.
         for (r, x) in reds.iter().zip(&nest.loops[l as usize].recs) {
             c = c.max(10 * r.latency(nest.nodes[x.node as usize].ty));
         }
         c
+    }
+    /// Part of the iterations that run the instruction `n` stands for.
+    fn share(&self, n: &crate::lift::Node) -> f32 {
+        let (Some(g), false) = (self.graph, n.src.is_none()) else { return 1.0 };
+        let b = self.f.block_of(n.src);
+        let header = g.loops.loops[g.loops.of[b.ix()] as usize].header;
+        if b == header {
+            return 1.0;
+        }
+        let q = g.freq(self.ctx, self.f);
+        (q.of(b) / q.of(header)).clamp(0.0, 1.0)
     }
     fn shape(&self, nest: &Nest, n: &crate::lift::Node, lanes: u32) -> Shape {
         let ty_of = |r: R| crate::lift::outer(r).map_or_else(|| nest.nodes[r as usize].ty, |v| self.f.ty(v));
@@ -1234,25 +1257,39 @@ impl Leaf<'_> {
     }
 }
 
-/// A vector read across two vectors written shortly before waits for both to reach the cache: some fifteen cycles, of which other work
-/// hides a part.
-fn waits(accs: &[Acc], vf: u32) -> i32 {
-    let mut total = 0;
-    for (j, l) in accs.iter().enumerate().filter(|a| !a.1.write) {
-        let stall = accs.iter().enumerate().filter(|a| a.1.write).any(|(i, s)| {
-            let row = |a: &Acc| a.coef.as_ref().and_then(|c| c.as_const()) == Some(a.size);
-            let (true, true, Some(d)) = (row(l), row(s), l.rest.distance(&s.rest)) else { return false };
-            // In elements; vectors of the store made a few turns before, or earlier in this one.
-            let (d, n) = (d.div_euclid(s.size), vf as i64);
+const MASKED_WAIT: i32 = 20;
+
+/// A vector read across two vectors written shortly before, or behind a masked store, waits for these to reach the cache. In half
+/// micro-operations, ten for each cycle; measured on Lion Cove: 21 cycles when the store is in the same turn, 10, 5, then 3 when it is
+/// one, two or more turns before. Loads that wait in one turn wait together.
+fn waits(nest: &Nest, accs: &[Acc], p: &Plan) -> i32 {
+    let row = |a: &Acc| a.coef.as_ref().and_then(|c| c.as_const()) == Some(a.size);
+    let mut longest = 0;
+    for (j, l) in accs.iter().enumerate().filter(|a| !a.1.write && p.need[a.1.node as usize] != 0 && row(a.1)) {
+        for (i, s) in accs.iter().enumerate().filter(|a| a.1.write && row(a.1)) {
+            let Some(d) = l.rest.distance(&s.rest) else { continue };
+            // In elements. The vectors of the store that the load meets were made in turn `newest`, and in the one before; those that
+            // exist yet are of turn `last` or older.
+            let (d, n) = (d.div_euclid(s.size), p.vf as i64);
             let newest = d.div_euclid(n) + (d.rem_euclid(n) != 0) as i64;
             let last = if i < j { 0 } else { -1 };
-            d.rem_euclid(n) != 0 && newest - 1 <= last && newest >= -6
-        });
-        if stall {
-            total += 80;
+            let whole = d.rem_euclid(n) == 0;
+            let masked = nest.nodes[s.node as usize].pred != NOR;
+            if whole && (!masked || newest > last) || newest - 1 > last {
+                continue;
+            }
+            longest = longest.max(match last.min(newest) {
+                // Only if some lanes are on and others off; then a branch would often be mispredicted.
+                0 if whole => MASKED_WAIT,
+                0 => 210,
+                -1 => 100,
+                -2 => 50,
+                -6..=-3 => 30,
+                _ => 0,
+            });
         }
     }
-    total
+    longest
 }
 
 // ---- output ----
@@ -1728,7 +1765,7 @@ pub fn across(g: &mut Gen, r: &Red, v: Val) -> Val {
 pub fn accesses_of(f: &Func, nest: &Nest, cost: Cost, n: &crate::lift::Node, vf: u32) -> i32 {
     let mut mem = Mem::default();
     let polys = Polys::default();
-    let l = Leaf { ctx: &Ctx::default(), f, polys: &polys, mem: &mut mem, cost };
+    let l = Leaf { ctx: &Ctx::default(), f, polys: &polys, mem: &mut mem, cost, graph: None };
     l.op_cost(nest, n, vf)
 }
 

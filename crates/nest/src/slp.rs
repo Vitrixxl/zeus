@@ -18,6 +18,14 @@ const MAX_NODES: usize = 96;
 const MAX_REGION: usize = 4000;
 /// Pairs of memory accesses compared for one tree.
 const MAX_PAIRS: usize = 20_000;
+/// Terms taken from one sum that keeps its order.
+const MAX_TERMS: usize = 64;
+/// Values looked at to find the next lane of a bundle that has no order of its own.
+const PARTNERS: usize = 8;
+/// What two divisions side by side must gain on top of the rest: the first one now waits for what the second one needs.
+const DOUBT: i32 = 3;
+/// Instructions looked at on each side to know what can be read.
+const MAX_NEAR: usize = 400;
 
 #[derive(Clone, PartialEq, Debug)]
 enum Kind {
@@ -27,10 +35,17 @@ enum Kind {
     Gather,
     /// Lanes of another node.
     Perm(u32, Vec<u32>),
+    /// Consecutive loads of which some are lanes of another vector already: read once more, which costs less than moving lanes around.
+    Again,
+    /// Scalars taken out of one or two vectors that were there before: a shuffle of these.
+    Taken(Val, Val, Vec<u32>),
     /// Two nodes of half the size.
     Concat(u32, u32),
     /// Consecutive, in order.
     Load,
+    /// Loads of small integers at a regular distance, two to eight times their size: a vector of integers as large as that distance, of
+    /// which each lane is a part, numbered from the lowest one. With the alias information of all that is read.
+    Every { ty: Ty, part: u32, alias: u32 },
     Store,
     /// The same operation on every lane. For comparisons, lanes written the other way round have their operands swapped.
     Same,
@@ -55,7 +70,7 @@ struct Node {
 impl Kind {
     /// The scalars of the bundle go away.
     fn is_bundle(&self) -> bool {
-        matches!(self, Kind::Load | Kind::Store | Kind::Same | Kind::Alt(..) | Kind::SelectOne | Kind::Phi)
+        matches!(self, Kind::Load | Kind::Every { .. } | Kind::Store | Kind::Same | Kind::Alt(..) | Kind::SelectOne | Kind::Phi)
     }
 }
 
@@ -77,6 +92,8 @@ struct Slp<'a> {
     // ---- the current tree ----
     nodes: Vec<Node>,
     bundled: Map<Val, (u32, u32)>,
+    /// What the lanes of an `Every` are the low bits of.
+    raw: Map<u32, Val>,
     /// Operations of a reduction, replaced as a whole.
     inner: Set<Val>,
     scalars: Map<Val, Val>,
@@ -109,16 +126,18 @@ const ORIGINS: usize = 128;
 /// Quick look: is there anything to start from?
 fn worth_it(f: &Func) -> bool {
     for &b in &f.layout {
-        let (mut stores, mut phis, mut sums) = (0, 0, 0);
+        let (mut stores, mut phis, mut sums, mut slow) = (0, 0, 0, 0);
         for v in f.block_insts(b) {
             match f.op(v) {
                 Op::Store => stores += 1,
                 Op::Phi if f.ty(v).is_float() => phis += 1,
+                Op::FDiv => slow += 1,
+                Op::Intrin if Intrinsic::from(f.inst(v).sub) == Intrinsic::Sqrt => slow += 1,
                 Op::Add | Op::FAdd | Op::Xor | Op::Or | Op::And => sums += 1,
                 _ => {}
             }
         }
-        if stores >= 2 || phis >= 2 || sums >= 3 {
+        if stores >= 2 || phis >= 2 || sums >= 3 || slow >= 2 {
             return true;
         }
     }
@@ -149,6 +168,7 @@ pub fn run(ctx: &Ctx, f: &mut Func, feat: Feat) -> bool {
         stale: vec![true; f.blocks.len()],
         nodes: Vec::new(),
         bundled: Map::default(),
+        raw: Map::default(),
         inner: Set::default(),
         scalars: Map::default(),
         f,
@@ -166,6 +186,10 @@ pub fn run(ctx: &Ctx, f: &mut Func, feat: Feat) -> bool {
         changed |= s.stores(b);
         changed |= s.reductions(b);
         changed |= s.phis(b);
+        changed |= s.chains(b);
+    }
+    if changed {
+        s.tidy();
     }
     changed
 }
@@ -363,6 +387,115 @@ impl Slp<'_> {
         changed
     }
 
+    /// Independent computations side by side, whatever becomes of them: divisions and square roots, which cost the same for one
+    /// lane as for all, and the terms of sums whose order must stay (what is added is still added one by one).
+    fn chains(&mut self, b: Block) -> bool {
+        let mut slow: Vec<Val> = Vec::new();
+        let mut terms: Vec<Vec<Val>> = Vec::new();
+        for v in self.f.block_insts(b) {
+            let i = self.f.inst(v);
+            if !matches!(i.ty, Ty::F32 | Ty::F64) {
+                continue;
+            }
+            match i.op {
+                Op::FDiv => slow.push(v),
+                Op::Intrin if Intrinsic::from(i.sub) == Intrinsic::Sqrt => slow.push(v),
+                // The last addition of a sum.
+                Op::FAdd | Op::FSub if !self.users(v).any(|u| self.adds(u, v)) => {
+                    let (mut at, mut list) = (v, Vec::new());
+                    while list.len() < MAX_TERMS {
+                        let i = self.f.inst(at);
+                        list.push(i.vb());
+                        let sum = i.va();
+                        if self.f.block_of(sum) != b || !matches!(self.f.op(sum), Op::FAdd | Op::FSub) || !self.one_use(sum) {
+                            list.push(sum);
+                            break;
+                        }
+                        at = sum;
+                    }
+                    if list.len() > 2 {
+                        list.reverse();
+                        terms.push(list);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut changed = self.side_by_side(b, &slow, DOUBT);
+        for t in terms {
+            changed |= self.side_by_side(b, &t, 0);
+        }
+        changed
+    }
+    /// Is `u` a step of a sum that `v` is the running value of?
+    fn adds(&self, u: Val, v: Val) -> bool {
+        let i = self.f.inst(u);
+        matches!(i.op, Op::FAdd | Op::FSub) && i.va() == v
+    }
+
+    /// Bundles made of `list`, values of block `b` in its order, that gain more than `doubt`. Each one takes as partners those before it that
+    /// look most like it.
+    fn side_by_side(&mut self, b: Block, list: &[Val], doubt: i32) -> bool {
+        let mut left = list.to_vec();
+        let mut changed = false;
+        loop {
+            // Constants, values of other blocks, those that a tree took.
+            left.retain(|&v| self.f.block_of(v) == b);
+            if left.len() < 2 {
+                return changed;
+            }
+            let last = left.pop().unwrap();
+            let mut n = (self.cost.width() / self.f.ty(last).bits()) as usize;
+            while n >= 2 && n as u32 * self.f.ty(last).bits() >= 64 {
+                if left.len() + 1 >= n {
+                    let mut lanes = vec![last];
+                    let mut from = left.len();
+                    while lanes.len() < n && from > 0 {
+                        // Ties go to the closest one.
+                        let first = from.saturating_sub(PARTNERS);
+                        let best = (first..from).rev().max_by_key(|&k| (self.score(left[k], lanes[0], 3), k)).unwrap();
+                        lanes.insert(0, left[best]);
+                        from = best;
+                    }
+                    if lanes.len() == n {
+                        self.start();
+                        let root = self.build(&lanes, 0);
+                        if self.nodes[root as usize].kind.is_bundle() && self.finish(doubt) {
+                            left.retain(|v| !lanes.contains(v));
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+                n /= 2;
+            }
+        }
+    }
+
+    /// A scalar that has become a lane since it was repeated on all lanes of a vector: one shuffle does both.
+    fn tidy(&mut self) {
+        for b in self.f.layout.clone() {
+            let mut v = self.f.first(b);
+            while v.is_some() {
+                let i = *self.f.inst(v);
+                if i.op == Op::Shuffle && self.f.op(i.va()) == Op::InsertElt {
+                    let d = *self.f.inst(i.va());
+                    let n = i.ty.lanes();
+                    let same = self.f.extra[i.c as usize..][..n as usize].iter().all(|&l| l == 0) && self.f.as_iconst(d.vc()) == Some(0);
+                    if same
+                        && let Some((from, l)) = self.lane_of(d.vb())
+                        && self.f.ty(from) == i.ty
+                    {
+                        let c = self.f.add_extra(&vec![l; n as usize]);
+                        let poison = self.f.poison(i.ty);
+                        *self.f.inst_mut(v) = Inst::new(Op::Shuffle, i.ty, from.0, poison.0, c);
+                    }
+                }
+                v = self.f.next(v);
+            }
+        }
+    }
+
     /// Sums (and products, minima...) of many terms: the terms are bundled, then added across.
     fn reductions(&mut self, b: Block) -> bool {
         let mut changed = false;
@@ -553,6 +686,7 @@ impl Slp<'_> {
     fn start(&mut self) {
         self.nodes.clear();
         self.bundled.clear();
+        self.raw.clear();
         self.inner.clear();
         self.scalars.clear();
     }
@@ -575,6 +709,13 @@ impl Slp<'_> {
         if s.iter().all(|&v| v == s[0]) {
             return self.node(Kind::Splat, s);
         }
+        // The same operand twice, as in x * x.
+        if let Some(n) = self.nodes.iter().position(|n| matches!(n.kind, Kind::Gather | Kind::Taken(..)) && n.lanes == s) {
+            return n as u32;
+        }
+        if let Some(k) = self.taken(s) {
+            return self.node(k, s);
+        }
         // Already there, maybe in another order.
         if let Some(&(n, _)) = self.bundled.get(&s[0]) {
             let mask: Vec<u32> = s.iter().filter_map(|v| self.bundled.get(v).filter(|b| b.0 == n).map(|b| b.1)).collect();
@@ -586,7 +727,7 @@ impl Slp<'_> {
                     return self.node(Kind::Perm(n, mask), s);
                 }
             }
-            return self.node(Kind::Gather, s);
+            return self.gathered(s);
         }
         if depth > MAX_DEPTH || self.nodes.len() > MAX_NODES {
             return self.node(Kind::Gather, s);
@@ -621,9 +762,37 @@ impl Slp<'_> {
                     return self.node(Kind::Concat(lo, hi), s);
                 }
             }
-            return self.node(Kind::Gather, s);
+            return self.gathered(s);
         }
         self.bundle(s, depth)
+    }
+
+    /// Lane by lane, or by another load of the same memory.
+    fn gathered(&mut self, s: &[Val]) -> u32 {
+        let f = &*self.f;
+        let b = f.block_of(s[0]);
+        let like = |v: Val| f.op(v) == Op::Load && f.block_of(v) == b && is_simple(f, v) && f.ty(v) == f.ty(s[0]);
+        let loads = !b.is_none() && s.iter().all(|&v| like(v));
+        let some = s.iter().any(|v| self.bundled.contains_key(v));
+        let again = loads && some && Cost::lane_ok(f.ty(s[0])) && {
+            self.load_order(s).is_some_and(|o| o.iter().enumerate().all(|(i, &o)| i as u32 == o))
+        };
+        self.node(if again { Kind::Again } else { Kind::Gather }, s)
+    }
+
+    /// The vector and the lane that `v` was taken from.
+    fn lane_of(&self, v: Val) -> Option<(Val, u32)> {
+        let i = self.f.inst(v);
+        (i.op == Op::ExtractElt).then(|| Some((i.va(), self.f.as_iconst(i.vb())? as u32))).flatten()
+    }
+    fn taken(&self, s: &[Val]) -> Option<Kind> {
+        let from: Vec<(Val, u32)> = s.iter().map(|&v| self.lane_of(v)).collect::<Option<_>>()?;
+        let a = from[0].0;
+        let b = from.iter().map(|l| l.0).find(|&v| v != a).unwrap_or(a);
+        let n = s.len() as u32;
+        let fits = |v: Val, l: u32| (v == a || v == b) && self.f.ty(v).lanes() == n && l < n;
+        let mask = || from.iter().map(|&(v, l)| if v == a { l } else { n + l }).collect();
+        from.iter().all(|&(v, l)| fits(v, l)).then(|| Kind::Taken(a, b, mask()))
     }
 
     /// Could these be one bundle? They are instructions of one block and one operation (or an operation and its opposite),
@@ -652,7 +821,7 @@ impl Slp<'_> {
             return true;
         }
         match first.op {
-            Op::Load => s.iter().all(|&v| is_simple(f, v)) && first.ty != Ty::I1 && self.load_order(s).is_some(),
+            Op::Load => s.iter().all(|&v| is_simple(f, v)) && first.ty != Ty::I1 && (self.load_order(s).is_some() || self.every(s).is_some()),
             Op::Phi => true,
             Op::ICmp | Op::FCmp => {
                 let ty = f.ty(first.va());
@@ -702,12 +871,78 @@ impl Slp<'_> {
         (seen.count_ones() as usize == s.len()).then(|| at.iter().map(|&a| a as u32).collect())
     }
 
+    /// Lanes at a regular distance, when all that is between them can be read too.
+    fn every(&mut self, s: &[Val]) -> Option<Kind> {
+        let ty = self.f.ty(s[0]);
+        let size = ty.store_bytes() as i64;
+        if !matches!(ty, Ty::I8 | Ty::I16) || s.len() < 4 {
+            return None;
+        }
+        let first = self.polys.get(self.f, self.f.inst(s[0]).va());
+        let mut at = Vec::with_capacity(s.len());
+        for &v in s {
+            at.push(self.polys.get(self.f, self.f.inst(v).va()).distance(&first)?);
+        }
+        let step = at[1];
+        if step <= size || step > 8 || !(step as u64).is_power_of_two() || at.iter().enumerate().any(|(i, &a)| a != i as i64 * step) {
+            return None;
+        }
+        // Around the first lane: the integer it is a part of starts at one of these places.
+        let len = step * s.len() as i64;
+        // At a multiple of the distance rather than elsewhere: the other fields then want the same vectors.
+        let k = self.place(s[0])?.k;
+        let whole = |p: &i64| (k - p * size).rem_euclid(step) != 0;
+        let mut parts: Vec<i64> = (0..step / size).collect();
+        parts.sort_by_key(whole);
+        let (part, alias) = parts.into_iter().find_map(|p| Some((p, self.readable(s[0], -p * size, len)?)))?;
+        Some(Kind::Every { ty: Ty::int(step as u32 * 8), part: part as u32, alias })
+    }
+    /// Can `len` bytes (128 at most) from `v`'s address plus `from` be read wherever `v` is? Gives alias information that is true of them.
+    fn readable(&mut self, v: Val, from: i64, len: i64) -> Option<u32> {
+        let here = self.place(v)?;
+        if len > 128 {
+            return None;
+        }
+        // Other accesses of the block, with nothing in between that might not come back or give the memory away.
+        let all = u128::MAX >> (128 - len);
+        let (mut seen, mut who) = (0u128, Vec::new());
+        for back in [true, false] {
+            let mut at = v;
+            for _ in 0..MAX_NEAR {
+                if at.is_none() || seen == all {
+                    break;
+                }
+                if self.f.op(at) == Op::Call || touch(self.f, at) == Touch::Barrier {
+                    break;
+                }
+                if let Some(p) = self.place(at).filter(|p| p.class == here.class) {
+                    let (lo, hi) = (p.k - here.k - from, p.k - here.k - from + p.size);
+                    if hi > 0 && lo < len {
+                        let (lo, hi) = (lo.max(0), hi.min(len));
+                        seen |= (u128::MAX >> (128 - (hi - lo))) << lo;
+                        who.push(at);
+                    }
+                }
+                at = if back { self.f.prev(at) } else { self.f.next(at) };
+            }
+        }
+        if seen == all {
+            return Some(merge_alias(self.f, &who));
+        }
+        let p = self.polys.get(self.f, access(self.f, v)?.0);
+        let size = crate::search::size_of(self.ctx, self.f, &self.polys, &p)?;
+        (p.terms.len() == 1 && p.k + from >= 0 && p.k + from + len <= size).then_some(0)
+    }
+
     fn bundle(&mut self, s: &[Val], depth: u32) -> u32 {
         let first = *self.f.inst(s[0]);
         let f = &*self.f;
         match first.op {
             Op::Load => {
-                let order = self.load_order(s).unwrap();
+                let Some(order) = self.load_order(s) else {
+                    let k = self.every(s).unwrap();
+                    return self.node(k, s);
+                };
                 if order.iter().enumerate().all(|(i, &o)| i as u32 == o) {
                     return self.node(Kind::Load, s);
                 }
@@ -890,61 +1125,89 @@ impl Slp<'_> {
     fn tree_cost(&self) -> i32 {
         let mut total = 0;
         for (id, n) in self.nodes.iter().enumerate() {
-            let lanes = n.lanes.len() as u32;
-            let elt = self.f.ty(n.lanes[0]);
-            let cost = match &n.kind {
-                Kind::Const => {
-                    let zero = n.lanes.iter().all(|&v| matches!(self.f.op(v), Op::Undef | Op::Poison) || self.f.inst(v).imm() == 0);
-                    if zero { 0 } else { 1 }
-                }
-                Kind::Splat => {
-                    let mut c = self.cost.splat(elt, lanes);
-                    if self.f.op(n.lanes[0]) == Op::Load && self.cost.avx2() {
-                        c = 1;
-                    }
-                    self.hoisted(id as u32, c)
-                }
-                Kind::Gather => self.hoisted(id as u32, self.gather_cost(n)),
-                Kind::Perm(from, _) => {
-                    if self.nodes[*from as usize].lanes.len() == n.lanes.len() {
-                        self.cost.permute(elt, lanes)
-                    } else {
-                        self.cost.permute(elt, lanes).max(2)
-                    }
-                }
-                Kind::Concat(..) => 2,
-                Kind::Load => 2 * self.cost.regs(elt, lanes) - 2 * lanes as i32,
-                Kind::Store => {
-                    let elt = self.f.ty(self.f.inst(n.lanes[0]).va());
-                    2 * self.cost.regs(elt, lanes) - 2 * lanes as i32
-                }
-                Kind::Phi => 0,
-                Kind::SelectOne => self.cost.op(self.shape(n.lanes[0], lanes, Arg::Any)) + 4 - self.scalar_cost(n),
-                Kind::Same => {
-                    let arg = n.ops.get(1).map_or(Arg::Any, |&o| self.arg_of(o));
-                    let mut c = self.cost.op(self.shape(n.lanes[0], lanes, arg));
-                    if elt == Ty::I1 {
-                        c = c.min(2);
-                    }
-                    c - self.scalar_cost(n)
-                }
-                Kind::Alt(op, mask) => {
-                    let s = self.shape(n.lanes[0], lanes, Arg::Any);
-                    let every_other = matches!(*mask & 3, 1 | 2) && (0..lanes).all(|l| (mask >> l & 1 != 0) == (mask >> (l & 1) & 1 != 0));
-                    if s.ty.is_float() && every_other && self.cost.feat.has(Feat::SSE3) && {
-                        // addsub subtracts on even lanes.
-                        (*op == Op::FSub) == (mask & 1 != 0)
-                    } {
-                        self.cost.op(s) - self.scalar_cost(n)
-                    } else {
-                        self.cost.op(s) + self.cost.op(Shape { op: *op, ..s }) + self.cost.blend(elt, lanes) - self.scalar_cost(n)
-                    }
-                }
-            };
-            total += cost;
+            total += self.node_cost(id, n);
             if total > NEVER / 2 {
                 return NEVER;
             }
+        }
+        total
+    }
+    fn node_cost(&self, id: usize, n: &Node) -> i32 {
+        let lanes = n.lanes.len() as u32;
+        let elt = self.f.ty(n.lanes[0]);
+        let mut total = match &n.kind {
+            Kind::Const => {
+                let zero = n.lanes.iter().all(|&v| matches!(self.f.op(v), Op::Undef | Op::Poison) || self.f.inst(v).imm() == 0);
+                if zero { 0 } else { 1 }
+            }
+            Kind::Splat => {
+                let mut c = self.cost.splat(elt, lanes);
+                if self.f.op(n.lanes[0]) == Op::Load && self.cost.avx2() {
+                    c = 1;
+                }
+                self.hoisted(id as u32, c)
+            }
+            Kind::Gather => self.hoisted(id as u32, self.gather_cost(n)),
+            Kind::Perm(from, _) => {
+                if self.nodes[*from as usize].lanes.len() == n.lanes.len() {
+                    self.cost.permute(elt, lanes)
+                } else {
+                    self.cost.permute(elt, lanes).max(2)
+                }
+            }
+            Kind::Again => {
+                // Scalars that had no other use.
+                let alone = |v: Val| !self.bundled.contains_key(&v) && self.users(v).all(|u| self.bundled.contains_key(&u));
+                2 * self.cost.regs(elt, lanes) - 2 * n.lanes.iter().filter(|&&v| alone(v)).count() as i32
+            }
+            Kind::Taken(a, b, mask) => {
+                let c = if a != b {
+                    self.cost.shuffle2(elt, lanes)
+                } else if mask.iter().enumerate().all(|(i, &l)| i as u32 == l) {
+                    0
+                } else {
+                    self.cost.permute(elt, lanes)
+                };
+                // Scalars that nothing else wants any more.
+                let alone = |v: Val| self.users(v).all(|u| self.bundled.contains_key(&u));
+                let freed: i32 =
+                    n.lanes.iter().zip(mask).filter(|(v, _)| alone(**v)).map(|(_, &l)| self.cost.extract(elt, l % lanes, lanes)).sum();
+                self.hoisted(id as u32, c) - freed
+            }
+            Kind::Concat(..) => 2,
+            Kind::Load => 2 * self.cost.regs(elt, lanes) - 2 * lanes as i32,
+            Kind::Every { ty, part, .. } => {
+                let cut = Shape { op: Op::Trunc, sub: 0, ty: elt, from: *ty, n: lanes, arg: Arg::Any };
+                let regs = self.cost.regs(*ty, lanes);
+                2 * regs + if *part != 0 { 2 * regs } else { 0 } + self.cost.op(cut) - 2 * lanes as i32
+            }
+            Kind::Store => {
+                let elt = self.f.ty(self.f.inst(n.lanes[0]).va());
+                2 * self.cost.regs(elt, lanes) - 2 * lanes as i32
+            }
+            Kind::Phi => 0,
+            Kind::SelectOne => self.cost.op(self.shape(n.lanes[0], lanes, Arg::Any)) + 4 - self.scalar_cost(n),
+            Kind::Same => {
+                let arg = n.ops.get(1).map_or(Arg::Any, |&o| self.arg_of(o));
+                let mut c = self.cost.op(self.shape(n.lanes[0], lanes, arg));
+                if elt == Ty::I1 {
+                    c = c.min(2);
+                }
+                c - self.scalar_cost(n)
+            }
+            Kind::Alt(op, mask) => {
+                let s = self.shape(n.lanes[0], lanes, Arg::Any);
+                let every_other = matches!(*mask & 3, 1 | 2) && (0..lanes).all(|l| (mask >> l & 1 != 0) == (mask >> (l & 1) & 1 != 0));
+                if s.ty.is_float() && every_other && self.cost.feat.has(Feat::SSE3) && {
+                    // addsub subtracts on even lanes.
+                    (*op == Op::FSub) == (mask & 1 != 0)
+                } {
+                    self.cost.op(s) - self.scalar_cost(n)
+                } else {
+                    self.cost.op(s) + self.cost.op(Shape { op: *op, ..s }) + self.cost.blend(elt, lanes) - self.scalar_cost(n)
+                }
+            }
+        };
             // Scalars still wanted outside.
             if n.kind.is_bundle() && n.kind != Kind::Store {
                 for (l, &v) in n.lanes.iter().enumerate() {
@@ -954,7 +1217,6 @@ impl Slp<'_> {
                     }
                 }
             }
-        }
         total
     }
     fn scalar_cost(&self, n: &Node) -> i32 {
@@ -1067,7 +1329,11 @@ impl Slp<'_> {
 
     /// Emits the tree if it pays and can be scheduled. `extra`: cost of what is done with the root.
     fn finish(&mut self, extra: i32) -> bool {
-        if self.nodes.len() > MAX_NODES || self.tree_cost() + extra > -2 {
+        let cost = self.tree_cost() + extra;
+        if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
+            self.dump(cost);
+        }
+        if self.nodes.len() > MAX_NODES || cost > -2 {
             return false;
         }
         let mut blocks: Vec<Block> =
@@ -1083,6 +1349,13 @@ impl Slp<'_> {
         }
         self.emit(plans);
         true
+    }
+
+    fn dump(&self, cost: i32) {
+        eprintln!("  tree of {} nodes, {} lanes: {cost}", self.nodes.len(), self.nodes[0].lanes.len());
+        for (id, n) in self.nodes.iter().enumerate() {
+            eprintln!("    {id}: {:?} {:?}{:?} {:?}: {}", n.kind, self.f.op(n.lanes[0]), n.lanes.iter().map(|v| v.0).collect::<Vec<_>>(), n.ops, self.node_cost(id, n));
+        }
     }
 
     /// None: not a Load nor a Store.
@@ -1125,13 +1398,32 @@ impl Slp<'_> {
         yes
     }
 
+    /// Does bundle `n` take `id` as an operand, directly or through a shuffle?
+    fn reaches(&self, n: u32, id: u32) -> bool {
+        self.nodes[n as usize].ops.iter().any(|&o| {
+            let mut todo = vec![o];
+            while let Some(o) = todo.pop() {
+                if o == id {
+                    return true;
+                }
+                match self.nodes[o as usize].kind {
+                    Kind::Perm(x, _) => todo.push(x),
+                    Kind::Concat(x, y) => todo.extend([x, y]),
+                    _ => {}
+                }
+            }
+            false
+        })
+    }
+
     /// New order of the part of `b` between the first and the last member of its bundles, and the instruction that follows it.
     #[allow(clippy::type_complexity)]
     fn schedule(&mut self, b: Block) -> Option<(Vec<Item>, Val)> {
         self.number(b);
         let (mut lo, mut hi) = (Val::NONE, Val::NONE);
         for n in &self.nodes {
-            if !n.kind.is_bundle() || n.kind == Kind::Phi || self.f.block_of(n.lanes[0]) != b {
+            let here = n.kind.is_bundle() && n.kind != Kind::Phi || n.kind == Kind::Again;
+            if !here || self.f.block_of(n.lanes[0]) != b {
                 continue;
             }
             for &v in &n.lanes {
@@ -1229,6 +1521,42 @@ impl Slp<'_> {
             }
             v = self.f.next(v);
         }
+        // Loads made once more: groups of their own at the end, between the stores that each lane is between.
+        let again: Vec<u32> = (0..self.nodes.len() as u32)
+            .filter(|&id| self.nodes[id as usize].kind == Kind::Again && self.f.block_of(self.nodes[id as usize].lanes[0]) == b)
+            .collect();
+        for (k, &id) in again.iter().enumerate() {
+            let g = (len + k) as u32;
+            let lanes = self.nodes[id as usize].lanes.clone();
+            let ptr = self.f.inst(lanes[0]).va();
+            if self.f.block_of(ptr) == b && self.f.op(ptr) != Op::Phi && self.pos[ptr.ix()] >= base {
+                edges.push((group[(self.pos[ptr.ix()] - base) as usize], g));
+            }
+            for &(at, t, there) in memory.iter().filter(|m| m.1 != Touch::Read) {
+                let o = group[at as usize];
+                for &l in &lanes {
+                    pairs += 1;
+                    let place = self.place(l);
+                    let apart = t == Touch::Write && self.f.op(items[at as usize]) != Op::Call && !self.meet((l, place), (items[at as usize], there));
+                    if !apart {
+                        edges.push(if at < self.pos[l.ix()] - base { (o, g) } else { (g, o) });
+                    }
+                }
+                if pairs > MAX_PAIRS {
+                    return None;
+                }
+            }
+            for (user, n) in self.nodes.iter().enumerate() {
+                if n.kind.is_bundle() && n.kind != Kind::Phi && self.f.block_of(n.lanes[0]) == b && self.reaches(user as u32, id) {
+                    edges.push((g, group[(self.pos[n.lanes[0].ix()] - base) as usize]));
+                }
+            }
+            key.push(lanes.iter().map(|v| self.pos[v.ix()] - base).max().unwrap());
+            group.push(g);
+            bundle.push(id);
+        }
+        let real = len;
+        let len = len + again.len();
         // Topological order, as close to the current one as it can.
         edges.sort_unstable();
         edges.dedup();
@@ -1241,7 +1569,7 @@ impl Slp<'_> {
         for i in 0..len {
             start[i + 1] += start[i];
         }
-        let live = |i: usize| group[i] as usize == i && !self.inner.contains(&items[i]);
+        let live = |i: usize| i >= real || group[i] as usize == i && !self.inner.contains(&items[i]);
         let mut heap: BinaryHeap<Reverse<(u32, u32)>> =
             (0..len).filter(|&i| live(i) && waits[i] == 0).map(|i| Reverse((key[i], i as u32))).collect();
         let total = (0..len).filter(|&i| live(i)).count();
@@ -1312,7 +1640,7 @@ impl Slp<'_> {
     /// Right after a bundle: scalars for whoever still wants some.
     fn extracts(&mut self, id: u32, at: Val) {
         let (vec, lanes) = (self.nodes[id as usize].vec, self.nodes[id as usize].lanes.clone());
-        if self.nodes[id as usize].kind == Kind::Store {
+        if matches!(self.nodes[id as usize].kind, Kind::Store | Kind::Again) {
             return;
         }
         for (l, &v) in lanes.iter().enumerate() {
@@ -1338,7 +1666,7 @@ impl Slp<'_> {
             debug_assert!(n.vec.is_some());
             return n.vec;
         }
-        if n.vec.is_some() && (n.at == here || n.at.is_none()) {
+        if n.vec.is_some() && (n.at == here || n.at.is_none() || n.kind == Kind::Again) {
             return n.vec;
         }
         let (kind, lanes) = (n.kind.clone(), n.lanes.clone());
@@ -1354,6 +1682,12 @@ impl Slp<'_> {
                 let x = self.value(from, at);
                 self.shuffle(ty, x, x, &mask, at)
             }
+            // No shuffle at all, nothing to place.
+            Kind::Taken(a, _, mask) if mask.iter().enumerate().all(|(i, &l)| i as u32 == l) => {
+                home = Block::NONE;
+                a
+            }
+            Kind::Taken(a, b, mask) => self.shuffle(ty, a, b, &mask, at),
             Kind::Concat(lo, hi) => {
                 let (lo, hi) = (self.value(lo, at), self.value(hi, at));
                 let mask: Vec<u32> = (0..lanes.len() as u32).collect();
@@ -1436,7 +1770,7 @@ impl Slp<'_> {
         let mut flags = lanes.iter().fold(Fl(255), |fl, &v| Fl(fl.0 & self.f.inst(v).flags.0));
         let vec = |t: Ty| Ty::vec(n, t).unwrap();
         let i = match kind {
-            Kind::Load => {
+            Kind::Load | Kind::Again => {
                 let c = self.alias_of(&lanes);
                 let mem = Access::plain(first.mem().align);
                 let ptr = self.scalar(first.va());
@@ -1447,6 +1781,39 @@ impl Slp<'_> {
                 let mem = Access::plain(first.mem().align);
                 let ptr = self.scalar(first.vb());
                 Inst { c, ..Inst::store(args[0], ptr, mem) }
+            }
+            Kind::Every { ty, part, alias } => {
+                let by = part * first.ty.store_bytes();
+                let mut align = first.mem().align;
+                let mut ptr = self.scalar(first.va());
+                if by != 0 {
+                    align = align.min(by.trailing_zeros() as u8);
+                    ptr = self.insert(at, Inst::gep(ptr, Val::NONE, 0, -(by as i32)));
+                }
+                let mut wide = self.insert(at, Inst { c: alias, ..Inst::load(vec(ty), ptr, Access::plain(align)) });
+                if part != 0 {
+                    let k = self.f.iconst(ty, part as u64 * first.ty.bits() as u64);
+                    let k = const_vector(self.f, vec(ty), &vec![k; n as usize]);
+                    self.catch_up();
+                    wide = self.insert(at, Inst::bin(Op::LShr, vec(ty), wide, k));
+                }
+                self.raw.insert(id, wide);
+                Inst::un(Op::Trunc, vec(first.ty), wide)
+            }
+            // Out of the wide integers at once.
+            Kind::Same if first.op == Op::ZExt && self.raw.contains_key(&ops[0]) => {
+                let raw = self.raw[&ops[0]];
+                let (wide, from) = (self.f.ty(raw), self.f.ty(first.va()));
+                let k = self.f.iconst(wide.scalar(), (1u64 << from.bits()) - 1);
+                let k = const_vector(self.f, wide, &vec![k; n as usize]);
+                self.catch_up();
+                let low = self.insert(at, Inst::bin(Op::And, wide, raw, k));
+                flags = Fl::NONE;
+                match first.ty.bits().cmp(&wide.scalar().bits()) {
+                    std::cmp::Ordering::Less => Inst::un(Op::Trunc, vec(first.ty), low),
+                    std::cmp::Ordering::Greater => Inst::un(Op::ZExt, vec(first.ty), low),
+                    std::cmp::Ordering::Equal => Inst::un(Op::Freeze, wide, low),
+                }
             }
             Kind::SelectOne => Inst::new(Op::Select, vec(first.ty), self.scalar(first.va()).0, args[0].0, args[1].0),
             Kind::Alt(other, mask) => {

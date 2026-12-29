@@ -21,7 +21,7 @@ pub struct Search {
 }
 
 /// Bytes of the object this symbol or allocation is, when its size is known here.
-fn size_of(ctx: &Ctx, f: &Func, polys: &Polys, p: &Poly) -> Option<i64> {
+pub fn size_of(ctx: &Ctx, f: &Func, polys: &Polys, p: &Poly) -> Option<i64> {
     let base = crate::mem::base_atom(f, polys, p)?;
     match polys.kind(base) {
         Atom::Sym(s) => {
