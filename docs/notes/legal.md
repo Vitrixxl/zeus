@@ -31,6 +31,9 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. Dead code may be left. Tests
   undefined i64 fillers, so that they end where the ABI wants. half and bfloat are the low bits of an f32. What does not fit in the return registers becomes a
   hidden first pointer (SRET).
 - 128-bit atomics are inline assembly (`lock cmpxchg16b`).
+- **`sqrt` and `sqrtf` that may set errno** (a call to the declared function, without `nobuiltin`, not for size): `Sqrt`, then `fcmp uno r, r` and the call, marked
+  `nobuiltin`, in a block of its own (`call.rs`, `tests/ll/x64_sqrt_errno.ll`). New blocks appear: nothing computed from the CFG before legal holds after it.
+- **i64 vector multiplications** are one `pmuludq` when both factors fit in 32 bits, seen through casts, masks and shuffles (`vops.rs`: `zero32`, `even32`).
 
 ## For x64: right after legal with llc, wrong or refused through the whole of Zeus
 `. outils/env.sh; ZEUS=<path> cargo test -p zeus-legal --test differential` also runs every function through Zeus at -O0 and compares.

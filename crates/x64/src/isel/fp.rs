@@ -81,7 +81,20 @@ impl Isel<'_> {
         if self.fused(v, d)? {
             return Ok(());
         }
-        let op = match i.op {
+        // x + -y is x - y, x - -y is x + y.
+        let mut kind = i.op;
+        if matches!(kind, Op::FAdd | Op::FSub) {
+            let neg = |this: &Self, v: Val| (this.f.op(v) == Op::FNeg && this.single(v) && this.s.vmap[v.ix()].is_none()).then(|| this.f.inst(v).va());
+            if let Some(z) = neg(self, y) {
+                y = z;
+                kind = if kind == Op::FAdd { Op::FSub } else { Op::FAdd };
+            } else if kind == Op::FAdd
+                && let Some(z) = neg(self, x)
+            {
+                (x, y, kind) = (y, z, Op::FSub);
+            }
+        }
+        let op = match kind {
             Op::FAdd => pick(i.ty, [V::Addss, V::Addsd, V::Addps, V::Addpd]),
             Op::FSub => pick(i.ty, [V::Subss, V::Subsd, V::Subps, V::Subpd]),
             Op::FMul => pick(i.ty, [V::Mulss, V::Mulsd, V::Mulps, V::Mulpd]),
@@ -96,9 +109,9 @@ impl Isel<'_> {
                 return Ok(());
             }
         };
-        if i.op.is_commutative() && self.f.op(self.origin(x)).is_const() {
+        if kind.is_commutative() && self.f.op(self.origin(x)).is_const() {
             std::mem::swap(&mut x, &mut y);
-        } else if i.op.is_commutative() && self.vec_loaded(y).is_none() && self.vec_loaded(x).is_some() {
+        } else if kind.is_commutative() && self.vec_loaded(y).is_none() && self.vec_loaded(x).is_some() {
             std::mem::swap(&mut x, &mut y);
         }
         let a = self.reg(x)?;

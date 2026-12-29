@@ -1,5 +1,5 @@
 //! Signatures: parameters, calls, results.
-use crate::{Lg, Res, legal_sig, rt, shape};
+use crate::{Lg, Res, legal_sig, needs, rt, shape};
 use zeus_ir::*;
 
 /// Parameters to put together again: a stand-in for the old value, its type, the new parameters.
@@ -175,7 +175,31 @@ impl Lg<'_> {
         }
     }
 
+    /// `sqrt(x)`: the instruction, then the library for what gives no number, which may have to say so in `errno`.
+    fn root(&mut self, v: Val) {
+        let i = *self.f.inst(v);
+        let x = self.f.args(v)[0];
+        let r = self.intrin(Intrinsic::Sqrt, i.ty, &[x]);
+        let bad = self.emit(Inst { sub: FPred::Uno as u16, ..Inst::bin(Op::FCmp, Ty::I1, r, r) });
+        let (before, after) = self.split(v);
+        let slow = self.block_after(before);
+        // (Once in 65536: as rare as a weight can say.)
+        self.f.push(before, Inst { sub: 1, ..Inst::cond_br(bad, slow, after) });
+        let call = Inst { sub: i.sub | FnAttr::NOBUILTIN.0 as u16, ..i };
+        let c = self.f.push(slow, call);
+        self.f.push(slow, Inst::br(after));
+        self.f.set_count(slow, 0);
+        self.at = v;
+        let phi = self.f.phi(i.ty, &[(r, before), (c, slow)]);
+        let phi = self.emit(phi);
+        self.replace(v, phi);
+    }
+
     pub fn call(&mut self, v: Val) -> Res {
+        if needs::root(self.ctx, self.f, v) {
+            self.root(v);
+            return Ok(());
+        }
         let i = *self.f.inst(v);
         let old = SigId(i.c);
         let new = legal_sig(self.ctx, old, self.c)?;

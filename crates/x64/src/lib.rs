@@ -1,8 +1,9 @@
 //! x86-64 code generator: instruction selection, register allocation, emission.
 //!
-//! `isel` turns SSA into machine IR (`mir`) on virtual registers, `layout` orders the blocks, `live` computes live ranges, `spill`
-//! brings the register pressure under what the processor has, `color` chooses registers, `finish` adds the copies that are left and
+//! `isel` turns SSA into machine IR (`mir`) on virtual registers, `layout` orders the blocks, `reuse` drops comparisons whose answer is
+//! in the flags already, `chain` orders sums, `live` computes live ranges, `spill` brings the register pressure under what the processor has, `color` chooses registers, `finish` adds the copies that are left and
 //! `emit` lays out the frame and encodes.
+mod chain;
 mod check;
 mod color;
 mod dump;
@@ -13,6 +14,7 @@ mod layout;
 mod live;
 mod mir;
 mod peep;
+mod reuse;
 mod spill;
 mod wrap;
 
@@ -26,6 +28,8 @@ pub struct Scratch {
     m: mir::MFunc,
     isel: isel::Scratch,
     layout: layout::Layout,
+    reuse: reuse::Reuse,
+    chain: chain::Chain,
     live: live::Live,
     spill: spill::Spill,
     color: color::Color,
@@ -75,6 +79,12 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     isel::run(ctx, f, target, m, &mut s.isel, &mut s.asm, &dom, &loops, &freq)?;
     s.layout.run(m, s.isel.graph());
     isel::finish(m, &mut s.isel, &s.layout.order);
+    if s.isel.off & 512 == 0 {
+        s.reuse.run(m);
+    }
+    if s.isel.off & 1024 == 0 {
+        s.chain.run(m);
+    }
     if let Some(t) = &mut s.text {
         dump::machine(t, "selected", m, None);
     }
@@ -93,7 +103,6 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     l.budget(m, reserved, cost, frame.as_ref().map(|f| &f.0[..]));
     s.spill.active = false;
     if l.min_room[0] < 0 || l.min_room[1] < 0 {
-        spill::loop_room(m, l);
         s.spill.run(m, l)?;
         l.build(m, l.reserved, Some(&mut s.spill));
         if let Some(t) = &mut s.text {

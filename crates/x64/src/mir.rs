@@ -731,8 +731,6 @@ pub struct SymRef {
 #[derive(Copy, Clone, Debug)]
 pub struct MLoop {
     pub parent: u32,
-    /// Free registers of each class at the tightest point of the blocks that run at least as often as the loop is entered.
-    pub room: [i32; 2],
 }
 
 #[derive(Clone, Debug)]

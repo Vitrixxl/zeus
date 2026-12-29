@@ -12,6 +12,8 @@ pub struct Emit {
     forward: Vec<u32>,
     order: Vec<u32>,
     slot_blocks: Vec<Vec<u64>>,
+    /// By place in `order`: does the block deserve to start on a multiple of 16?
+    aligned: Vec<bool>,
 }
 
 /// Where things are, from rsp (or rbp when `fp`), once the frame is set up.
@@ -786,27 +788,37 @@ impl Emit {
         let mut size = 0i32;
         let mut mine = vec![0u64; words];
         self.slot_blocks.clear();
+        // Those that share a slot, one after the other.
+        let mut family: Vec<(u32, u32)> = (fin.home.iter().zip(0..)).filter(|x| fin.slots[*x.0 as usize]).map(|(&h, v)| (h, v)).collect();
+        family.sort_unstable();
         // The biggest first, so that nothing needs padding.
         for want in [5u8, 4, 3, 2] {
-            for v in 0..m.vregs.len() {
-                if !fin.slots[v] || m.vregs[v].size != want {
+            for all in family.chunk_by(|a, b| a.0 == b.0) {
+                let home = all[0].0 as usize;
+                if m.vregs[home].size != want {
                     continue;
                 }
                 mine.fill(0);
-                let def = l.def_block[v] as usize;
-                mine[def / 64] |= 1 << (def % 64);
-                // Phis are written at the end of the predecessors.
-                let bl = &m.blocks[def];
-                if m.phis[bl.phis.0 as usize..bl.phis.1 as usize].contains(&R::virt(v as u32)) {
-                    for &e in m.pred_edges(def) {
-                        let p = m.edges[e as usize].from as usize;
-                        mine[p / 64] |= 1 << (p % 64);
+                for &(_, v) in all {
+                    let v = v as usize;
+                    let def = l.def_block[v] as usize;
+                    if l.def_block[v] == NONE {
+                        continue;
                     }
-                }
-                if l.gnum[v] != NONE {
-                    for b in 0..m.blocks.len() {
-                        if l.is_live_in(b, v) {
-                            mine[b / 64] |= 1 << (b % 64);
+                    mine[def / 64] |= 1 << (def % 64);
+                    // Phis are written at the end of the predecessors.
+                    let bl = &m.blocks[def];
+                    if m.phis[bl.phis.0 as usize..bl.phis.1 as usize].contains(&R::virt(v as u32)) {
+                        for &e in m.pred_edges(def) {
+                            let p = m.edges[e as usize].from as usize;
+                            mine[p / 64] |= 1 << (p % 64);
+                        }
+                    }
+                    if l.gnum[v] != NONE {
+                        for b in 0..m.blocks.len() {
+                            if l.is_live_in(b, v) {
+                                mine[b / 64] |= 1 << (b % 64);
+                            }
                         }
                     }
                 }
@@ -824,7 +836,7 @@ impl Emit {
                     colors.len() - 1
                 });
                 self.slot_blocks[k].iter_mut().zip(&mine).for_each(|(a, b)| *a |= b);
-                self.slot_off[v] = colors[k].1;
+                self.slot_off[home] = colors[k].1;
             }
         }
         if fin.scratch_slot {
@@ -898,6 +910,7 @@ impl Emit {
         fin.duplicate_ends(m, &f.addr_taken, |b| wrap.as_ref().is_none_or(|w| w[b]), pushed as usize + (size != 0 && !red_zone) as usize);
         self.place(m, fin);
         fin.edge_to.iter_mut().for_each(|t| *t = self.forward[*t as usize]);
+        self.align(m, fin);
         let labels = a.labels(fin.blocks.len() as u32);
         let mut ir_labels: Vec<(u32, u32)> = (fin.blocks.iter().enumerate())
             .filter(|b| b.1.ir != NONE)
@@ -920,7 +933,7 @@ impl Emit {
         o.a.align_func(4);
         for (k, &b) in self.order.iter().enumerate() {
             let bl = fin.blocks[b as usize];
-            if k > 0 && bl.header && bl.freq > 1.0 {
+            if k > 0 && self.aligned[k] {
                 o.a.align_to(4, 15);
             }
             o.a.bind(o.label(b));
@@ -1001,6 +1014,41 @@ impl Emit {
             }
         }
         Ok(())
+    }
+
+    /// Aligns the blocks that hot jumps go back to, unless the padding would itself be run often: the block before falls through.
+    fn align(&mut self, m: &MFunc, fin: &Fin) {
+        let mut at = vec![NONE; fin.blocks.len()];
+        self.order.iter().zip(0..).for_each(|(&b, k)| at[b as usize] = k);
+        // How often control comes from further down, and from right above.
+        let mut ways = vec![(0f32, 0f32); self.order.len()];
+        let mut go = |k: u32, t: u32, f: f32, falls: bool| {
+            let t = at[self.forward[t as usize] as usize];
+            if t != NONE && t <= k {
+                ways[t as usize].0 += f;
+            } else if t == k + 1 && falls {
+                ways[t as usize].1 += f;
+            }
+        };
+        for (&b, k) in self.order.iter().zip(0..) {
+            let bl = &fin.blocks[b as usize];
+            match bl.term {
+                Term::End => {
+                    if (b as usize) < m.blocks.len() {
+                        for (n, e) in (m.blocks[b as usize].succs.0..).zip(m.succs(b as usize)) {
+                            go(k, fin.edge_to[n as usize], bl.freq * e.prob, false);
+                        }
+                    }
+                }
+                Term::Jmp | Term::Invoke => go(k, bl.to[0], bl.freq, true),
+                Term::If(_) | Term::IfOeq => {
+                    go(k, bl.to[0], bl.freq * bl.prob, true);
+                    go(k, bl.to[1], bl.freq * (1.0 - bl.prob), true);
+                }
+            }
+        }
+        self.aligned.clear();
+        self.aligned.extend(ways.iter().map(|&(back, fall)| back > 1.0 && fall <= 0.25 * back));
     }
 
     /// Final order: that of the machine blocks, those made for edges put where they cost the least, empty ones skipped.

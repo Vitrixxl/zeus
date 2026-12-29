@@ -21,6 +21,17 @@ pub struct Piece {
     pub reg: u8,
 }
 
+/// Two registers that would save a copy by being the same.
+#[derive(Copy, Clone)]
+struct Link {
+    v: u32,
+    /// The other one, virtual or physical, what the copy costs, and where both are read or written: `v` and the other one.
+    o: R,
+    w: f32,
+    at: u32,
+    there: u32,
+}
+
 struct Chunk {
     s: u32,
     e: u32,
@@ -39,9 +50,9 @@ pub struct Color {
     piece_at: Vec<(u32, u32)>,
     /// Vregs cut in pieces.
     pub split: Vec<u32>,
-    pairs: Vec<(u32, R, f32)>,
+    pairs: Vec<Link>,
     aff_at: Vec<u32>,
-    aff: Vec<(R, f32)>,
+    aff: Vec<Link>,
     /// Weight of the strongest link of each vreg.
     strongest: Vec<f32>,
     /// Fixed register each vreg would like, by itself or through the values it is linked to.
@@ -90,28 +101,30 @@ impl Color {
         self.saved |= 1 << reg & CALLEE_SAVED;
     }
 
-    fn affinities(&mut self, m: &MFunc) {
+    fn affinities(&mut self, m: &MFunc, l: &Live) {
         let nv = m.vregs.len();
         self.pairs.clear();
         let mut pairs = std::mem::take(&mut self.pairs);
-        let mut link = |a: R, b: R, w: f32| {
+        let mut link = |a: R, at: u32, b: R, there: u32, w: f32| {
             if a.is_v() && (b.is_v() || b.is_p()) {
-                pairs.push((a.v() as u32, b, w));
+                pairs.push(Link { v: a.v() as u32, o: b, w, at, there });
             }
             if b.is_v() && (a.is_v() || a.is_p()) {
-                pairs.push((b.v() as u32, a, w));
+                pairs.push(Link { v: b.v() as u32, o: a, w, at: there, there: at });
             }
         };
         for (b, bl) in m.blocks.iter().enumerate() {
             for e in m.succs(b) {
-                let (p0, p1) = m.blocks[e.to as usize].phis;
-                for (&p, &a) in m.phis[p0 as usize..p1 as usize].iter().zip(edge_args(m, e)) {
+                let to = &m.blocks[e.to as usize];
+                for (&p, &a) in m.phis[to.phis.0 as usize..to.phis.1 as usize].iter().zip(edge_args(m, e)) {
                     if p != a {
-                        link(p, a, bl.freq * e.prob);
+                        link(p, 2 * to.first, a, 2 * bl.end - 1, bl.freq * e.prob);
                     }
                 }
             }
-            for i in &m.insts[bl.first as usize..bl.end as usize] {
+            for n in bl.first..bl.end {
+                let i = &m.insts[n as usize];
+                let mut link = |d: R, a: R, w: f32| link(d, 2 * n + 1, a, 2 * n, w);
                 if i.op == O::PCOPY {
                     for p in m.pairs(i).chunks_exact(2) {
                         link(R(p[0]), R(p[1]), bl.freq);
@@ -122,9 +135,29 @@ impl Color {
                     link(i.d, i.base, 0.3 * bl.freq);
                 } else if i.tied(m.vex) {
                     let w = if i.lea_able() { 0.3 * bl.freq } else { bl.freq };
-                    link(i.d, i.a, w);
                     if i.b.is_v() && i.op.flags().has(OFl::COMM) {
-                        link(i.d, i.b, 0.9 * w);
+                        // Either operand will do, if it ends here: losing one costs nothing as long as the other is free.
+                        let short = |r: R| {
+                            r.is_v() && l.head[r.v()] != NONE && {
+                                let x = l.ranges[l.head[r.v()] as usize];
+                                x.next == NONE && x.s > 2 * bl.first && x.e < 2 * bl.end
+                            }
+                        };
+                        let ends = |r: R| !r.is_v() || l.ranges_of(r.v()).any(|x| x.e == 2 * n + 1);
+                        let (a, b) = match (ends(i.a), ends(i.b)) {
+                            // The one made for this, in this block, has nothing else to agree with.
+                            (true, true) => match (short(i.a), short(i.b)) {
+                                (true, false) => (0.6, 0.15),
+                                (false, true) => (0.15, 0.6),
+                                _ => (0.4, 0.35),
+                            },
+                            (false, true) => (0.1, 1.0),
+                            _ => (1.0, 0.1),
+                        };
+                        link(i.d, i.a, a * w);
+                        link(i.d, i.b, b * w);
+                    } else {
+                        link(i.d, i.a, w);
                     }
                     if i.op.is_vec() && i.op.shape() == Shape::Fma {
                         link(i.d, i.b, 0.9 * w);
@@ -138,29 +171,29 @@ impl Color {
         self.strongest.clear();
         self.strongest.resize(nv, 0.0);
         for p in &pairs {
-            self.aff_at[p.0 as usize + 2] += 1;
-            self.strongest[p.0 as usize] = self.strongest[p.0 as usize].max(p.2);
+            self.aff_at[p.v as usize + 2] += 1;
+            self.strongest[p.v as usize] = self.strongest[p.v as usize].max(p.w);
         }
         for i in 2..nv + 2 {
             self.aff_at[i] += self.aff_at[i - 1];
         }
         self.aff.clear();
-        self.aff.resize(pairs.len(), (R::NONE, 0.0));
+        self.aff.resize(pairs.len(), Link { v: 0, o: R::NONE, w: 0.0, at: 0, there: 0 });
         for p in &pairs {
-            let at = &mut self.aff_at[p.0 as usize + 1];
-            self.aff[*at as usize] = (p.1, p.2);
+            let at = &mut self.aff_at[p.v as usize + 1];
+            self.aff[*at as usize] = *p;
             *at += 1;
         }
         // Wishes travel along the links: a chain of two-address operations that ends in a shift count starts in rcx.
         self.wish.clear();
         self.wish.resize(nv, (NOWHERE, 0.0));
         for p in &pairs {
-            if p.1.is_p() && p.2 > self.wish[p.0 as usize].1 {
-                self.wish[p.0 as usize] = (p.1.0 as u8, p.2);
+            if p.o.is_p() && p.w > self.wish[p.v as usize].1 {
+                self.wish[p.v as usize] = (p.o.0 as u8, p.w);
             }
         }
         let mut pass = |k: usize| {
-            let (a, b, w) = pairs[k];
+            let Link { v: a, o: b, w, .. } = pairs[k];
             if b.is_v() {
                 let (r, x) = self.wish[b.v()];
                 let x = 0.9 * x.min(w);
@@ -175,26 +208,28 @@ impl Color {
         self.pairs = pairs;
     }
 
-    /// The best register of `free` for `v`.
-    fn choose(&self, m: &MFunc, l: &Live, v: usize, free: Mask, hot: f32) -> u8 {
+    /// The best register of `free` for `v`, or for the part of its life from `part.0` to `part.1`, cut from the rest, that knows more
+    /// (`near`: what each register would save).
+    fn choose(&self, m: &MFunc, l: &Live, v: usize, free: Mask, hot: f32, part: Option<(u32, u32)>, near: &[f32; 32]) -> u8 {
         if free.is_power_of_two() {
             return free.trailing_zeros() as u8;
         }
-        let mut score = [0f32; 32];
+        let mut score = *near;
         let (r, w) = self.wish[v];
         if r < 32 {
             score[r as usize] += 0.5 * w;
         }
         let mut ahead = 0;
-        let mut any = false;
-        for &(o, w) in &self.aff[self.aff_at[v] as usize..self.aff_at[v + 1] as usize] {
+        for &Link { o, w, at, there, .. } in &self.aff[self.aff_at[v] as usize..self.aff_at[v + 1] as usize] {
+            if part.is_some_and(|(s, e)| at < s || at >= e) {
+                continue;
+            }
             if o.is_p() {
                 score[o.0 as usize] += w;
-                any = true;
                 continue;
             }
             let u = o.v();
-            match self.loc[u] {
+            match if self.loc[u] == SPLIT { self.at(u, there).min(SPLIT) } else { self.loc[u] } {
                 SPLIT | SLOT => {}
                 NOWHERE => {
                     if ahead == 8 {
@@ -209,13 +244,13 @@ impl Color {
                             f &= f - 1;
                         }
                     }
-                    for &(p, pw) in
+                    for &Link { o: p, w: pw, there, .. } in
                         self.aff[self.aff_at[u] as usize..self.aff_at[u + 1] as usize].iter().take(8)
                     {
                         let r = if p.is_p() {
                             p.0 as u8
                         } else if p.v() != v {
-                            self.loc[p.v()]
+                            self.at(p.v(), there)
                         } else {
                             NOWHERE
                         };
@@ -223,15 +258,12 @@ impl Color {
                             score[r as usize] += 0.5 * pw.min(w);
                         }
                     }
-                    any = true;
-                }
+                    }
                 r => {
                     score[r as usize] += w;
-                    any = true;
-                }
+                    }
             }
         }
-        let _ = any;
         let mut best = (f32::NEG_INFINITY, 0);
         let mut f = free;
         while f != 0 {
@@ -255,7 +287,7 @@ impl Color {
 
     pub fn run(&mut self, m: &MFunc, l: &Live, saved_cost: f32) -> Result<(), String> {
         self.urgent.clear();
-        self.affinities(m);
+        self.affinities(m, l);
         // A value read by an instruction that also overwrites registers can be left without any: it then goes first.
         loop {
             self.stuck = NONE;
@@ -369,15 +401,25 @@ impl Color {
         if free == 0 {
             return self.cut(m, l, v);
         }
-        let reg = self.choose(m, l, v, free, hot);
+        let reg = self.choose(m, l, v, free, hot, None, &[0.0; 32]);
         self.take(l, v, reg);
+        self.spread(m, l, v);
+        Ok(())
+    }
+
+    /// Gives the values linked to `v` the register it has where they meet, if they can take it for their whole life.
+    fn spread(&mut self, m: &MFunc, l: &Live, v: usize) {
         self.grow.clear();
         self.grow.push(v as u32);
         while let Some(v) = self.grow.pop() {
             let v = v as usize;
             for k in self.aff_at[v]..self.aff_at[v + 1] {
-                let (o, w) = self.aff[k as usize];
-                if !o.is_v() || self.loc[o.v()] != NOWHERE || w < 0.5 * self.strongest[o.v()] || l.head[o.v()] == NONE {
+                let Link { o, w, at, .. } = self.aff[k as usize];
+                if !o.is_v() || self.loc[o.v()] != NOWHERE || w < 0.6 * self.strongest[o.v()] || l.head[o.v()] == NONE {
+                    continue;
+                }
+                let reg = self.at(v, at);
+                if reg >= 32 {
                     continue;
                 }
                 if m.vregs[o.v()].xmm == (reg >= 16) && self.used(l, o.v()) >> reg & 1 == 0 {
@@ -386,7 +428,6 @@ impl Color {
                 }
             }
         }
-        Ok(())
     }
 
     /// Cuts the life of `v` in pieces that each find a register.
@@ -489,7 +530,29 @@ impl Color {
                 }
             }
             let hot = chunks[start..end].iter().fold(0f32, |a, c| a.max(c.freq));
-            let reg = self.choose(m, l, v, mask, hot);
+            // What the pieces already placed hold where control comes in or goes out.
+            let mut near = [0f32; 32];
+            for c in &chunks[start..end] {
+                let bl = &m.blocks[c.block as usize];
+                let mut add = |p: u32, w: f32| {
+                    let ps = &self.pieces[first as usize..];
+                    let k = ps.partition_point(|x| x.s <= p);
+                    if k > 0 && ps[k - 1].e > p && ps[k - 1].reg < 32 {
+                        near[ps[k - 1].reg as usize] += w;
+                    }
+                };
+                if c.s == 2 * bl.first && l.def_block[v] != c.block {
+                    for &e in m.pred_edges(c.block as usize) {
+                        let e = &m.edges[e as usize];
+                        let from = &m.blocks[e.from as usize];
+                        add(2 * from.end - 1, from.freq * e.prob);
+                    }
+                }
+                if c.e == 2 * bl.end {
+                    m.succs(c.block as usize).iter().for_each(|e| add(2 * m.blocks[e.to as usize].first, bl.freq * e.prob));
+                }
+            }
+            let reg = self.choose(m, l, v, mask, hot, Some((chunks[start].s, chunks[end - 1].e)), &near);
             for c in &chunks[start..end] {
                 self.occ[c.s as usize..c.e as usize].iter_mut().for_each(|o| *o |= 1 << reg);
                 match self.pieces[first as usize..].last_mut() {
@@ -504,6 +567,7 @@ impl Color {
         self.loc[v] = SPLIT;
         self.split.push(v as u32);
         self.chunks = chunks;
+        self.spread(m, l, v);
         Ok(())
     }
 

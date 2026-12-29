@@ -84,7 +84,8 @@ pub struct Scratch {
     /// Places of x86_fp80 values: by value (or aggregate) and field.
     x87: Map<(u32, u32), i32>,
     /// Optimizations turned off, to find a bug: 1 loads read in place, 2 read-modify-write, 4 indices in addresses, 8 late steps,
-    /// 16 offsets in addresses, 32 constants before loops, 64 known bits, 128 tail calls, 256 split conditions.
+    /// 16 offsets in addresses, 32 constants before loops, 64 known bits, 128 tail calls, 256 split conditions,
+    /// 512 flags left by an instruction above (`reuse.rs`), 1024 order of sums (`chain.rs`).
     pub off: u32,
     pub cfg: Cfg,
 }
@@ -314,7 +315,7 @@ impl<'a> Isel<'a> {
             self.s.phi_at[b.ix()] = (start, self.s.phi_vals.len() as u32);
         }
         for l in &self.loops.loops {
-            self.m.loops.push(MLoop { parent: l.parent, room: [16; 2] });
+            self.m.loops.push(MLoop { parent: l.parent });
         }
         self.arguments()
     }

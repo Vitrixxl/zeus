@@ -8,10 +8,6 @@ use zeus_obj::{Size, V, vec::VFl};
 const DEAD: u32 = u32::MAX;
 /// Distance to a use that is never met.
 const FAR: f32 = 1_000_000.0;
-/// Values met later than this are not used by the loop they cross, when it has registers to spare...
-const NOT_IN_LOOP: f32 = 0.6 * FAR;
-/// ... and when it has not: a value that some turns do without is better brought back where it is used than at every turn.
-const NOT_EVERY_TURN: f32 = 0.15 * FAR;
 
 #[derive(Copy, Clone)]
 struct Edit {
@@ -60,12 +56,31 @@ pub struct Spill {
     pub in_slot: Vec<bool>,
     /// Phis that only exist in their slot at the start of their block.
     pub mem_phi: Vec<bool>,
+    /// The vreg that names the slot of each one: those that phis join share it when no two of them are ever alive together, so that
+    /// a value that only passes through a phi can stay where it is.
+    pub home: Vec<u32>,
     /// Stores to do on edges: (edge, vreg), sorted.
     pub edge_stores: Vec<(u32, u32)>,
     cand: Vec<(f32, u32)>,
     has: Vec<f32>,
+    phi_has: Vec<(f32, f32)>,
+    /// Last edge looked at whose source had this value in a register.
+    here: Vec<u32>,
+    step: u32,
+    /// Number of calls of `scan`.
+    scans: u32,
     out: Vec<MInst>,
     lazy: Vec<bool>,
+    /// Phis that the edges put in a register and in their slot.
+    pub both: Vec<bool>,
+    /// `dist` and `phi_dist` as seen within one turn of each loop: far when the header comes first.
+    turn: Vec<f32>,
+    phi_turn: Vec<f32>,
+    /// What each loop header keeps in registers, chosen before the walk.
+    kept: Lists,
+    crowd: Vec<[f32; 17]>,
+    /// Block and rank of each phi, by vreg.
+    place: Vec<(u32, u32)>,
     pub active: bool,
 }
 
@@ -105,32 +120,6 @@ impl Lists {
     }
 }
 
-/// Fills in the free registers of each loop, from those of its blocks.
-pub fn loop_room(m: &mut MFunc, l: &Live) {
-    // How often each loop is entered.
-    let mut enter = vec![0f32; m.loops.len()];
-    for (b, bl) in m.blocks.iter().enumerate() {
-        if !bl.header {
-            continue;
-        }
-        for &e in m.pred_edges(b) {
-            let e = &m.edges[e as usize];
-            if !inside(m, m.blocks[e.from as usize].lp, bl.lp) {
-                enter[bl.lp as usize] += e.prob * m.blocks[e.from as usize].freq;
-            }
-        }
-    }
-    for b in 0..m.blocks.len() {
-        let mut k = m.blocks[b].lp;
-        while k != NONE {
-            if m.blocks[b].freq >= enter[k as usize] {
-                let r = &mut m.loops[k as usize].room;
-                *r = [r[0].min(l.room[b][0]), r[1].min(l.room[b][1])];
-            }
-            k = m.loops[k as usize].parent;
-        }
-    }
-}
 fn inside(m: &MFunc, mut l: u32, outer: u32) -> bool {
     while l != NONE && l != outer {
         l = m.loops[l as usize].parent;
@@ -189,6 +178,18 @@ impl Spill {
         self.edge_stores.clear();
         self.has.clear();
         self.has.resize(nv, 0.0);
+        self.here.clear();
+        self.here.resize(nv, 0);
+        self.step = 0;
+        self.scans = 0;
+        self.kept.reset(m.blocks.len());
+        self.place.clear();
+        self.place.resize(nv, (NONE, 0));
+        for (b, bl) in m.blocks.iter().enumerate() {
+            for (p, k) in m.phis[bl.phis.0 as usize..bl.phis.1 as usize].iter().zip(0..) {
+                self.place[p.v()] = (b as u32, k);
+            }
+        }
         self.w[0].clear();
         self.w[1].clear();
     }
@@ -197,11 +198,13 @@ impl Spill {
     fn scan(&mut self, m: &MFunc, l: &Live, b: usize) {
         let bl = &m.blocks[b];
         let len = bl.end - bl.first;
-        let tag = b as u32;
+        self.scans += 1;
+        let tag = self.scans;
         let mut list = std::mem::take(&mut self.cand);
         list.clear();
         for e in m.succs(b) {
             let mut k = self.dist_at[e.to as usize] as usize;
+            let back = l.order[e.to as usize] <= l.order[b];
             for (w, &x) in l.row(e.to as usize).iter().enumerate() {
                 let mut x = x;
                 while x != 0 {
@@ -212,13 +215,15 @@ impl Spill {
                         self.acc[v as usize] = (0.0, 0.0);
                         list.push((0.0, v));
                     }
+                    let d = if back { self.at_header(e.to, v) } else { self.dist[k] };
                     let a = &mut self.acc[v as usize];
-                    a.0 += e.prob * self.dist[k];
+                    a.0 += e.prob * d;
                     a.1 += e.prob;
                     k += 1;
                 }
             }
-            for a in edge_args(m, e) {
+            // The input of a phi is used when the phi is.
+            for (n, a) in (m.blocks[e.to as usize].phis.0..).zip(edge_args(m, e)) {
                 if a.is_v() {
                     let v = a.v();
                     if self.stamp[v] != tag {
@@ -226,6 +231,8 @@ impl Spill {
                         self.acc[v] = (0.0, 0.0);
                         list.push((0.0, v as u32));
                     }
+                    let d = if back { self.at_header(e.to, m.phis[n as usize].v() as u32) } else { self.phi_dist[n as usize].min(FAR) };
+                    self.acc[v].0 += e.prob * d;
                     self.acc[v].1 += e.prob;
                 }
             }
@@ -289,73 +296,362 @@ impl Spill {
         }
     }
 
-    /// Values in registers at the start of a block, given what its predecessors leave.
-    fn choose_entry(&mut self, m: &MFunc, l: &Live, b: usize) {
-        let bl = &m.blocks[b];
-        let mut cand = std::mem::take(&mut self.cand);
-        // What the predecessors already walked have, by frequency.
-        let mut total = 0.0;
-        for &e in m.pred_edges(b) {
+    /// Distance of a value at the end of a turn: none if the header wants it in a register, for ever if not (or not decided yet).
+    fn at_header(&self, h: u32, v: u32) -> f32 {
+        if self.kept.of(h as usize).contains(&v) { 0.0 } else { FAR }
+    }
+
+    /// By number of values kept in registers through the loop of header `h`: the share of turns on which one of them loses its
+    /// register, `all` values wanting one.
+    fn crowds(&mut self, m: &MFunc, l: &Live, h: usize, x: usize, all: usize) -> [f32; 17] {
+        let lp = m.blocks[h].lp;
+        let first = l.order[h] as usize;
+        for &b in l.rpo[first..].iter().rev() {
+            let b = b as usize;
+            if !inside(m, m.blocks[b].lp, lp) {
+                continue;
+            }
+            let mut r = [0f32; 17];
+            let mut total = 0.0;
+            for e in m.succs(b) {
+                let to = e.to as usize;
+                if l.order[to] <= l.order[b] && to != h {
+                    // Another turn of a loop inside: only what follows it matters.
+                    continue;
+                }
+                total += e.prob;
+                if to != h && inside(m, m.blocks[to].lp, lp) {
+                    r.iter_mut().zip(&self.crowd[to]).for_each(|(r, c)| *r += e.prob * c);
+                }
+            }
+            if total > 0.0 {
+                r.iter_mut().for_each(|r| *r /= total);
+            }
+            let fits = (all as i32 + l.room[b][x]).clamp(0, 16) as usize;
+            r[fits + 1..].fill(1.0);
+            self.crowd[b] = r;
+        }
+        self.crowd[h]
+    }
+
+    /// Share of the ways to `a` on which it is not the value `p`: phis that only pass it on do not count as changes.
+    fn changes(&self, m: &MFunc, p: R, a: R, depth: u32) -> f32 {
+        if a == p || a.is_none() {
+            return 0.0;
+        }
+        let (b, k) = if a.is_v() { self.place[a.v()] } else { (NONE, 0) };
+        if depth == 0 || b == NONE || m.blocks[b as usize].header {
+            return 1.0;
+        }
+        let (mut all, mut other) = (1e-9, 0.0);
+        for &e in m.pred_edges(b as usize) {
             let e = &m.edges[e as usize];
+            let f = e.prob * m.blocks[e.from as usize].freq;
+            all += f;
+            other += f * self.changes(m, p, m.args[(e.args + k) as usize], depth - 1);
+        }
+        other / all
+    }
+
+    /// Chooses what each loop header keeps in registers: a value that few turns use and that many turns would take the register of is
+    /// better read from memory where it is used, and written there by the turns that change it.
+    fn headers(&mut self, m: &MFunc, l: &Live) {
+        std::mem::swap(&mut self.turn, &mut self.dist);
+        self.dist.clear();
+        self.dist.resize(self.turn.len(), FAR);
+        self.phi_turn.clear();
+        self.phi_turn.extend_from_slice(&self.phi_dist);
+        self.phi_dist.fill(FAR);
+        self.crowd.clear();
+        self.crowd.resize(m.blocks.len(), [0.0; 17]);
+        let mut cand = std::mem::take(&mut self.cand);
+        for &b in &l.rpo {
+            let b = b as usize;
+            let bl = &m.blocks[b];
+            if !bl.header {
+                continue;
+            }
+            let mut keep: Vec<u32> = Vec::new();
+            for x in 0..2 {
+                cand.clear();
+                for p in bl.phis.0..bl.phis.1 {
+                    let v = m.phis[p as usize].v() as u32;
+                    let d = self.phi_turn[p as usize];
+                    if class(m, v) == x && d.is_finite() {
+                        cand.push((d, v));
+                    }
+                }
+                let mut n = self.dist_at[b] as usize;
+                for (w, &bits) in l.row(b).iter().enumerate() {
+                    let mut bits = bits;
+                    while bits != 0 {
+                        let v = l.globals[w * 64 + bits.trailing_zeros() as usize];
+                        bits &= bits - 1;
+                        if class(m, v) == x {
+                            cand.push((self.turn[n], v));
+                        }
+                        n += 1;
+                    }
+                }
+                cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let crowd = self.crowds(m, l, b, x, cand.len());
+                let most = 16 - count(l.fixed[2 * bl.first as usize], x);
+                for (k, &(d, v)) in cand.iter().take(most).enumerate() {
+                    // Brought back by the turns that take its register, and stored if it changed, against brought back by those that use
+                    // it, and stored by those that change it. When all is equal, one that stays the same gains nothing in a register.
+                    let mut change = 0.0;
+                    if self.place[v as usize].0 == b as u32 && crowd[k + 1] > 0.0 {
+                        for &e in m.pred_edges(b) {
+                            let e = &m.edges[e as usize];
+                            if l.order[e.from as usize] >= l.order[b] {
+                                let a = m.args[(e.args + self.place[v as usize].1) as usize];
+                                change += e.prob * m.blocks[e.from as usize].freq / bl.freq * self.changes(m, R::virt(v), a, 3);
+                            }
+                        }
+                    }
+                    let (used, change) = (1.0 - d / FAR, change.min(1.0));
+                    if used + change < (1.02 - 0.04 * change) * crowd[k + 1] * (1.0 + change) {
+                        continue;
+                    }
+                    keep.push(v);
+                }
+            }
+            self.kept.set(b, keep.into_iter());
+        }
+        self.cand = cand;
+    }
+
+    /// Gives one slot to the values that phis join.
+    fn homes(&mut self, m: &MFunc, l: &Live) {
+        let nv = m.vregs.len();
+        self.home.clear();
+        self.home.extend(0..nv as u32);
+        // (There, a slot must keep the same value all along.)
+        if m.setjmp || m.phis.is_empty() {
+            return;
+        }
+        // The phis each value goes in, and where each phi is.
+        let mut at = vec![0u32; nv + 2];
+        let mut into: Vec<(u32, u32)> = Vec::new();
+        for b in 0..m.blocks.len() {
+            for e in m.succs(b) {
+                let p0 = m.blocks[e.to as usize].phis.0;
+                into.extend((p0..).zip(edge_args(m, e)).filter(|x| x.1.is_v()).map(|(p, a)| (a.v() as u32, m.phis[p as usize].v() as u32)));
+            }
+        }
+        into.sort_unstable();
+        into.dedup();
+        into.iter().for_each(|x| at[x.0 as usize + 1] += 1);
+        for k in 1..nv + 2 {
+            at[k] += at[k - 1];
+        }
+        let mut hot: Vec<(u32, u32)> = Vec::with_capacity(m.phis.len());
+        for bl in &m.blocks {
+            hot.extend(m.phis[bl.phis.0 as usize..bl.phis.1 as usize].iter().map(|p| (!bl.freq.to_bits(), p.v() as u32)));
+        }
+        hot.sort_unstable();
+        // Points where a member of the family being built is alive.
+        let mut busy = vec![0u64; (2 * m.insts.len()).div_ceil(64) + 1];
+        let mask = |s: u32, e: u32, w: u32| -> u64 {
+            let (a, b) = (s.max(64 * w) - 64 * w, e.min(64 * w + 64) - 64 * w);
+            (u64::MAX >> (64 - (b - a))) << a
+        };
+        let words = |s: u32, e: u32| s / 64..(e - 1) / 64 + 1;
+        let mut taken = vec![false; nv];
+        let mut family: Vec<u32> = Vec::new();
+        for &(_, p) in &hot {
+            if taken[p as usize] || m.vregs[p as usize].remat != 0 || l.head[p as usize] == NONE {
+                continue;
+            }
+            family.clear();
+            family.push(p);
+            taken[p as usize] = true;
+            let mut k = 0;
+            while k < family.len() {
+                let v = family[k] as usize;
+                k += 1;
+                for r in l.ranges_of(v) {
+                    words(r.s, r.e).for_each(|w| busy[w as usize] |= mask(r.s, r.e, w));
+                }
+                let mut join = |o: usize, family: &mut Vec<u32>| {
+                    let (a, b) = (&m.vregs[o], &m.vregs[p as usize]);
+                    if taken[o] || (a.xmm, a.size, a.remat) != (b.xmm, b.size, 0) || l.head[o] == NONE {
+                        return;
+                    }
+                    if l.ranges_of(o).any(|r| words(r.s, r.e).any(|w| busy[w as usize] & mask(r.s, r.e, w) != 0)) {
+                        return;
+                    }
+                    taken[o] = true;
+                    self.home[o] = p;
+                    for r in l.ranges_of(o) {
+                        words(r.s, r.e).for_each(|w| busy[w as usize] |= mask(r.s, r.e, w));
+                    }
+                    family.push(o as u32);
+                };
+                for &(_, o) in &into[at[v] as usize..at[v + 1] as usize] {
+                    join(o as usize, &mut family);
+                }
+                let (b, n) = self.place[v];
+                if b != NONE {
+                    for &e in m.pred_edges(b as usize) {
+                        let a = m.args[(m.edges[e as usize].args + n) as usize];
+                        if a.is_v() {
+                            join(a.v(), &mut family);
+                        }
+                    }
+                }
+            }
+            for &v in &family {
+                for r in l.ranges_of(v as usize) {
+                    words(r.s, r.e).for_each(|w| busy[w as usize] = 0);
+                }
+            }
+        }
+    }
+    /// Is the slot of `v` up to date wherever `v` is alive?
+    pub fn stored(&self, v: usize) -> bool {
+        self.mem_phi[v] || self.in_slot[v] && !self.lazy[v]
+    }
+
+    /// Phis in a register whose slot is also read: their inputs are often in it already, so only the edges that bring something else
+    /// write it, if that is the cheapest.
+    fn both_ways(&mut self, m: &MFunc) {
+        self.both.clear();
+        self.both.resize(m.vregs.len(), false);
+        let phis = |b: usize| m.phis[m.blocks[b].phis.0 as usize..m.blocks[b].phis.1 as usize].iter().map(|p| p.v());
+        let mut some = false;
+        for b in 0..m.blocks.len() {
+            for p in phis(b) {
+                self.both[p] = self.in_slot[p] && !self.mem_phi[p];
+                some |= self.both[p];
+            }
+        }
+        // All of them to start with, less those that turn out to cost more: each one that leaves can take others with it.
+        while some {
+            some = false;
+            for (b, bl) in m.blocks.iter().enumerate() {
+                for (k, p) in phis(b).enumerate() {
+                    if !self.both[p] {
+                        continue;
+                    }
+                    let mut cost = 0.0;
+                    for &e in m.pred_edges(b) {
+                        let e = &m.edges[e as usize];
+                        let a = m.args[e.args as usize + k];
+                        let there = a.is_v() && self.home[a.v()] == self.home[p] && (self.both[a.v()] || self.stored(a.v()));
+                        if a.is_some() && !there {
+                            // (An edge that needs a block of its own costs a jump too.)
+                            let alone = if m.succs(e.from as usize).len() > 1 { 1.3 } else { 1.0 };
+                            cost += alone * e.prob * m.blocks[e.from as usize].freq;
+                        }
+                    }
+                    if cost > 0.9 * bl.freq.min(self.evict_cost[p]) {
+                        self.both[p] = false;
+                        some = true;
+                    }
+                }
+            }
+        }
+        for b in 0..m.blocks.len() {
+            for p in phis(b) {
+                self.lazy[p] &= !self.both[p];
+            }
+        }
+    }
+
+    /// Values in registers at the start of a block, given what its predecessors leave. True if a loop header keeps less than planned.
+    fn choose_entry(&mut self, m: &MFunc, l: &Live, b: usize) -> bool {
+        let mut less = false;
+        let bl = &m.blocks[b];
+        // What the predecessors already walked have, by frequency: values that go through, then inputs of the phis (and those of
+        // them that memory has not).
+        let mut total = 0.0;
+        let (p0, p1) = bl.phis;
+        self.phi_has.clear();
+        self.phi_has.resize((p1 - p0) as usize, (0.0, 0.0));
+        for &n in m.pred_edges(b) {
+            let e = &m.edges[n as usize];
             if l.order[e.from as usize] >= l.order[b] {
                 continue;
             }
             let f = (e.prob * m.blocks[e.from as usize].freq).max(1e-9);
             total += f;
+            self.step += 1;
             for i in self.exit.at[e.from as usize].0..self.exit.at[e.from as usize].1 {
-                self.has[self.exit.all[i as usize] as usize] += f;
+                let v = self.exit.all[i as usize] as usize;
+                self.has[v] += f;
+                self.here[v] = self.step;
             }
-        }
-        let k: [usize; 2] = std::array::from_fn(|x| 16 - count(l.fixed[2 * bl.first as usize], x));
-        let mut chosen: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
-        for x in 0..2 {
-            cand.clear();
-            let tight = bl.header && m.loops[bl.lp as usize].room[x] < 0;
-            let used = if tight { NOT_EVERY_TURN } else { NOT_IN_LOOP };
-            // Phis first: they are defined here.
-            for p in bl.phis.0..bl.phis.1 {
-                let v = m.phis[p as usize].v() as u32;
-                let d = self.phi_dist[p as usize];
-                if class(m, v) == x && d.is_finite() {
-                    cand.push((d, v));
+            for ((h, a), p) in self.phi_has.iter_mut().zip(edge_args(m, e)).zip(&m.phis[p0 as usize..p1 as usize]) {
+                if !a.is_v() || m.vregs[a.v()].remat != 0 {
+                    h.0 += f;
+                } else if self.here[a.v()] == self.step {
+                    h.0 += f;
+                    h.1 += if self.mem_phi[a.v()] && self.home[a.v()] == self.home[p.v()] { 0.0 } else { f };
                 }
             }
-            let mut crossing = 0;
+        }
+        // Chances that a value is read before its register goes to another one.
+        let used = |d: f32| 1.0 - (d / FAR).min(1.0);
+        let mut chosen: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        if bl.header {
+            for &v in self.kept.of(b) {
+                chosen[class(m, v)].push(v);
+            }
+            // Hardly used in there, and not in a register before: it stays where it is.
             let mut n = self.dist_at[b] as usize;
             for (w, &bits) in l.row(b).iter().enumerate() {
                 let mut bits = bits;
                 while bits != 0 {
                     let v = l.globals[w * 64 + bits.trailing_zeros() as usize];
                     bits &= bits - 1;
-                    let d = self.dist[n];
-                    n += 1;
-                    if class(m, v) != x {
-                        continue;
+                    if self.turn[n] > 0.5 * FAR && self.has[v as usize] < 0.5 * total {
+                        let c = &mut chosen[class(m, v)];
+                        let n = c.len();
+                        c.retain(|&c| c != v);
+                        less |= c.len() != n;
                     }
-                    let has = self.has[v as usize];
-                    if bl.header {
-                        if d < used {
-                            cand.push((d, v));
-                        } else {
-                            crossing += 1;
-                            if has >= 0.5 * total {
-                                cand.push((d + FAR, v));
-                            }
-                        }
-                    } else if has >= 0.999 * total || has >= 0.5 * total && d < 0.9 * FAR {
+                    n += 1;
+                }
+            }
+        } else {
+            let mut cand = std::mem::take(&mut self.cand);
+            for x in 0..2 {
+                cand.clear();
+                // Phis first: they are defined here.
+                for (p, h) in (p0..p1).zip(&self.phi_has) {
+                    let v = m.phis[p as usize].v() as u32;
+                    let d = self.phi_dist[p as usize];
+                    // In a register, some paths have to bring it back, and it will be stored later if nothing reads it first; in memory,
+                    // some paths have to store it, and it will be brought back later if something does.
+                    let (share, store) = (h.0 / total, h.1 / total);
+                    let worth = d.is_finite() && 1.0 - share + 1.0 - used(d) <= store + used(d) + 0.001;
+                    if class(m, v) == x && worth {
                         cand.push((d, v));
                     }
                 }
+                let mut n = self.dist_at[b] as usize;
+                for (w, &bits) in l.row(b).iter().enumerate() {
+                    let mut bits = bits;
+                    while bits != 0 {
+                        let v = l.globals[w * 64 + bits.trailing_zeros() as usize];
+                        bits &= bits - 1;
+                        let d = self.dist[n];
+                        n += 1;
+                        if class(m, v) == x && self.has[v as usize] > 0.0 {
+                            let share = self.has[v as usize] / total;
+                            // (Its slot, if it needs one, is written once for all.)
+                            if share >= 0.999 || 1.0 - share < 0.95 * used(d) {
+                                cand.push((d, v));
+                            }
+                        }
+                    }
+                }
+                cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let most = 16 - count(l.fixed[2 * bl.first as usize], x);
+                chosen[x].extend(cand.iter().take(most).map(|c| c.1));
             }
-            cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let mut keep = k[x];
-            if bl.header {
-                // Values that cross the loop unused only stay if they never cost a reload in it.
-                let allowed = (crossing + m.loops[bl.lp as usize].room[x].min(0)).max(0) as usize;
-                let used = cand.iter().take_while(|c| c.0 < FAR).count();
-                keep = keep.min(used + allowed);
-            }
-            chosen[x].extend(cand.iter().take(keep).map(|c| c.1));
+            self.cand = cand;
         }
         for &e in m.pred_edges(b) {
             let from = m.edges[e as usize].from as usize;
@@ -363,7 +659,6 @@ impl Spill {
                 self.has[self.exit.all[i as usize] as usize] = 0.0;
             }
         }
-        self.cand = cand;
         for x in 0..2 {
             for v in self.w[x].drain(..) {
                 self.inw[v as usize] = false;
@@ -381,6 +676,7 @@ impl Spill {
                 self.clean[v] = b as u32;
             }
         }
+        less
     }
 
     /// Drops the value of class `x` needed last, not one of `pinned`.
@@ -556,19 +852,29 @@ impl Spill {
     /// Everything: fills `entry` and `exit`, rewrites the instructions with stores and reloads.
     pub fn run(&mut self, m: &mut MFunc, l: &Live) -> Result<(), String> {
         self.begin(m, l);
-        // Distances: a second round sees what the first one found around the loops.
+        // Distances: within one turn of each loop, which tells what its header keeps, then for good.
         let rounds = if m.loops.is_empty() { 1 } else { 2 };
         for r in 0..rounds {
             if r > 0 {
-                self.stamp.fill(NONE);
+                self.headers(m, l);
             }
             for &b in l.rpo.iter().rev() {
                 self.scan(m, l, b as usize);
             }
         }
+        self.homes(m, l);
         for &b in &l.rpo {
             let b = b as usize;
-            self.choose_entry(m, l, b);
+            if self.choose_entry(m, l, b) {
+                // What comes back from the end of each turn is not what it was: the distances inside change.
+                let kept = self.w.concat();
+                self.kept.set(b, kept.into_iter());
+                for &c in l.rpo[l.order[b] as usize + 1..].iter().rev() {
+                    if inside(m, m.blocks[c as usize].lp, m.blocks[b].lp) {
+                        self.scan(m, l, c as usize);
+                    }
+                }
+            }
             let w: Vec<u32> = self.w.iter().flatten().copied().collect();
             self.entry.set(b, w.into_iter());
             self.walk(m, l, b)?;
@@ -625,6 +931,7 @@ impl Spill {
                 self.lazy[v] = self.evict_cost[v] < 0.9 * def;
             }
         }
+        self.both_ways(m);
         for n in 0..self.evicts.len() {
             let e = self.evicts[n];
             if !self.lazy[e.v as usize] || !self.in_slot[e.v as usize] {
@@ -640,7 +947,7 @@ impl Spill {
         // The others right after their definition.
         for bl in &m.blocks {
             for &p in &m.phis[bl.phis.0 as usize..bl.phis.1 as usize] {
-                if self.in_slot[p.v()] && !self.lazy[p.v()] && !self.mem_phi[p.v()] {
+                if self.in_slot[p.v()] && !self.lazy[p.v()] && !self.mem_phi[p.v()] && !self.both[p.v()] {
                     self.edits.push(Edit { at: bl.first, kind: 1, v: p.v() as u32 });
                 }
             }

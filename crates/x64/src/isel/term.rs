@@ -181,9 +181,13 @@ impl Isel<'_> {
                     self.m.args.extend_from_slice(&args);
                     out.push((self.door(t, freq * p, at), p, 0));
                 }
-                let r = self.reg(inputs[0][0])?;
-                // (The block made for the general case is not reached.)
-                self.emit(MInst::new(O::JMPR, Size::Q).a(r));
+                match self.foldable_load(inputs[0][0], 8) {
+                    Some(m) => self.emit(MInst::new(O::JMPR, Size::Q).mem(m)),
+                    None => {
+                        let r = self.reg(inputs[0][0])?;
+                        self.emit(MInst::new(O::JMPR, Size::Q).a(r));
+                    }
+                }
                 self.end(self.cur, Term::End, &out);
                 return Ok(());
             }

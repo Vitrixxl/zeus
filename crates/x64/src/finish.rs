@@ -5,7 +5,7 @@ use crate::color::{Color, NOWHERE, SLOT};
 use crate::live::{Live, NONE, edge_args};
 use crate::mir::*;
 use crate::spill::Spill;
-use zeus_obj::{Size, V};
+use zeus_obj::{MemKind, Size, V};
 
 /// A block of the final code.
 #[derive(Copy, Clone, Debug)]
@@ -18,7 +18,6 @@ pub struct FBlock {
     /// Probability of the first one.
     pub prob: f32,
     pub freq: f32,
-    pub header: bool,
     /// Exception action if it is a landing pad.
     pub pad: Option<u32>,
     pub ir: u32,
@@ -44,7 +43,8 @@ pub struct Fin {
     pub edge_to: Vec<u32>,
     /// Blocks that nothing reaches any more: not to be written.
     pub dead: Vec<bool>,
-    /// Vregs whose slot is used.
+    /// The vreg that names the slot of each one, and those whose slot is used.
+    pub home: Vec<u32>,
     pub slots: Vec<bool>,
     /// A place to save a register for a moment.
     pub scratch_slot: bool,
@@ -71,9 +71,12 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    fn slot(&self, v: usize) -> R {
+        R::slot_of(self.s.map_or(v, |s| s.home[v] as usize))
+    }
     fn reg(&self, v: usize, p: u32) -> R {
         match self.c.at(v, p) {
-            SLOT => R::slot_of(v),
+            SLOT => self.slot(v),
             NOWHERE => R::NONE,
             r => R::phys(r),
         }
@@ -93,14 +96,14 @@ impl Cx<'_> {
         let at_end = |v: usize| {
             if self.s.is_some_and(|s| !s.exit.of(from).contains(&(v as u32))) {
                 let rem = self.m.vregs[v].remat;
-                return if rem != 0 { R::remat(rem - 1) } else { R::slot_of(v) };
+                return if rem != 0 { R::remat(rem - 1) } else { self.slot(v) };
             }
             self.reg(v, pe)
         };
         if let Some(s) = self.s {
             let a = s.edge_stores.partition_point(|x| x.0 < n as u32);
             for &(_, v) in s.edge_stores[a..].iter().take_while(|x| x.0 == n as u32) {
-                out.push(self.mv(v as usize, R::slot_of(v as usize), at_end(v as usize)));
+                out.push(self.mv(v as usize, self.slot(v as usize), at_end(v as usize)));
             }
             for &v in s.entry.of(to) {
                 if self.l.def_block[v as usize] != to as u32 {
@@ -123,13 +126,25 @@ impl Cx<'_> {
         let (p0, p1) = self.m.blocks[to].phis;
         for (&p, &a) in self.m.phis[p0 as usize..p1 as usize].iter().zip(edge_args(self.m, e)) {
             let in_mem = self.s.is_some_and(|s| s.mem_phi[p.v()]);
-            if a.is_none() || self.l.head[p.v()] == NONE && !in_mem {
+            let both = self.s.is_some_and(|s| s.both[p.v()]);
+            if a.is_none() || self.l.head[p.v()] == NONE && !in_mem && !both {
                 continue;
             }
-            let d = if in_mem { R::slot_of(p.v()) } else { self.reg(p.v(), bs) };
             let f = if a.is_v() { at_end(a.v()) } else { a };
-            if d != f && d.is_some() {
-                out.push(self.mv(p.v(), d, f));
+            if in_mem || both {
+                // (In the slot already, even if a register has it too.)
+                let d = self.slot(p.v());
+                let there = a.is_v() && self.slot(a.v()) == d && self.s.is_some_and(|s| s.stored(a.v()));
+                if !there && d != f {
+                    out.push(self.mv(p.v(), d, f));
+                }
+            }
+            // (Nothing may read the register before the value leaves it.)
+            if !in_mem && self.s.is_none_or(|s| s.entry.of(to).contains(&(p.v() as u32))) {
+                let d = self.reg(p.v(), bs);
+                if d != f && d.is_some() {
+                    out.push(self.mv(p.v(), d, f));
+                }
             }
         }
     }
@@ -285,6 +300,17 @@ impl Fin {
             self.insts.push(slot_store(v.from, v, s));
             return;
         }
+        // A constant that fits in the store.
+        if let Some(n) = v.from.as_remat()
+            && !v.xmm
+            && m.remat[n].op == O::MOVI
+            && let x = m.remat[n].imm64()
+            && (v.size < 3 || x as i32 as i64 as u64 == x)
+        {
+            self.note(Ev::Remat(n as u32));
+            self.insts.push(MInst::new(O::ST, if v.size == 3 { Size::Q } else { Size::D }).i(x as i32).mem(Addr::base(R::SLOT, s as i32)));
+            return;
+        }
         // Memory to memory, through a free register or one that is put aside for a moment.
         let class = if v.xmm { XMMS } else { GPRS };
         if free & class != 0 {
@@ -355,6 +381,11 @@ impl Fin {
         self.blocks.clear();
         self.slots.clear();
         self.slots.resize(m.vregs.len() + 2, false);
+        self.home.clear();
+        match s {
+            Some(s) => self.home.extend_from_slice(&s.home),
+            None => self.home.extend(0..m.vregs.len() as u32),
+        }
         self.scratch_slot = false;
         self.usable = !CALLEE_SAVED | c.saved;
         self.trace.clear();
@@ -374,7 +405,7 @@ impl Fin {
                     let p = w[1].s;
                     let b = m.blocks.partition_point(|b| 2 * b.end <= p);
                     if 2 * m.blocks[b].first != p {
-                        let loc = |r: u8| if r == SLOT { R::slot_of(v as usize) } else { R::phys(r) };
+                        let loc = |r: u8| if r == SLOT { cx.slot(v as usize) } else { R::phys(r) };
                         inline.push((p, cx.mv(v as usize, loc(w[1].reg), loc(w[0].reg))));
                     }
                 }
@@ -392,7 +423,6 @@ impl Fin {
                 to: [0; 2],
                 prob: 1.0,
                 freq: 0.0,
-                header: false,
                 pad: None,
                 ir: NONE,
                 keeps: 0,
@@ -468,7 +498,6 @@ impl Fin {
                         to: [to as u32, NONE],
                         prob: 1.0,
                         freq: bl.freq * m.edges[e as usize].prob,
-                        header: false,
                                 pad: t.pad,
                         ir: NONE,
                         keeps: 0,
@@ -484,7 +513,6 @@ impl Fin {
                 to: [NONE; 2],
                 prob: m.succs(b).first().map_or(1.0, |e| e.prob),
                 freq: bl.freq,
-                header: bl.header,
                 pad: bl.pad,
                 ir: bl.ir,
                 keeps,
@@ -571,7 +599,7 @@ impl Fin {
                         moves.push(Mv { to, from, size: 3, xmm: d.0 >= 16 });
                         continue;
                     };
-                    let (to, from) = (get(d, p1), get(a, p0));
+                    let (to, from) = (get(d, p1), if a.as_slot().is_some() { cx.slot(v) } else { get(a, p0) });
                     if to.is_some() {
                         moves.push(cx.mv(v, to, from));
                     }
@@ -584,23 +612,25 @@ impl Fin {
                 let v = i.disp as usize;
                 let from = get(i.a, p0);
                 if from.is_p() {
-                    self.note_slot(R::slot_of(v));
-                    self.insts.push(slot_store(from, &cx.mv(v, from, from), v));
+                    let s = cx.slot(v);
+                    self.note_slot(s);
+                    self.insts.push(slot_store(from, &cx.mv(v, from, from), s.as_slot().unwrap()));
                 }
                 return;
             }
             O::RELOAD => {
                 let v = i.disp as usize;
                 let d = get(i.d, p1);
-                self.note_slot(R::slot_of(v));
+                let at = cx.slot(v);
+                self.note_slot(at);
                 match d.as_slot() {
                     None => {
                         let size = if i.d.is_v() { m.vregs[i.d.v()].size } else { 5 };
                         let mv = cx.mv(v, d, d);
-                        self.insts.push(slot_load(d, &Mv { size: size.min(mv.size), ..mv }, v));
+                        self.insts.push(slot_load(d, &Mv { size: size.min(mv.size), ..mv }, at.as_slot().unwrap()));
                     }
                     // Cut right there: the slot holds it already.
-                    Some(s) => debug_assert_eq!(s, v),
+                    Some(_) => debug_assert_eq!(d, at),
                 }
                 return;
             }
@@ -622,6 +652,7 @@ impl Fin {
         i.base = get(i.base, p0);
         i.idx = get(i.idx, p0);
         if i.base == R::SLOT && i.has(MFl::MEM) {
+            i.disp = self.home[i.disp as usize] as i32;
             self.slots[i.disp as usize] = true;
         }
         self.two_address(m, i);
@@ -746,27 +777,37 @@ impl Fin {
             if bl.term != Term::Jmp || self.dead[b] {
                 continue;
             }
-            // Through blocks with nothing in them.
+            // On the way there: blocks with one way out, often the copies of an edge.
+            let mut way = [bl.to[0] as usize; 4];
+            let (mut n_way, mut before, mut plain) = (0, 0, true);
             let mut t = bl.to[0] as usize;
-            for _ in 0..4 {
+            while n_way < 4 {
                 let x = &self.blocks[t];
-                if x.first == x.end && x.term == Term::Jmp && x.pad.is_none() && x.to[0] as usize != t {
-                    t = x.to[0] as usize;
+                if x.term != Term::Jmp || x.pad.is_some() || x.to[0] as usize == t {
+                    break;
                 }
+                before += (x.end - x.first) as usize;
+                plain &= !framed(t);
+                way[n_way] = t;
+                n_way += 1;
+                t = x.to[0] as usize;
             }
             let x = self.blocks[t];
-            let len = (x.end - x.first) as usize;
-            if x.term != Term::End || len == 0 || t == b || x.pad.is_some() || bl.pad.is_some() && bl.first == bl.end {
+            let len = before + (x.end - x.first) as usize;
+            if x.term != Term::End || x.first == x.end || t == b || way[..n_way].contains(&b) || x.pad.is_some() || bl.pad.is_some() && bl.first == bl.end {
                 continue;
             }
             let last = &self.insts[x.end as usize - 1];
-            let table = self.insts[x.first as usize..x.end as usize].iter().any(|i| i.idx.as_sym().is_some() && i.op == O::LEA);
+            // (The table of a switch: as LLVM, one jump for all.)
+            let table = self.insts[x.first as usize..x.end as usize]
+                .iter()
+                .any(|i| i.op == O::LEA && i.idx.as_sym().is_some_and(|n| m.syms[n as usize].kind == MemKind::Table));
             let ok = match last.op {
                 // One less jump on every return.
                 O::RET => len <= 3 && (!framed(t) || leave <= 3),
-                O::TAILCALL => len <= 2 && !framed(t),
+                O::TAILCALL => len <= 2 && plain && !framed(t),
                 // The processor also predicts each copy by itself.
-                O::JMPR => len <= 8 && !table && bl.freq >= 0.001 * x.freq,
+                O::JMPR => len <= 12 && !table && bl.freq >= 0.001 * x.freq,
                 _ => false,
             };
             // A block whose only way in is this one follows it anyway.
@@ -777,6 +818,9 @@ impl Fin {
             // The new block goes at the end of the array: what is before stays where it is.
             let first = self.insts.len() as u32;
             self.insts.extend_from_within(bl.first as usize..bl.end as usize);
+            for &w in &way[..n_way] {
+                self.insts.extend_from_within(self.blocks[w].first as usize..self.blocks[w].end as usize);
+            }
             self.insts.extend_from_within(x.first as usize..x.end as usize);
             let y = &mut self.blocks[b];
             (y.first, y.end, y.term) = (first, self.insts.len() as u32, Term::End);
@@ -855,7 +899,6 @@ impl Fin {
                 to: [t, NONE],
                 prob: 1.0,
                 freq: from.freq * p,
-                header: false,
                 pad: None,
                 ir: NONE,
                 keeps: 0,

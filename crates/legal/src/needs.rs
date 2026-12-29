@@ -58,6 +58,23 @@ fn native_mask(f: &Func, c: Caps, m: Val, parts: Option<&[(u32, u32)]>) -> Optio
     None
 }
 
+/// A call of the C library's square root that an instruction can do, but for the numbers that make it set `errno`.
+pub fn root(ctx: &Ctx, f: &Func, v: Val) -> bool {
+    let i = f.inst(v);
+    let name: &[u8] = match i.ty {
+        Ty::F64 => b"sqrt",
+        Ty::F32 => b"sqrtf",
+        _ => return false,
+    };
+    i.op == Op::Call
+        && i.b == 1
+        && !i.call_attrs().any(FnAttr::NOBUILTIN)
+        && !i.flags.has(Fl::MUSTTAIL)
+        && !f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE | FnAttr::STRICTFP)
+        && f.ty(f.args(v)[0]) == i.ty
+        && f.callee_sym(v).is_some_and(|s| ctx.sym(s).is_decl() && ctx.name(s) == name)
+}
+
 /// `parts`: pieces already given to values, when rewriting.
 pub fn inst(ctx: &Ctx, f: &Func, c: Caps, v: Val, parts: Option<&[(u32, u32)]>) -> bool {
     let i = f.inst(v);
@@ -157,7 +174,7 @@ pub fn inst(ctx: &Ctx, f: &Func, c: Caps, v: Val, parts: Option<&[(u32, u32)]>) 
         Shuffle => ty != arg(i.va()) || !legal(ty) || symbols(f, i.va()) || symbols(f, i.vb()),
         Call | Invoke => {
             let same = ctx.legal_sigs.get(i.c as usize).is_some_and(|l| l[c.abi()] == SigId(i.c));
-            !same || ctx.get_sig(SigId(i.c)).vararg && f.args(v).iter().any(|&a| !legal(arg(a))) || f.args(v).iter().any(|&a| symbols(f, a))
+            root(ctx, f, v) || !same || ctx.get_sig(SigId(i.c)).vararg && f.args(v).iter().any(|&a| !legal(arg(a))) || f.args(v).iter().any(|&a| symbols(f, a))
         }
         Asm => false,
         VaArg => false,

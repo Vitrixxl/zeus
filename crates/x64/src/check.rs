@@ -226,7 +226,8 @@ pub fn run(m: &MFunc, f: &Fin) -> Result<(), String> {
                 return Err(format!("check: block {b}: {} writes a register that the caller keeps", q.op.name()));
             }
             if let Some(k) = remat.take() {
-                x.set(place(q.d), vec![REM | k]);
+                // (In its slot at once, when it is an immediate.)
+                x.set(if q.op == O::ST { 32 + q.disp as u32 } else { place(q.d) }, vec![REM | k]);
                 continue;
             }
             // The operation itself is the last thing written for an instruction.
@@ -241,8 +242,9 @@ pub fn run(m: &MFunc, f: &Fin) -> Result<(), String> {
             let o = &m.insts[n as usize];
             let mut read: Vec<u32> = [q.a, q.b, q.base, q.idx, q.d].iter().filter(|r| r.is_p()).map(|r| r.0).collect();
             if o.base == R::SLOT && o.has(MFl::MEM) {
-                read.push(32 + o.disp as u32);
-                if !x.holds(32 + o.disp as u32, o.disp as u32) {
+                let at = 32 + f.home[o.disp as usize];
+                read.push(at);
+                if !x.holds(at, o.disp as u32) {
                     return Err(format!("check: block {b}, instruction {n} {}: slot of v{} not written", o.op.name(), o.disp));
                 }
             }

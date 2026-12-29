@@ -76,6 +76,7 @@ impl Lg<'_> {
             (true, false) => X86Pmuldq128,
             (true, true) => X86Pmuldq256,
         };
+        let (a, b) = (self.even32(a), self.even32(b));
         let (a, b) = (self.bitcast(a, t), self.bitcast(b, t));
         self.intrin(i, t, &[a, b])
     }
@@ -137,24 +138,71 @@ impl Lg<'_> {
             }
         }
     }
-    /// Are the high 32 bits of each 64-bit lane zeros?
+    /// Are the high 32 bits of each 64-bit lane zeros, or anything?
     fn small(&self, v: Val) -> bool {
-        let i = self.f.inst(v);
+        (0..self.ty(v).bits() / 64).all(|n| self.zero32(v, 2 * n + 1, 8))
+    }
+    /// The same for the 32 bits number `n` of a vector.
+    fn zero32(&self, v: Val, n: u32, depth: u32) -> bool {
+        let i = *self.f.inst(v);
+        if depth == 0 || !i.ty.is_vec() {
+            return false;
+        }
+        let w = i.ty.scalar().bits();
+        if matches!(w, 32 | 64)
+            && let Some(l) = self.const_lanes(v)
+        {
+            return (l[(32 * n / w) as usize] >> (32 * n % w)) as u32 == 0;
+        }
         match i.op {
-            Op::ZExt => true,
-            Op::LShr => self.const_splat(i.vb()).is_some_and(|n| n >= 32),
-            Op::And => [i.va(), i.vb()].iter().any(|&x| self.const_lanes(x).is_some_and(|l| l.iter().all(|x| x >> 32 == 0))),
-            Op::WConst | Op::Zero => self.const_lanes(v).is_some_and(|l| l.iter().all(|x| x >> 32 == 0)),
-            // As the SSE2 extension makes them: interleaved with zeros.
-            Op::BitCast => {
-                let s = self.f.inst(i.va());
-                s.op == Op::Shuffle && s.ty.scalar() == Ty::I32 && self.const_splat(s.vb()) == Some(0) && {
-                    let m = &self.f.extra[s.c as usize..][..s.ty.lanes() as usize];
-                    m.iter().skip(1).step_by(2).all(|&m| m >= s.ty.lanes() && m != u32::MAX)
-                }
+            Op::BitCast => self.zero32(i.va(), n, depth - 1),
+            Op::And => self.zero32(i.va(), n, depth - 1) || self.zero32(i.vb(), n, depth - 1),
+            Op::Or | Op::Xor => self.zero32(i.va(), n, depth - 1) && self.zero32(i.vb(), n, depth - 1),
+            Op::ZExt => w == 64 && n % 2 == 1,
+            Op::LShr => w == 64 && n % 2 == 1 && self.const_splat(i.vb()).is_some_and(|k| k >= 32),
+            Op::Shuffle if w == 32 => {
+                let m = self.f.extra[i.c as usize + n as usize];
+                let lanes = self.ty(i.va()).lanes();
+                m == u32::MAX || if m < lanes { self.zero32(i.va(), m, depth - 1) } else { self.zero32(i.vb(), m - lanes, depth - 1) }
             }
             _ => false,
         }
+    }
+    /// The simplest value with the same even 32-bit lanes: a product only reads those.
+    fn even32(&mut self, mut v: Val) -> Val {
+        // Lanes of a constant that keep all of what they are anded with.
+        let keeps = |this: &Self, v: Val, n: u32| {
+            let w = this.ty(v).scalar().bits();
+            matches!(w, 32 | 64) && this.const_lanes(v).is_some_and(|l| (l[(32 * n / w) as usize] >> (32 * n % w)) as u32 == u32::MAX)
+        };
+        for _ in 0..8 {
+            let i = *self.f.inst(v);
+            let pairs = i.ty.bits() / 64;
+            match i.op {
+                Op::BitCast if self.ty(i.va()).is_vec() => v = i.va(),
+                Op::And if (0..pairs).all(|n| keeps(self, i.vb(), 2 * n)) => v = i.va(),
+                Op::And if (0..pairs).all(|n| keeps(self, i.va(), 2 * n)) => v = i.vb(),
+                Op::Shuffle if i.ty.scalar().bits() == 32 && self.ty(i.va()) == i.ty => {
+                    // The lanes taken from `x & constant`.
+                    let k = *self.f.inst(i.va());
+                    let m: Vec<u32> = (0..2 * pairs).map(|n| if n % 2 == 0 { self.f.extra[(i.c + n) as usize] } else { u32::MAX }).collect();
+                    let all = |this: &Self, c: Val| m.iter().step_by(2).all(|&m| m < 2 * pairs && keeps(this, c, m));
+                    if k.op != Op::And {
+                        break;
+                    }
+                    let x = if all(self, k.vb()) {
+                        k.va()
+                    } else if all(self, k.va()) {
+                        k.vb()
+                    } else {
+                        break;
+                    };
+                    return self.shuffle1(x, &m);
+                }
+                _ => break,
+            }
+        }
+        v
     }
     /// High halves of the products.
     pub fn mul_high(&mut self, a: Val, b: Val, signed: bool) -> Val {
