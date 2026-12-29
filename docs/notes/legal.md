@@ -14,10 +14,11 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. `run` drops `counts` never, 
 - **Narrow vectors** (16, 32, 64 bits: `<2 x float>`, `<4 x i16>`, `<8 x i8>`, `<2 x i32>`...) live in the low part of an xmm, the rest is garbage. Only as
   result of Load, of a Shuffle taking consecutive lanes of one 128-bit vector from lane 0, of FpTrunc/FpToSi `<2 x double>`; only as operand
   of Store, SExt/ZExt/FpExt/SiToFp, and of a Shuffle that widens them (lane i to lane i, the others undefined).
-- **`<n x i1>`**: results of ICmp/FCmp, And/Or/Xor/Freeze of those (same lane width); operands of Select, SExt, ReduceAnd/Or, BitCast to iN, masked
-  load/store. The user always has the lane width of the producer. `icmp slt x, 0` with `Fl::EXACT` is how legal says that the lanes of x are 0 or -1: use x
+- **`<n x i1>`**: results of ICmp/FCmp, And/Or/Xor/Freeze of those (same lane width); operands of Select, SExt and masked
+  load/store only (reductions and bitcasts go through X86Movmsk*, X86Pmovmskb*). The user always has the lane width of the producer. `icmp slt x, 0` with `Fl::EXACT` is how legal says that the lanes of x are 0 or -1: use x
   itself as the mask (on any lane type, i64 on SSE2 included).
 - `ptrtoint` and `inttoptr` between `<n x ptr>` and `<n x i64>` stay (nothing to do in the machine).
+- `select (icmp slt x, 0), a, b` without the flag also comes often: with SSE4.1, blendv only looks at the sign bit, so x is the mask there too.
 - **Indices** of ExtractElt/InsertElt are constant. ExtractElt can take any lane of a 256-bit vector.
 - **Shuffle**: any mask when operands and result have one legal type; also the low or high half of a 256-bit vector as 128 bits, and two 128-bit
   vectors side by side as 256. Undefined lanes are `u32::MAX`; b is Poison or Undef when unused.

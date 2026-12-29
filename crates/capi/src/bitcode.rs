@@ -280,6 +280,8 @@ struct Reader<'a> {
     bodies: Vec<V>,
     next_body: usize,
     asm_target: Vec<u8>,
+    /// A file from before string tables.
+    old: bool,
     mds: Vec<MdSlot>,
     /// Named nodes, and nodes attached to globals: made once all metadata is read.
     named: Vec<(Vec<u8>, Vec<u64>)>,
@@ -352,6 +354,7 @@ pub fn read(c: C, data: &[u8], name: &[u8]) -> R<M> {
         bodies: Vec::new(),
         next_body: 0,
         asm_target: Vec::new(),
+        old: false,
         mds: Vec::new(),
         named: Vec::new(),
         decls: Vec::new(),
@@ -466,10 +469,12 @@ impl Reader<'_> {
     fn module_record(&mut self, r: &Rec) -> R<()> {
         let mut m = self.m;
         match r.code {
-            1 if r.at(0) != 2 => return bad("module version is not supported"),
+            1 => self.old = r.at(0) != 2,
+            7 | 8 | 14 | 18 if self.old => return bad("module version is not supported"),
             2 => m.triple = Name::new(&r.text(0)),
             3 => {
                 let s = r.text(0);
+                let s = crate::layout::upgrade(&s, m.triple.bytes());
                 m.dl = Some(Box::new(crate::layout::DataLayout::parse(&s)?));
                 m.layout = Name::new(&s);
             }
@@ -567,7 +572,19 @@ impl Reader<'_> {
                 self.late.push(Late { g, ops: vec![(0, at(2) + 1)] });
             }
             16 => m.source = Name::new(&r.text(0)),
-            19 => self.asm_target = asm_target(&r.text(0)),
+            // Of the assembly that follows: key, NUL, value.
+            19 => {
+                let t = r.text(0);
+                if let Some(n) = t.iter().position(|&c| c == 0) {
+                    let l = &mut self.asm_target;
+                    if !l.is_empty() {
+                        l.extend_from_slice(b", ");
+                    }
+                    l.extend_from_slice(&t[..n]);
+                    l.extend_from_slice(b": ");
+                    crate::print::quoted(l, &t[n + 1..]);
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -678,7 +695,10 @@ impl Reader<'_> {
                     l.add(idx, c.attr(STRING, AttrVal::Str(k.into(), v.into())));
                     continue;
                 }
-                let name = names.get(r.at(i) as usize).copied().unwrap_or("");
+                let number = r.at(i);
+                let Some(name) = names.get(number as usize).copied().filter(|_| number != 0) else {
+                    return Err(format!("Unknown attribute kind ({number})"));
+                };
                 i += 1;
                 let kind = attrs::kind_id(name.as_bytes());
                 let add = |l: &mut AttrList, k: u32, v: AttrVal| {
@@ -980,7 +1000,9 @@ impl Reader<'_> {
             None => return bad("bad metadata number"),
         };
         if code == 2 {
-            let x = self.value(v.get(1).copied().unwrap_or(0))?;
+            // Of a function, it may come later.
+            let t = self.ty(v[0])?;
+            let x = self.operand(v.get(1).copied().unwrap_or(0), Some(t))?;
             let m = self.c.md_val(x);
             self.mds[i as usize] = MdSlot::Done(m);
             return Ok(m);
@@ -1002,13 +1024,18 @@ impl Reader<'_> {
     fn di(&mut self, code: u32, v: &[u64]) -> R<Md> {
         use crate::api::debuginfo as d;
         let at = |i: usize| v.get(i).copied().unwrap_or(0);
-        let Some((kind, table)) = d::record(code) else {
+        let Some((kind, table)) = d::layout_of(code) else {
             return Err(format!("Invalid bitcode: metadata of kind {code} is not supported"));
         };
         let mut fields = Vec::new();
         let mut tag = 0;
         if code == 29 {
             fields = d::expression(&v[1..]).into_iter().map(|s| ("", F::Raw(s))).collect();
+        } else if code == 46 {
+            for &o in v {
+                fields.push(("", F::Md(self.md(o)?)));
+            }
+            return Ok(self.c.md_di(Di { kind, tag, fields }, false));
         } else if code == 14 {
             // Flags, width, name, value.
             let bits = if at(0) & 4 != 0 { at(1) as u32 } else { 64 };
@@ -1144,7 +1171,13 @@ impl Reader<'_> {
                     33 => last.set_metadata(0, loc),
                     35 => {
                         let (scope, ia) = (self.md_or_null(r.at(2))?, self.md_or_null(r.at(3))?);
-                        loc = crate::api::debuginfo::LLVMDIBuilderCreateDebugLocation(self.c, r.at(0) as u32, r.at(1) as u32, scope, ia);
+                        let mut l = vec![("line", F::UInt(r.at(0)))];
+                        l.extend([("column", r.at(1))].iter().filter(|f| f.1 != 0).map(|f| (f.0, F::UInt(f.1))));
+                        l.push(("scope", F::Md(scope)));
+                        l.extend(ia.some().map(|ia| ("inlinedAt", F::Md(ia))));
+                        l.extend((r.at(4) != 0).then(|| ("isImplicitCode", F::Raw("true".into()))));
+                        l.extend([("atomGroup", r.at(5)), ("atomRank", r.at(6))].iter().filter(|f| f.1 != 0).map(|f| (f.0, F::UInt(f.1))));
+                        loc = self.c.md_di(Di { kind: mk::LOCATION, tag: 0, fields: l }, false);
                         last.set_metadata(0, loc);
                     }
                     55 => {
@@ -1156,7 +1189,28 @@ impl Reader<'_> {
                         let tag = self.tags.get(r.at(0) as usize).ok_or("Invalid bitcode: bad bundle")?;
                         bundles.push((tag.clone().into(), l));
                     }
-                    60..=66 => {}
+                    60 => {}
+                    61..=66 => {
+                        let mut i = 3;
+                        let label = r.code == 65;
+                        let mut rec = Record {
+                            kind: [2, 1, 3, 2, 0, 4][r.code as usize - 61],
+                            loc: self.md(r.at(0))?,
+                            var: self.md(r.at(1))?,
+                            expr: if label { Md::NULL } else { self.md(r.at(2))? },
+                            ..Default::default()
+                        };
+                        if r.code == 64 {
+                            let v = self.pair(&r, &mut i)?;
+                            rec.val = self.c.md_val(v);
+                        } else if !label {
+                            rec.val = self.md(r.at(3))?;
+                        }
+                        if r.code == 63 {
+                            rec.assign = Some(Box::new((self.md(r.at(4))?, self.md(r.at(6))?, self.md(r.at(5))?)));
+                        }
+                        last.add_record(rec);
+                    }
                     _ => {
                         let i = self.instruction(&r, &mut bundles)?;
                         let to = *self.blocks.get(block).ok_or("Invalid bitcode: instruction after the last block")?;
@@ -1601,9 +1655,4 @@ fn range(v: &[u64], i: &mut usize, bits: u32) -> (Vec<u64>, Vec<u64>) {
     let r = (take(*i + 1, a), take(*i + 1 + a, b));
     *i += 1 + a + b;
     r
-}
-
-/// `key=value` of module-level assembly, as the text form writes it.
-fn asm_target(s: &[u8]) -> Vec<u8> {
-    s.to_vec()
 }

@@ -47,7 +47,10 @@ fn main() {
         if ctx.sym(f.sym).linkage == Linkage::AvailableExternally {
             continue;
         }
-        let r = zeus_legal::run(ctx, f, &target);
+        let mut r = zeus_legal::run(ctx, f, &target);
+        if check && r.is_ok() && let Err(e) = verify_func(ctx, f) {
+            r = Err(format!("wrong IR after legal: {e}"));
+        }
         let t1 = Instant::now();
         legal += t1 - t0;
         let name = String::from_utf8_lossy(ctx.name(f.sym)).into_owned();

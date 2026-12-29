@@ -97,6 +97,16 @@ impl Cx<'_> {
                 return self.cmp(q, x.va(), v);
             }
         }
+        // One side extended, the other one small enough: compare the narrow values.
+        for (d, v, o, q) in [(&x, a, b, p), (&y, b, a, p.swapped())] {
+            if d.op == Op::ZExt && self.once(v) && (eq || !p.is_signed()) && bits::width(vt).is_some() && !is_const(self.f, o) {
+                let t = self.f.ty(d.va());
+                if t.scalar().bits() >= 8 && self.bits(o).hi as u128 <= fold::mask(t.scalar().bits()) {
+                    let o = self.un(Op::Trunc, t, o);
+                    return self.cmp(q, d.va(), o);
+                }
+            }
+        }
         if x.op == Op::Trunc && y.op == Op::Trunc && self.f.ty(x.va()) == self.f.ty(y.va()) && self.once(a) && self.once(b) {
             // Nothing cut on either side.
             let need = if p.is_signed() { Fl::NSW } else { Fl::NUW };

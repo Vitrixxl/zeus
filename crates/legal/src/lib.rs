@@ -72,8 +72,8 @@ pub(crate) struct Lg<'a> {
     /// By value of the original function: what replaces it, or NONE.
     fwd: Vec<Val>,
     forwarded: bool,
-    /// Phis cut into pieces: the original one, still there.
-    phis: Vec<Val>,
+    /// Phis cut into pieces: the original one, still there, and the new ones.
+    phis: Vec<(Val, Vec<Val>)>,
     splats: Map<(Ty, u64), Val>,
     /// Where the result goes when it does not fit in registers.
     sret: Val,
@@ -240,12 +240,11 @@ impl Lg<'_> {
                 let w = store.bits() as usize / 8;
                 let mut image = vec![0; t.store_bytes() as usize];
                 for (k, c) in image.chunks_exact_mut(w).enumerate() {
-                    let i = at + k as u32;
-                    if i < n {
-                        let x = get(bit + i * b, b);
-                        let x = if mask && x != 0 { u64::MAX } else { x };
-                        c.copy_from_slice(&x.to_le_bytes()[..w]);
-                    }
+                    // Lanes that do not exist repeat the others: a splat stays one, a divisor is not zero.
+                    let i = (at + k as u32) % n;
+                    let x = get(bit + i * b, b);
+                    let x = if mask && x != 0 { u64::MAX } else { x };
+                    c.copy_from_slice(&x.to_le_bytes()[..w]);
                 }
                 at += t.lanes();
                 out.push(self.f.wconst(t, &image));
@@ -281,11 +280,15 @@ impl Lg<'_> {
             })
             .collect();
         self.set_keep(v, &pieces);
-        self.phis.push(v);
+        if shape::legal(self.c, i.ty) {
+            // Only an input was not: users of a legal value read it by its number.
+            self.fwd[v.ix()] = pieces[0];
+            self.forwarded = true;
+        }
+        self.phis.push((v, pieces));
     }
     fn finish_phis(&mut self) -> Res {
-        for v in std::mem::take(&mut self.phis) {
-            let pieces = self.get(v);
+        for (v, pieces) in std::mem::take(&mut self.phis) {
             let inputs: Vec<(Val, Block)> = self.f.phi_pairs(v).collect();
             for (n, (x, from)) in inputs.into_iter().enumerate() {
                 self.at = self.f.term(from);

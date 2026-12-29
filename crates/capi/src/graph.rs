@@ -171,6 +171,8 @@ pub mod fl {
     pub const IN_METADATA: u32 = 1 << 22;
     /// An instruction, or a block, that sits in its parent's list.
     pub const PLACED: u32 = 1 << 23;
+    /// Debug records come before this instruction, or end this block.
+    pub const RECORDS: u32 = 1 << 25;
     /// An atomicrmw on a vector, atomic for each element only.
     pub const ELEMENTWISE: u32 = 1 << 24;
 }
@@ -528,6 +530,7 @@ pub struct Context {
     pub diag_ctx: *mut std::ffi::c_void,
     pub md_as_value: Map<Md, V>,
     pub value_as_md: Map<V, Md>,
+    pub records: Map<V, Vec<Box<Record>>>,
 }
 
 impl Context {
@@ -550,6 +553,7 @@ impl Context {
             diag_ctx: std::ptr::null_mut(),
             md_as_value: Map::default(),
             value_as_md: Map::default(),
+            records: Map::default(),
         })));
         TypeTable::init(c);
         c
@@ -1007,11 +1011,21 @@ impl V {
     // ---- instructions in blocks ----
 
     /// Puts an instruction in a block, before `at` or at the end.
-    pub fn insert_inst(mut self, mut block: V, at: V) {
+    pub fn insert_inst(self, block: V, at: V) {
+        self.insert_inst_at(block, at, false);
+    }
+    /// `head`: before the debug records of `at` too.
+    pub fn insert_inst_at(mut self, mut block: V, at: V, head: bool) {
         let mut l = List { first: block.first_inst(), last: block.last_inst() };
         if at.is_null() { l.push(self) } else { l.insert_before(at, self) }
         block.x = X::Block { first: l.first, last: l.last };
         self.parent = block;
+        if !at.is_null() && !head && at.has(fl::RECORDS) {
+            self.adopt_records(at.take_records());
+        } else if at.is_null() && block.has(fl::RECORDS) {
+            // Records at the end of the block now come before this one.
+            self.adopt_records(block.take_records());
+        }
         if !self.name.is_empty() {
             self.register_names();
         }
@@ -1031,6 +1045,7 @@ impl V {
     }
     /// Gives a value's memory back.
     pub fn free(mut self) {
+        self.take_records();
         if !self.uses.is_null() || self.has(fl::IN_METADATA) {
             if self.kind == vk::BLOCK {
                 while let Some(u) = self.uses.some() {

@@ -1,0 +1,4 @@
+Crash("crates/opt/src/fold.rs:89:75: range end index 32 out of range for slice of length 16")
+found with: zeus-O1
+replay: bench/zeus-fuzz one stress 1539774164 --config 'zeus-O1'
+reduced: crash-stress-1539774164.min.ll

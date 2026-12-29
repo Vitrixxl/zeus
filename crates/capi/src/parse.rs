@@ -70,6 +70,14 @@ fn is_name(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'-' | b'$' | b'.' | b'_')
 }
 
+/// The target, which comes after the data layout that depends on it.
+fn triple_of(s: &[u8]) -> &[u8] {
+    const T: &[u8] = b"target triple = \"";
+    let Some(at) = s.windows(T.len()).take(1 << 16).position(|w| w == T) else { return b"" };
+    let r = &s[at + T.len()..];
+    &r[..r.iter().position(|&c| c == b'"').unwrap_or(0)]
+}
+
 /// A top-level item to come back to.
 enum Item {
     Global(V, usize),
@@ -447,6 +455,7 @@ impl<'a> Parser<'a> {
                             if w == b"triple" {
                                 self.m.triple = Name::new(&v);
                             } else {
+                                let v = crate::layout::upgrade(&v, triple_of(self.s));
                                 self.m.dl = Some(Box::new(crate::layout::DataLayout::parse(&v)?));
                                 self.m.layout = Name::new(&v);
                             }
@@ -1505,10 +1514,9 @@ impl<'a> Parser<'a> {
                 block = self.start_block(None)?;
             }
             if self.peek() == b'#' {
-                // Debug records.
                 self.at += 1;
-                self.word();
-                self.skip_group()?;
+                let r = self.record()?;
+                block.add_record(r);
                 continue;
             }
             self.instruction(block)?;
@@ -1520,6 +1528,28 @@ impl<'a> Parser<'a> {
             return Err(format!("use of undefined value '{}'", String::from_utf8_lossy(&r[..n])));
         }
         Ok(())
+    }
+    /// A debug record, after its `#`.
+    fn record(&mut self) -> R<Record> {
+        const K: [&str; 5] = ["dbg_label", "dbg_declare", "dbg_value", "dbg_assign", "dbg_declare_value"];
+        let kind = self.one_of(&K).ok_or("expected debug record type")? as i32;
+        self.expect(b'(')?;
+        let mut l = Vec::new();
+        while !self.eat(b')') {
+            l.push(self.md()?);
+            self.eat(b',');
+        }
+        let mut r = Record { kind, ..Default::default() };
+        match (kind, &l[..]) {
+            (0, &[var, loc]) => (r.var, r.loc) = (var, loc),
+            (3, &[val, var, expr, id, addr, addr_expr, loc]) => {
+                (r.val, r.var, r.expr, r.loc) = (val, var, expr, loc);
+                r.assign = Some(Box::new((id, addr, addr_expr)));
+            }
+            (1 | 2 | 4, &[val, var, expr, loc]) => (r.val, r.var, r.expr, r.loc) = (val, var, expr, loc),
+            _ => return Err("wrong number of operands of a debug record".into()),
+        }
+        Ok(r)
     }
     /// The name of a value, or its number.
     fn id_of(&mut self, v: V) -> Id<'a> {

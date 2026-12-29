@@ -40,7 +40,7 @@ fn mul_steps(c: u64) -> Option<([Option<Step>; 2], bool)> {
         }
     }
     // 2^n - 1
-    if (c + 1).is_power_of_two() {
+    if c.wrapping_add(1).is_power_of_two() {
         return Some(([Some(Step::ShlSub((c + 1).trailing_zeros() as u8)), None], false));
     }
     // 1 + a * 2^n

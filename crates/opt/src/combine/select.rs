@@ -91,7 +91,7 @@ impl Cx<'_> {
                 continue;
             }
             let Some(k) = self.f.as_iconst(d.vb()) else { continue };
-            let easy = k.is_power_of_two() || k == fold::mask(ty.bits()) as u64 && !matches!(d.op, Op::Shl | Op::LShr | Op::AShr);
+            let easy = !matches!(d.op, Op::Shl | Op::LShr | Op::AShr) && (k == 1 || k == fold::mask(ty.bits()) as u64);
             if !easy {
                 continue;
             }

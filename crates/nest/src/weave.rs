@@ -46,14 +46,22 @@ struct Sum {
     val: Val,
 }
 
+/// Can the values used after the nest be given back? Those of the last iteration only as sums of counters.
+pub fn ends_well(nest: &Nest) -> bool {
+    let sure = nest.loops[0].trip.exact.is_some_and(|n| n > 0) || nest.loops[0].trip.nonzero;
+    nest.lives.iter().all(|v| nest.node(v.node).is_none_or(|n| match n.kind {
+        Kind::Affine => (sure || !v.last) && nest.poly_nodes[n.poly as usize].is_empty() && nest.poly(n).terms.iter().all(|(m, _)| {
+            // Counters of inner loops mean nothing any more.
+            !nest.loops[1..].iter().any(|l| m.contains(&l.atom))
+        }),
+        Kind::Out => true,
+        _ => false,
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn emit(ctx: &Ctx, f: &mut Func, nest: &Nest, polys: &Polys, moves: &Moves, deps: &Deps, cost: Cost, s: &SLoop) -> Result<(), &'static str> {
     let root = nest.loops[0].clone();
-    if nest.lives.iter().any(|v| {
-        nest.node(v.node).is_some_and(|n| !matches!(n.kind, Kind::Affine | Kind::Out) || v.last && root.trip.exact.is_none() && !root.trip.nonzero)
-    }) {
-        return Err("a value of the last iteration is used after the nest");
-    }
     let g = Gen::new(ctx, f, nest, polys, cost);
     let mut w = Weave { g, moves, deps, slots: Vec::new() };
     let old = split_edge(w.g.f, root.from, root.header);
@@ -163,7 +171,7 @@ impl Weave<'_> {
             });
         };
         for (lo, hi) in &self.deps.assume {
-            let (a, b) = (self.g.int(lo, &START), self.g.int(hi, &START));
+            let (a, b) = (self.g.whole(lo, &START), self.g.whole(hi, &START));
             let x = self.g.icmp(IPred::Sgt, a, b);
             add(&mut self.g, x);
         }

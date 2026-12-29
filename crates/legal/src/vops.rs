@@ -239,6 +239,41 @@ impl Lg<'_> {
             let x = self.bin(Op::Xor, x, s);
             return self.bin(Op::Sub, x, s);
         }
+        if w == 8 && is_splat(self.f, b) {
+            // In 16-bit lanes; the bits that came from the neighbour are cut by the same shift of all ones.
+            let t = self.lanes_as(ty, 16);
+            let n = self.bitcast(b, t);
+            let n = self.and_imm(n, 0xff);
+            let n = self.shuffle1(n, &vec![0; t.lanes() as usize]);
+            let logical = if op == Op::Shl { Op::Shl } else { Op::LShr };
+            let x = self.bitcast(a, t);
+            let x = self.bin(logical, x, n);
+            let m = self.splat(t, 0xffff);
+            let m = self.bin(logical, m, n);
+            let m = self.bitcast(m, ty);
+            let m = self.shuffle1(m, &vec![(op != Op::Shl) as u32; ty.lanes() as usize]);
+            let x = self.bitcast(x, ty);
+            let x = self.bin(Op::And, x, m);
+            if op != Op::AShr {
+                return x;
+            }
+            let s = self.splat(t, 0x8080);
+            let s = self.bin(Op::LShr, s, n);
+            let s = self.bitcast(s, ty);
+            let s = self.shuffle1(s, &vec![1; ty.lanes() as usize]);
+            let x = self.bin(Op::Xor, x, s);
+            return self.bin(Op::Sub, x, s);
+        }
+        if w == 16
+            && op != Op::Shl
+            && let Some(l) = self.const_lanes(b)
+            && l.iter().all(|&n| n < 16 && n >= if op == Op::AShr { 2 } else { 1 })
+        {
+            // The high half of a product by 2^(16 - n).
+            let k: Vec<u64> = l.iter().map(|&n| 1 << (16 - n)).collect();
+            let k = self.vconst(ty, &k);
+            return self.mul_high(a, k, op == Op::AShr);
+        }
         if op == Op::Shl
             && (16..=32).contains(&w)
             && let Some(l) = self.const_lanes(b)
@@ -247,7 +282,13 @@ impl Lg<'_> {
             let k = self.vconst(ty, &k);
             return self.vbin(Op::Mul, a, k, Fl::NONE);
         }
-        if w <= 16 {
+        if w == 8 {
+            return match self.const_lanes(b) {
+                Some(l) => self.shift_bytes_const(op, a, &l),
+                None => self.shift_bytes(op, a, b),
+            };
+        }
+        if w == 16 {
             return self.shift_pairs(op, a, b);
         }
         if op == Op::Shl && w == 32 {
@@ -280,7 +321,65 @@ impl Lg<'_> {
         }
         self.gather(ty, &lanes)
     }
-    /// Shifts of 8 or 16-bit lanes in lanes twice as wide, even and odd ones apart.
+    /// Bytes by known counts: products of 16-bit lanes, even and odd bytes apart. A shift right by n is one left by 8 - n, then by
+    /// 8 right for all.
+    fn shift_bytes_const(&mut self, op: Op, a: Val, by: &[u64]) -> Val {
+        let ty = self.ty(a);
+        let t = self.lanes_as(ty, 16);
+        let factor = |n: u64| if op == Op::Shl { if n < 8 { 1 << n } else { 0 } } else { 1u64 << (8 - n.min(8)) };
+        let k: [Vec<u64>; 2] = [0, 1].map(|odd| by.iter().skip(odd).step_by(2).map(|&n| factor(n)).collect());
+        let [ke, ko] = k.map(|k| self.vconst(t, &k));
+        let x = self.bitcast(a, t);
+        let (mut even, mut odd);
+        match op {
+            Op::Shl => {
+                even = self.bin(Op::Mul, x, ke);
+                even = self.and_imm(even, 0xff);
+                odd = self.and_imm(x, 0xff00);
+                odd = self.bin(Op::Mul, odd, ko);
+            }
+            Op::LShr => {
+                even = self.and_imm(x, 0xff);
+                even = self.bin(Op::Mul, even, ke);
+                even = self.shift(Op::LShr, even, 8);
+                odd = self.shift(Op::LShr, x, 8);
+                odd = self.bin(Op::Mul, odd, ko);
+                odd = self.and_imm(odd, 0xff00);
+            }
+            _ => {
+                even = self.shift(Op::Shl, x, 8);
+                even = self.shift(Op::AShr, even, 8);
+                even = self.bin(Op::Mul, even, ke);
+                even = self.shift(Op::LShr, even, 8);
+                odd = self.shift(Op::AShr, x, 8);
+                odd = self.bin(Op::Mul, odd, ko);
+                odd = self.and_imm(odd, 0xff00);
+            }
+        }
+        let r = self.bin(Op::Or, even, odd);
+        self.bitcast(r, ty)
+    }
+    /// Bytes by any counts: by 4, 2 and 1, where that bit of the count is set.
+    fn shift_bytes(&mut self, op: Op, a: Val, b: Val) -> Val {
+        let ty = self.ty(a);
+        let t = self.lanes_as(ty, 16);
+        // Bit 2 of each count becomes the sign of its byte.
+        let n = self.bitcast(b, t);
+        let n = self.shift(Op::Shl, n, 5);
+        let mut n = self.bitcast(n, ty);
+        let mut x = a;
+        for k in [4, 2, 1] {
+            let y = self.vshift(op, x, k);
+            let z = self.f.zero(ty);
+            let m = self.icmp(IPred::Slt, n, z);
+            x = self.emit(Inst::select(ty, m, y, x));
+            if k > 1 {
+                n = self.bin(Op::Add, n, n);
+            }
+        }
+        x
+    }
+    /// Shifts of 16-bit lanes in lanes twice as wide, even and odd ones apart.
     fn shift_pairs(&mut self, op: Op, a: Val, b: Val) -> Val {
         let ty = self.ty(a);
         let w = ty.scalar().bits();
@@ -378,6 +477,11 @@ impl Lg<'_> {
             return self.build(ty.scalar(), &out)[0];
         }
         if let Some(d) = consts {
+            if !signed && d.iter().take(used as usize).all(|d| d.is_power_of_two()) {
+                let k: Vec<u64> = d.iter().map(|&d| if quotient { d.trailing_zeros() as u64 % w as u64 } else { d.wrapping_sub(1) }).collect();
+                let k = self.vconst(ty, &k);
+                return self.vbin(if quotient { Op::LShr } else { Op::And }, a, k, Fl::NONE);
+            }
             if w == 8 {
                 return self.div_wider(op, a, b, n, Ty::I16);
             }
@@ -624,6 +728,58 @@ impl Lg<'_> {
                 self.vpopcount(x)
             }
             _ => return None,
+        })
+    }
+    /// Result and overflow (lanes of 0 or -1) of an operation on lanes of 8 to 64 bits. `None` for products of 64.
+    pub fn voverflow(&mut self, i: Intrinsic, a: Val, b: Val) -> Option<(Val, Val)> {
+        use Intrinsic::*;
+        let ty = self.ty(a);
+        let w = ty.scalar().bits();
+        Some(match i {
+            UAddO => {
+                let r = self.bin(Op::Add, a, b);
+                (r, self.cmp_lanes(IPred::Ult, r, a))
+            }
+            USubO => (self.bin(Op::Sub, a, b), self.cmp_lanes(IPred::Ult, a, b)),
+            SAddO | SSubO => {
+                let sub = i == SSubO;
+                let r = self.bin(if sub { Op::Sub } else { Op::Add }, a, b);
+                let x = self.bin(Op::Xor, a, r);
+                let y = self.bin(Op::Xor, b, if sub { a } else { r });
+                let o = self.bin(Op::And, x, y);
+                let z = self.f.zero(ty);
+                (r, self.cmp_lanes(IPred::Slt, o, z))
+            }
+            _ if w == 64 => return None,
+            _ if w == 8 => {
+                let signed = i == SMulO;
+                let n = ty.lanes();
+                let (x, y) = (self.extend(&[a], n, Ty::I16, signed), self.extend(&[b], n, Ty::I16, signed));
+                let p: Vec<Val> = x.iter().zip(&y).map(|(&x, &y)| self.bin(Op::Mul, x, y)).collect();
+                let o: Vec<Val> = p
+                    .iter()
+                    .map(|&p| {
+                        let back = if signed {
+                            let l = self.shift(Op::Shl, p, 8);
+                            self.shift(Op::AShr, l, 8)
+                        } else {
+                            self.and_imm(p, 0xff)
+                        };
+                        let e = self.cmp_lanes(IPred::Eq, back, p);
+                        self.not(e)
+                    })
+                    .collect();
+                let o: Vec<Val> = o.into_iter().map(|o| self.shift(Op::AShr, o, 15)).collect();
+                (self.truncate(&p, n, Ty::I8)[0], self.truncate(&o, n, Ty::I8)[0])
+            }
+            _ => {
+                let signed = i == SMulO;
+                let r = self.vbin(Op::Mul, a, b, Fl::NONE);
+                let h = self.mul_high(a, b, signed);
+                let want = if signed { self.shift(Op::AShr, r, w - 1) } else { self.f.zero(ty) };
+                let e = self.cmp_lanes(IPred::Eq, h, want);
+                (r, self.not(e))
+            }
         })
     }
     fn vfunnel(&mut self, left: bool, a: Val, b: Val, n: Val) -> Val {

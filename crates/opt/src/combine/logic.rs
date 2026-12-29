@@ -214,6 +214,13 @@ impl Cx<'_> {
             {
                 return bits(Op::Or, x, b);
             }
+            // (x ^ c) | k, no bit of k being set before: x ^ (c ^ k).
+            if let Some((x, c)) = with_const(self.f, a, Op::Xor)
+                && (disjoint || bits::width(ty).is_some() && self.bits(a).zero as u128 & k == k)
+            {
+                let m = self.int(ty, c ^ k);
+                return bits(Op::Xor, x, m);
+            }
             // (x ^ c) | k: the bits of c inside k do not matter.
             if let Some((x, c)) = with_const(self.f, a, Op::Xor)
                 && c & k != 0

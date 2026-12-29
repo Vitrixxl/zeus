@@ -89,12 +89,9 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     let between = |m: &mut Module, cg: &mut CallGraph| -> Vec<Sym> {
         attrs::infer_with(m, opts, cg);
         let mut touched = map_funcs(m, opts.threads, |_, f, _: &mut ()| attrs::cut_dead_ends(f));
-        if touched.contains(&true) {
-            *cg = CallGraph::new(m, opts.threads);
-        }
-        let a = globals::run_with(m, opts, &mut touched);
+        let a = globals::run_with(m, opts, &mut touched) | touched.contains(&true);
         if a {
-            *cg = CallGraph::new(m, opts.threads);
+            cg.update(m, opts.threads, &touched);
         }
         let b = args::run_with(m, opts, cg, &mut touched);
         let changed = m.funcs.iter().zip(touched).filter(|t| t.1).map(|t| t.0.sym).collect();
@@ -116,12 +113,13 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
         }
         step("specialize, split");
     }
-    stats.inline = bottom::bottom_up_with(m, opts, &cg, |ctx, f, s: &mut S| {
+    let (inline, calls) = bottom::bottom_up_with(m, opts, &cg, |ctx, f, s: &mut S| {
         (p.simplify)(ctx, f, s);
         if heap::run(ctx, f) {
             (p.simplify)(ctx, f, s);
         }
     });
+    stats.inline = inline;
     remove_dead(m);
     step("inline and simplify");
     // Bodies are smaller now, and hide less from each other.
@@ -135,7 +133,7 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     step("second round");
     for_each_func(m, opts.threads, |ctx, f, s: &mut S| (p.late)(ctx, f, s));
     step("late");
-    order::run(m, opts);
+    order::run_with(m, &calls);
     step("order");
     Ok(stats)
 }

@@ -1,5 +1,5 @@
-//! DebugInfo.h. Nodes are built, read back and printed as LLVM does, but the code generator drops them for now: no DWARF.
-//! Records (`#dbg_declare`...) are only handles: they are not kept in the blocks.
+//! DebugInfo.h. Nodes and records are built, read back and printed as LLVM does, but the code generator drops them for now: no
+//! DWARF.
 use super::*;
 use crate::consts::int;
 use crate::meta::*;
@@ -38,7 +38,7 @@ pub fn node_name(kind: u8) -> &'static str {
         31 => "DICommonBlock",
         32 => "DIStringType",
         33 => "DIGenericSubrange",
-        34 => "DIArgList",
+        mk::ARG_LIST => "DIArgList",
         35 => "DIAssignID",
         37 => "DIFixedPointType",
         _ => "DINode",
@@ -70,9 +70,9 @@ pub fn tag_number(s: &str) -> Option<u16> {
 type Field = (&'static str, usize, u8);
 
 /// Kind and fields, in the order they are printed, of a metadata record.
-pub fn record(code: u32) -> Option<(u8, &'static [Field])> {
+pub fn layout_of(code: u32) -> Option<(u8, &'static [Field])> {
     Some(match code {
-        7 => (mk::LOCATION, &[("line", 1, b'N'), ("column", 2, b'n'), ("scope", 3, b'0'), ("inlinedAt", 4, b'm'), ("isImplicitCode", 5, b'b')]),
+        7 => (mk::LOCATION, &[("line", 1, b'N'), ("column", 2, b'n'), ("scope", 3, b'0'), ("inlinedAt", 4, b'm'), ("isImplicitCode", 5, b'b'), ("atomGroup", 6, b'n'), ("atomRank", 7, b'n')]),
         13 => (mk::SUBRANGE, &[("count", 1, b'm'), ("lowerBound", 2, b'm'), ("upperBound", 3, b'm'), ("stride", 4, b'm')]),
         14 => (mk::ENUMERATOR, &[]),
         15 => (mk::BASIC, &[("tag", 1, b't'), ("name", 2, b's'), ("size", 3, b'z'), ("align", 4, b'n'), ("encoding", 5, b'e'), ("flags", 6, b'f')]),
@@ -93,8 +93,8 @@ pub fn record(code: u32) -> Option<(u8, &'static [Field])> {
         20 => (mk::UNIT, &[
             ("language", 1, b'e'), ("file", 2, b'M'), ("producer", 3, b's'), ("isOptimized", 4, b'B'), ("flags", 5, b's'),
             ("runtimeVersion", 6, b'N'), ("splitDebugFilename", 7, b's'), ("emissionKind", 8, b'e'), ("enums", 9, b'm'),
-            ("retainedTypes", 10, b'm'), ("globals", 12, b'm'), ("imports", 13, b'm'), ("macros", 16, b'm'), ("dwoId", 14, b'n'),
-            ("splitDebugInlining", 15, b'i'), ("debugInfoForProfiling", 17, b'b'), ("nameTableKind", 18, b'e'),
+            ("retainedTypes", 10, b'm'), ("globals", 12, b'm'), ("imports", 13, b'm'), ("macros", 15, b'm'), ("dwoId", 14, b'n'),
+            ("splitDebugInlining", 16, b'i'), ("debugInfoForProfiling", 17, b'b'), ("nameTableKind", 18, b'e'),
             ("rangesBaseAddress", 19, b'b'), ("sysroot", 20, b's'), ("sdk", 21, b's'),
         ]),
         21 => (mk::SUBPROGRAM, &[
@@ -127,7 +127,7 @@ pub fn record(code: u32) -> Option<(u8, &'static [Field])> {
         34 => (mk::MACRO_FILE, &[("line", 2, b'n'), ("file", 3, b'M'), ("nodes", 4, b'm')]),
         37 => (mk::GLOBAL_EXPR, &[("var", 1, b'M'), ("expr", 2, b'M')]),
         40 => (mk::LABEL, &[("scope", 1, b'M'), ("name", 2, b'S'), ("file", 3, b'm'), ("line", 4, b'n'), ("column", 5, b'n')]),
-        46 => (34, &[]),
+        46 => (mk::ARG_LIST, &[]),
         47 => (35, &[]),
         _ => return None,
     })
@@ -269,6 +269,9 @@ impl N {
     fn always(mut self, k: &'static str, n: u64) -> N {
         self.2.push((k, F::UInt(n)));
         self
+    }
+    fn lang(self, l: c_uint) -> N {
+        if l == 0 { self } else { self.raw("runtimeLang", language_code(l as u64)) }
     }
     fn flag(self, k: &'static str, on: bool) -> N {
         if on { self.raw(k, "true") } else { self }
@@ -424,7 +427,9 @@ pub fn expression(ops: &[u64]) -> Vec<String> {
             }
         };
         out.push(format!("DW_OP_{name}"));
-        out.extend(ops[i + 1..].iter().take(args).map(u64::to_string));
+        // The type of a conversion has a name.
+        let named = |k: usize, n: u64| if ops[i] == 0x1001 && k == 1 { encoding(n as c_uint) } else { n.to_string() };
+        out.extend(ops[i + 1..].iter().take(args).enumerate().map(|(k, &n)| named(k, n)));
         i += 1 + args;
     }
     out
@@ -435,17 +440,13 @@ fn expr_node(c: C, ops: &[u64]) -> Md {
     n.get(c)
 }
 
-/// LLVMDbgRecordRef.
-pub struct Record {
-    /// LLVMDbgRecordKind.
-    kind: c_int,
-    val: V,
-    var: Md,
-    expr: Md,
-    loc: Md,
+fn record(kind: c_int, val: V, var: Md, expr: Md, loc: Md, at: V) -> *mut Record {
+    let val = if val.is_null() { Md::NULL } else { val.ctx().md_val(val) };
+    at.add_record(Record { kind, val, var, expr, loc, ..Default::default() })
 }
-fn record(kind: c_int, val: V, var: Md, expr: Md, loc: Md) -> *mut Record {
-    Box::into_raw(Box::new(Record { kind, val, var, expr, loc }))
+/// Before the terminator of a block, or at its end when it has none yet.
+fn end_of(b: V) -> V {
+    b.terminator().some().unwrap_or(b)
 }
 
 fn i64_md(c: C, n: i64) -> Md {
@@ -530,6 +531,24 @@ capi! {
             if !l.is_empty() {
                 d.unit.set_field(k, F::Md(c.md_node(l)));
             }
+        }
+        // Files that include others are made last, when what they define is known.
+        for (parent, l) in &d.macros {
+            let nodes = F::Md(c.md_node(l));
+            if parent.is_null() {
+                d.unit.set_field("macros", nodes);
+            } else if let Some(t) = parent.di().filter(|_| parent.temp) {
+                let mut t = t.clone();
+                t.fields.push(("nodes", nodes));
+                parent.replace_temp(c.md_di(t, false));
+            }
+        }
+        let mut unit = d.unit;
+        if let MX::Di(u) = &mut unit.x {
+            // These come right after the kind of emission.
+            const ORDER: [&str; 6] = ["enums", "retainedTypes", "globals", "imports", "macros", "dwoId"];
+            let start = u.fields.iter().position(|f| f.0 == "emissionKind").map_or(0, |i| i + 1);
+            u.fields[start..].sort_by_key(|f| ORDER.iter().position(|o| *o == f.0).unwrap_or(ORDER.len()));
         }
     }
     fn LLVMDIBuilderFinalizeSubprogram(_d: D, _s: Md) {}
@@ -678,7 +697,7 @@ capi! {
     }
     fn LLVMDIBuilderCreateUnionType(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, size: u64, align: u32, flags: c_uint, l: *const Md, n: c_uint, lang: c_uint, id: *const c_char, il: usize) -> Md {
         N::new(mk::COMPOSITE).tag(0x17).str("name", bytes(name, nl)).scope(scope).md("file", file).num("line", line as u64)
-            .num("size", size).num("align", align as u64).flags(flags).link("elements", d.elements(l, n)).num("runtimeLang", lang as u64)
+            .num("size", size).num("align", align as u64).flags(flags).link("elements", d.elements(l, n)).lang(lang)
             .str("identifier", bytes(id, il)).get(d.c())
     }
     fn LLVMDIBuilderCreateArrayType(d: D, size: u64, align: u32, base: Md, l: *const Md, n: c_uint) -> Md {
@@ -721,7 +740,7 @@ capi! {
     fn LLVMDIBuilderCreateStructType(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, size: u64, align: u32, flags: c_uint, base: Md, l: *const Md, n: c_uint, lang: c_uint, vt: Md, id: *const c_char, il: usize) -> Md {
         N::new(mk::COMPOSITE).tag(0x13).str("name", bytes(name, nl)).scope(scope).md("file", file).num("line", line as u64)
             .md("baseType", base).num("size", size).num("align", align as u64).flags(flags).link("elements", d.elements(l, n))
-            .num("runtimeLang", lang as u64).md("vtableHolder", vt).str("identifier", bytes(id, il)).get(d.c())
+            .lang(lang).md("vtableHolder", vt).str("identifier", bytes(id, il)).get(d.c())
     }
     fn LLVMDIBuilderCreateMemberType(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, size: u64, align: u32, off: u64, flags: c_uint, base: Md) -> Md {
         d.member(0x0d, scope, bytes(name, nl), file, line, base, size, align, off, flags).get(d.c())
@@ -801,23 +820,23 @@ capi! {
     fn LLVMDisposeTemporaryMDNode(m: Md) { m.replace_temp(Md::NULL); }
     fn LLVMMetadataReplaceAllUsesWith(m: Md, new: Md) { m.replace_temp(new); }
 
-    fn LLVMDIBuilderInsertDeclareRecordBefore(_d: D, v: V, var: Md, expr: Md, loc: Md, _at: V) -> *mut Record { record(1, v, var, expr, loc) }
-    fn LLVMDIBuilderInsertDeclareRecordAtEnd(_d: D, v: V, var: Md, expr: Md, loc: Md, _b: V) -> *mut Record { record(1, v, var, expr, loc) }
-    fn LLVMDIBuilderInsertDbgValueRecordBefore(_d: D, v: V, var: Md, expr: Md, loc: Md, _at: V) -> *mut Record { record(2, v, var, expr, loc) }
-    fn LLVMDIBuilderInsertDbgValueRecordAtEnd(_d: D, v: V, var: Md, expr: Md, loc: Md, _b: V) -> *mut Record { record(2, v, var, expr, loc) }
-    fn LLVMDIBuilderInsertLabelBefore(_d: D, l: Md, loc: Md, _at: V) -> *mut Record { record(0, V::NULL, l, Md::NULL, loc) }
-    fn LLVMDIBuilderInsertLabelAtEnd(_d: D, l: Md, loc: Md, _b: V) -> *mut Record { record(0, V::NULL, l, Md::NULL, loc) }
-    fn LLVMGetFirstDbgRecord(_i: V) -> *mut Record { std::ptr::null_mut() }
-    fn LLVMGetLastDbgRecord(_i: V) -> *mut Record { std::ptr::null_mut() }
-    fn LLVMGetNextDbgRecord(_r: *mut Record) -> *mut Record { std::ptr::null_mut() }
-    fn LLVMGetPreviousDbgRecord(_r: *mut Record) -> *mut Record { std::ptr::null_mut() }
+    fn LLVMDIBuilderInsertDeclareRecordBefore(_d: D, v: V, var: Md, expr: Md, loc: Md, at: V) -> *mut Record { record(1, v, var, expr, loc, at) }
+    fn LLVMDIBuilderInsertDeclareRecordAtEnd(_d: D, v: V, var: Md, expr: Md, loc: Md, b: V) -> *mut Record { record(1, v, var, expr, loc, end_of(b)) }
+    fn LLVMDIBuilderInsertDbgValueRecordBefore(_d: D, v: V, var: Md, expr: Md, loc: Md, at: V) -> *mut Record { record(2, v, var, expr, loc, at) }
+    fn LLVMDIBuilderInsertDbgValueRecordAtEnd(_d: D, v: V, var: Md, expr: Md, loc: Md, b: V) -> *mut Record { record(2, v, var, expr, loc, end_of(b)) }
+    fn LLVMDIBuilderInsertLabelBefore(_d: D, l: Md, loc: Md, at: V) -> *mut Record { record(0, V::NULL, l, Md::NULL, loc, at) }
+    fn LLVMDIBuilderInsertLabelAtEnd(_d: D, l: Md, loc: Md, b: V) -> *mut Record { record(0, V::NULL, l, Md::NULL, loc, end_of(b)) }
+    fn LLVMGetFirstDbgRecord(i: V) -> *mut Record { i.records().first().map_or(std::ptr::null_mut(), |r| &**r as *const Record as *mut Record) }
+    fn LLVMGetLastDbgRecord(i: V) -> *mut Record { i.records().last().map_or(std::ptr::null_mut(), |r| &**r as *const Record as *mut Record) }
+    fn LLVMGetNextDbgRecord(r: *mut Record) -> *mut Record { beside(r, 1) }
+    fn LLVMGetPreviousDbgRecord(r: *mut Record) -> *mut Record { beside(r, -1) }
     fn LLVMDbgRecordGetDebugLoc(r: *mut Record) -> Md { unsafe { (*r).loc } }
     fn LLVMDbgRecordGetKind(r: *mut Record) -> c_int { unsafe { (*r).kind } }
-    fn LLVMDbgVariableRecordGetValue(r: *mut Record, _i: c_uint) -> V { unsafe { (*r).val } }
+    fn LLVMDbgVariableRecordGetValue(r: *mut Record, _i: c_uint) -> V { unsafe { (*r).val.some().and_then(|m| m.val()).unwrap_or(V::NULL) } }
     fn LLVMDbgVariableRecordGetVariable(r: *mut Record) -> Md { unsafe { (*r).var } }
     fn LLVMDbgVariableRecordGetExpression(r: *mut Record) -> Md { unsafe { (*r).expr } }
     fn LLVMPrintDbgRecordToString(r: *mut Record) -> *mut c_char {
-        message(["#dbg_label()", "#dbg_declare()", "#dbg_value()", "#dbg_assign()"][unsafe { (*r).kind } as usize])
+        message(crate::print::record(unsafe { &*r }))
     }
 
     fn LLVMDIBuilderCreateAutoVariable(d: D, scope: Md, name: *const c_char, nl: usize, file: Md, line: c_uint, ty: Md, _keep: Bool, flags: c_uint, align: u32) -> Md {
@@ -841,6 +860,13 @@ capi! {
     fn LLVMGetDebugLocFilename(v: V, len: *mut c_uint) -> *const c_char { field_str(file_of(v), "filename", len) }
     fn LLVMGetDebugLocLine(v: V) -> c_uint { place(v).some().map_or(0, |m| m.field_num("line") as c_uint) }
     fn LLVMGetDebugLocColumn(v: V) -> c_uint { place(v).some().map_or(0, |m| m.field_num("column") as c_uint) }
+}
+
+fn beside(r: *mut Record, by: isize) -> *mut Record {
+    let owner = unsafe { (*r).owner };
+    let l = owner.records();
+    let i = l.iter().position(|x| std::ptr::eq(&**x, r)).unwrap_or(usize::MAX - 1);
+    l.get(i.wrapping_add_signed(by)).map_or(std::ptr::null_mut(), |r| &**r as *const Record as *mut Record)
 }
 
 /// Location of an instruction, description of a function or of a variable.
@@ -885,7 +911,7 @@ impl D {
     }
     fn composite(self, tag: c_uint, name: &[u8], scope: Md, file: Md, line: c_uint, size: u64, align: u32, flags: c_uint, lang: c_uint, id: &[u8]) -> N {
         N::new(mk::COMPOSITE).tag(tag as u16).str("name", name).scope(scope).md("file", file).num("line", line as u64)
-            .num("size", size).num("align", align as u64).flags(flags).num("runtimeLang", lang as u64).str("identifier", id)
+            .num("size", size).num("align", align as u64).flags(flags).lang(lang).str("identifier", id)
     }
     fn global_var(self, scope: Md, name: &[u8], link: &[u8], file: Md, line: c_uint, ty: Md, local: Bool, def: bool, decl: Md, align: u32) -> N {
         N::new(mk::GLOBAL_VAR).hidden_tag(0x34).str("name", name).str("linkageName", link).link("scope", scope).md("file", file)

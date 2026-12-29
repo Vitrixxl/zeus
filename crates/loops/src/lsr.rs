@@ -405,12 +405,13 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
     for c in &counters {
         for e in [c.start, c.step] {
             ok &= se.can_expand(cx, e, end);
-            setup += se.cost(e);
+            // What moves out of the loops around is paid once.
+            setup += if ok && se.outermost(cx, e, end) != end { 0 } else { se.cost(e) };
         }
     }
     for &b in &bases {
         ok &= se.can_expand(cx, b, end);
-        setup += se.cost(b);
+        setup += if ok && se.outermost(cx, b, end) != end { 0 } else { se.cost(b) };
     }
     for f in forms.iter().flatten() {
         if f.base != Ex::NONE {
@@ -520,8 +521,14 @@ fn latch_test(ctx: &Ctx, f: &Func, lp: &Loop, se: &mut Scev) -> Option<Test> {
         e = se.at(cx, v, at);
     }
     let (start, step) = se.affine_in(e, lp.head)?;
-    let n = se.zext(cx, count, 64);
-    let turns = se.add_const(cx, n, 1);
+    // One more than the count: before the extension when that does not wrap, n - 1 + 1 is then n.
+    let turns = if se.range_at(cx, count, lp.head).umax() < crate::range::mask(se.bits(count)) {
+        let n = se.add_const(cx, count, 1);
+        se.zext(cx, n, 64)
+    } else {
+        let n = se.zext(cx, count, 64);
+        se.add_const(cx, n, 1)
+    };
     let free = f.as_iconst(o) == Some(0) && matches!(f.op(v), Op::Add | Op::Sub) && matches!(i.ipred(), IPred::Eq | IPred::Ne);
     let ok = reads == 1 && se.can_expand(cx, turns, f.term(lp.pre)) && se.cost(turns) <= 12;
     ok.then_some(Test { cmp, v, e, start, step, turns, max, free })
@@ -549,7 +556,8 @@ fn rewrite(
         if x.base != Ex::NONE && !regs.iter().any(|r| r.0 == x.base) {
             let bits = se.bits(x.base);
             let ty = if se.node(x.base).ptr { Ty::PTR } else { Ty::int(bits as u32) };
-            let v = se.expand(ctx, f, an, x.base, ty, end);
+            let at = se.outermost(Cx { ctx, f, an }, x.base, end);
+            let v = se.expand(ctx, f, an, x.base, ty, at);
             regs.push((x.base, v));
         }
     }
@@ -557,8 +565,10 @@ fn rewrite(
     for c in counters.iter_mut() {
         let ptr = se.node(c.start).ptr;
         let ty = if ptr { Ty::PTR } else { Ty::int(se.bits(c.start) as u32) };
-        let s = se.expand(ctx, f, an, c.start, ty, end);
-        let by = se.expand(ctx, f, an, c.step, Ty::int(se.bits(c.step) as u32), end);
+        let at = se.outermost(Cx { ctx, f, an }, c.start, end);
+        let s = se.expand(ctx, f, an, c.start, ty, at);
+        let at = se.outermost(Cx { ctx, f, an }, c.step, end);
+        let by = se.expand(ctx, f, an, c.step, Ty::int(se.bits(c.step) as u32), at);
         let i = f.phi(ty, &[(s, lp.pre), (s, lp.latch)]);
         let first = f.first(lp.head);
         c.phi = f.insert_before(first, i);

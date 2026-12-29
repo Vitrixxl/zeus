@@ -5,6 +5,34 @@ use crate::types::*;
 /// What the x86-64 System V back end lays data out with.
 pub const X86_64: &str = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 
+/// Adds what newer versions expect of x86 layouts, as LLVM does when it reads an older file.
+pub fn upgrade(s: &[u8], triple: &[u8]) -> Vec<u8> {
+    let mut s = String::from_utf8_lossy(s).into_owned();
+    let t = String::from_utf8_lossy(triple);
+    if !(t.starts_with("x86_64") || t.starts_with('i') && t.get(2..4) == Some("86")) {
+        return s.into_bytes();
+    }
+    const SPACES: &str = "-p270:32:32-p271:32:32-p272:64:64";
+    if !s.contains(SPACES) && (s.starts_with("e-m:") || s.starts_with("E-m:")) && s.len() > 5 {
+        let at = if s[5..].starts_with("-p:32:32") { 13 } else { 5 };
+        if s[at..].starts_with('-') {
+            s.insert_str(at, SPACES);
+        }
+    }
+    if !s.contains("-i128:128") && s.starts_with('e') {
+        // Before the first specification that is not about mangling, pointers or integers.
+        let mut at = 1;
+        for part in s[1..].split_inclusive('-').skip(1).map(|p| p.trim_end_matches('-')) {
+            if !part.starts_with(['m', 'p', 'i']) {
+                break;
+            }
+            at += 1 + part.len();
+        }
+        s.insert_str(at, "-i128:128");
+    }
+    s.into_bytes()
+}
+
 #[derive(Clone)]
 pub struct DataLayout {
     pub text: Name2,

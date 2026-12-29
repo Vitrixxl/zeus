@@ -21,7 +21,7 @@ usage: zeus-fuzz [run] [options]      look for failures
   --max N            stop after N different failures (default 40)
 zeus-fuzz one GEN SEED [--config C]   replay one program
 zeus-fuzz gen ir SEED                 print one generated module
-zeus-fuzz reduce FILE [--config C] [--time SECONDS]   shrink a failing .ll or .bc, result next to it (.min.ll)
+zeus-fuzz reduce FILE [--config C] [--time SECONDS]   shrink a failing .ll or .bc, result next to it (.min.ll; .func.ll = only the function at fault)
 zeus-fuzz test FILE                   exit 0 if FILE still fails as $FUZZ_KIND says (used by llvm-reduce)";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,14 +64,21 @@ fn shape(s: &str) -> String {
     out.trim_end().chars().take(160).collect()
 }
 
-/// Links the object and runs it.
+/// Links the object, with the rest of the program when only one function is under test, and runs it.
 fn run(t: &Tools, obj: &Path, limit: u32) -> Result<Outcome, Bad> {
+    let rest = std::env::var_os("FUZZ_REST");
+    link_and_run(t, obj, rest.as_deref().map(Path::new), limit)
+}
+
+fn link_and_run(t: &Tools, obj: &Path, rest: Option<&Path>, limit: u32) -> Result<Outcome, Bad> {
     let exe = obj.with_extension("exe");
     let mut a: Vec<OsString> = vec!["clang".into(), "-w".into()];
     if t.lld {
         a.push("-fuse-ld=lld".into());
     }
-    a.extend([obj.into(), "-lm".into(), "-o".into(), exe.clone().into()]);
+    a.push(obj.into());
+    a.extend(rest.map(|r| r.into()));
+    a.extend(["-lm".into(), "-o".into(), exe.clone().into()]);
     let l = Run::new(a).go();
     if l.code != 0 {
         return Err(Bad::Link(first(&l.text())));
@@ -455,6 +462,52 @@ fn still_fails(f: &Path) -> bool {
     ok
 }
 
+/// The one function that is wrong when Zeus compiles it alone and clang the rest: its module, and the rest as an object and as IR.
+fn guilty(t: &Tools, c: &Config, file: &Path, dir: &Path, limit: u64) -> Option<(String, PathBuf, PathBuf, PathBuf)> {
+    let start = Instant::now();
+    // Both parts must see each other's functions and variables.
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut open = String::with_capacity(text.len());
+    let mut names = Vec::new();
+    for l in text.lines() {
+        let mut l = l.to_string();
+        if l.starts_with("define ") || l.starts_with('@') {
+            l = l.replacen(" internal ", " ", 1).replacen(" private ", " ", 1).replacen(" local_unnamed_addr ", " ", 1);
+        }
+        if l.starts_with("define ")
+            && let Some(n) = l.split_once('@').and_then(|(_, r)| r.split_once('('))
+            && !n.0.starts_with('"')
+        {
+            names.push(n.0.to_string());
+        }
+        open.push_str(&l);
+        open.push('\n');
+    }
+    let whole = dir.join("open.ll");
+    std::fs::write(&whole, open).ok()?;
+    let want = reference(t, &whole, dir)?;
+    // Longest functions last to be tried would waste time: they are the likeliest.
+    for (i, n) in names.iter().enumerate() {
+        if start.elapsed().as_secs() > limit {
+            return None;
+        }
+        let (one, rest, robj, obj) = (dir.join(format!("f{i}.ll")), dir.join(format!("r{i}.ll")), dir.join(format!("r{i}.o")), dir.join(format!("f{i}.o")));
+        let extract = |extra: &[&str], out: &Path| {
+            let mut a: Vec<OsString> = vec!["llvm-extract".into(), "-S".into(), format!("--func={n}").into()];
+            a.extend(extra.iter().map(OsString::from));
+            a.extend([whole.clone().into(), "-o".into(), out.into()]);
+            Run::new(a).go().code == 0
+        };
+        if !extract(&[], &one) || !extract(&["--delete"], &rest) || compile(c, &one, &obj).is_err() || compile(&build::config("O0").unwrap(), &rest, &robj).is_err() {
+            continue;
+        }
+        if link_and_run(t, &obj, Some(&robj), 10).is_ok_and(|o| !same(&want, &o)) {
+            return Some((n.clone(), one, robj, rest));
+        }
+    }
+    None
+}
+
 /// Drops functions, then blocks and instructions, then details, while the failure stays. Gives FILE.min.ll.
 fn reduce(file: &Path, c: &Config, bad: &Bad, limit: u64) -> Option<PathBuf> {
     let start = Instant::now();
@@ -469,13 +522,20 @@ fn reduce(file: &Path, c: &Config, bad: &Bad, limit: u64) -> Option<PathBuf> {
         Kind::Clang { level, .. } => ["clang", level, "-w", "-c", "{in}", "-o", "{out}"].join("\u{1f}"),
     };
     let me = std::env::current_exe().ok()?;
-    let env = vec![("FUZZ_KIND".to_string(), kind.to_string()), ("FUZZ_MESSAGE".into(), message), ("FUZZ_COMMAND".into(), command), ("ZEUS_ROOT".into(), runner::root().to_string_lossy().into_owned())];
+    let mut env = vec![("FUZZ_KIND".to_string(), kind.to_string()), ("FUZZ_MESSAGE".into(), message), ("FUZZ_COMMAND".into(), command), ("ZEUS_ROOT".into(), runner::root().to_string_lossy().into_owned())];
     let best = dir.join("best.ll");
     let mut a: Vec<OsString> = vec!["llvm-dis".into(), file.into(), "-o".into(), best.clone().into()];
     if file.extension().is_some_and(|e| e == "ll") {
         a = vec!["cp".into(), file.into(), best.clone().into()];
     }
     Run::new(a).go();
+    // A wrong program: first the function, then only that function shrinks, which is much faster.
+    let alone = if kind == "wrong" { guilty(&tools(), c, &best, &dir, limit / 3) } else { None };
+    if let Some((name, one, robj, _)) = &alone {
+        eprintln!("in function {name}");
+        let _ = std::fs::copy(one, &best);
+        env.push(("FUZZ_REST".into(), robj.to_string_lossy().into_owned()));
+    }
     let stages = [
         "function-bodies,functions,global-values,aliases",
         "basic-blocks,unreachable-basic-blocks,simplify-conditionals-true,simplify-conditionals-false,simplify-cfg,instructions",
@@ -528,7 +588,14 @@ fn reduce(file: &Path, c: &Config, bad: &Bad, limit: u64) -> Option<PathBuf> {
         size = now;
     }
     let min = file.with_extension("min.ll");
-    let ok = hash_file(&best) != hash_file(file) && std::fs::copy(&best, &min).is_ok();
+    let mut ok = hash_file(&best) != hash_file(file);
+    if let Some((_, _, _, rest)) = &alone {
+        // The function to read, and the whole program to run.
+        let _ = std::fs::copy(&best, file.with_extension("func.ll"));
+        ok = Run::new(["llvm-link".into(), "-S".into(), rest.clone().into_os_string(), best.clone().into_os_string(), "-o".into(), min.clone().into_os_string()]).go().code == 0;
+    } else {
+        ok = ok && std::fs::copy(&best, &min).is_ok();
+    }
     let _ = std::fs::remove_dir_all(&dir);
     ok.then_some(min)
 }

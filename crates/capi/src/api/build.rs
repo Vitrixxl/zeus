@@ -14,6 +14,8 @@ pub struct Builder {
     block: V,
     /// Where new instructions go: before this one, or at the end of the block.
     at: V,
+    /// Before the debug records of `at` too.
+    head: bool,
     loc: Md,
     fpmath: Md,
 }
@@ -34,16 +36,19 @@ impl B {
     }
     fn insert(self, mut i: V, name: *const c_char) -> V {
         if !self.block.is_null() {
-            i.insert_inst(self.block, self.at);
+            i.insert_inst_at(self.block, self.at, self.head);
         }
         i.set_name(cstr(name));
-        if !self.loc.is_null() {
-            i.set_metadata(0, self.loc);
-        }
+        self.locate(i);
         if !self.fpmath.is_null() && i.ty.scalar().is_float() {
             i.set_metadata(3, self.fpmath);
         }
         i
+    }
+    fn locate(self, mut i: V) {
+        if !self.loc.is_null() {
+            i.set_metadata(0, self.loc);
+        }
     }
     fn new(self, o: u8, t: T, ops: &[V], name: *const c_char) -> V {
         self.insert(inst(o, t, ops), name)
@@ -223,7 +228,7 @@ casts! {
 capi! {
     // ---- the builder ----
     fn LLVMCreateBuilderInContext(c: C) -> B {
-        B(Box::into_raw(Box::new(Builder { ctx: c, block: V::NULL, at: V::NULL, loc: Md::NULL, fpmath: Md::NULL })))
+        B(Box::into_raw(Box::new(Builder { ctx: c, block: V::NULL, at: V::NULL, head: false, loc: Md::NULL, fpmath: Md::NULL })))
     }
     fn LLVMCreateBuilder() -> B { LLVMCreateBuilderInContext(core::global_context()) }
     fn LLVMDisposeBuilder(b: B) { drop(unsafe { Box::from_raw(b.0) }); }
@@ -231,24 +236,34 @@ capi! {
     fn LLVMPositionBuilder(mut b: B, block: V, at: V) {
         b.block = block;
         b.at = at;
+        b.head = false;
+        // As LLVM, new instructions get the location of the one they are put before.
+        if let Some(i) = at.some()
+            && let Some(l) = i.metadata(0).some()
+        {
+            b.loc = l;
+        }
     }
-    fn LLVMPositionBuilderBeforeDbgRecords(b: B, block: V, at: V) { LLVMPositionBuilder(b, block, at); }
+    fn LLVMPositionBuilderBeforeDbgRecords(mut b: B, block: V, at: V) {
+        LLVMPositionBuilder(b, block, at);
+        b.head = !at.is_null();
+    }
     fn LLVMPositionBuilderBefore(b: B, at: V) { LLVMPositionBuilder(b, at.parent, at); }
-    fn LLVMPositionBuilderBeforeInstrAndDbgRecords(b: B, at: V) { LLVMPositionBuilder(b, at.parent, at); }
+    fn LLVMPositionBuilderBeforeInstrAndDbgRecords(b: B, at: V) { LLVMPositionBuilderBeforeDbgRecords(b, at.parent, at); }
     fn LLVMPositionBuilderAtEnd(b: B, block: V) { LLVMPositionBuilder(b, block, V::NULL); }
     fn LLVMGetInsertBlock(b: B) -> V { b.block }
     fn LLVMClearInsertionPosition(b: B) { LLVMPositionBuilder(b, V::NULL, V::NULL); }
     fn LLVMInsertIntoBuilder(b: B, i: V) {
         if !b.block.is_null() {
-            i.insert_inst(b.block, b.at);
+            i.insert_inst_at(b.block, b.at, b.head);
         }
         i.set_name(b"");
     }
     fn LLVMInsertIntoBuilderWithName(b: B, i: V, name: *const c_char) { b.insert(i, name); }
     fn LLVMGetCurrentDebugLocation2(b: B) -> Md { b.loc }
     fn LLVMSetCurrentDebugLocation2(mut b: B, loc: Md) { b.loc = loc; }
-    fn LLVMSetInstDebugLocation(b: B, mut i: V) { i.set_metadata(0, b.loc); }
-    fn LLVMAddMetadataToInst(b: B, mut i: V) { i.set_metadata(0, b.loc); }
+    fn LLVMSetInstDebugLocation(b: B, i: V) { b.locate(i); }
+    fn LLVMAddMetadataToInst(b: B, i: V) { b.locate(i); }
     fn LLVMBuilderGetDefaultFPMathTag(b: B) -> Md { b.fpmath }
     fn LLVMBuilderSetDefaultFPMathTag(mut b: B, m: Md) { b.fpmath = m; }
     fn LLVMSetCurrentDebugLocation(mut b: B, l: V) { b.loc = if l.is_null() { Md::NULL } else { core::node_of(l) }; }

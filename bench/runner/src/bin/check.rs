@@ -114,7 +114,8 @@ fn walk(base: &Path, d: &Path, deep: bool, out: &mut Vec<Test>) {
             continue;
         }
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if matches!(ext, "c" | "cpp" | "cc" | "ll") {
+        // The fuzzer's extracts have no main and undefined callees; the whole program is next to them.
+        if matches!(ext, "c" | "cpp" | "cc" | "ll") && !p.to_string_lossy().ends_with(".func.ll") {
             let name = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
             out.push(Test { name, cpp: matches!(ext, "cpp" | "cc"), src: p });
         }

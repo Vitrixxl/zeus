@@ -215,7 +215,8 @@ impl Scev {
     fn read(&mut self, cx: Cx, v: Val) -> Ex {
         let f = cx.f;
         let i = *f.inst(v);
-        if !Scev::handles(f, v) {
+        // A cast from a wider integer or a vector says nothing either.
+        if !Scev::handles(f, v) || i.op.is_cast() && !Scev::handles(f, i.va()) {
             return self.unknown(cx, v);
         }
         let bits = i.ty.bits() as u8;

@@ -993,6 +993,7 @@ impl Func {
         Val(self.extra[self.inst(v).a as usize])
     }
     /// The function a Call or Invoke names directly.
+    #[inline]
     pub fn callee_sym(&self, v: Val) -> Option<Sym> {
         let i = self.inst(self.callee(v));
         (i.op == Op::SymAddr && i.sym_off() == 0).then_some(Sym(i.a))

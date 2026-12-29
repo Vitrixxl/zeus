@@ -107,6 +107,10 @@ impl Nest {
             leaf::why("nest: not lifted");
             return false;
         };
+        if !weave::ends_well(&nest) {
+            leaf::why("nest: a value of the last iteration is used after it");
+            return false;
+        }
         let facts = facts::Facts::at(f, &g.cfg, &g.dom, &mut self.polys, g.loops.loops[l as usize].header);
         let Some(deps) = order::Deps::new(ctx, f, &nest, &self.polys, mem, &facts) else {
             leaf::why("nest: too many accesses");
@@ -116,6 +120,9 @@ impl Nest {
         nest.settle(&calm);
         let e = sched::Estimator::new(f, &nest, &self.polys, cost, &deps);
         let Some((s, _)) = sched::choose(&e, &deps, 0) else { return false };
+        if std::env::var_os("ZEUS_NEST_DUMP").is_some() {
+            eprintln!("{nest:?}");
+        }
         let moves = e.moves;
         let before = f.clone();
         match weave::emit(ctx, f, &nest, &self.polys, &moves, &deps, cost, &s) {

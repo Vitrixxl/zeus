@@ -38,8 +38,8 @@ pub struct Entry {
     kind: c_uint,
     md: Md,
 }
-fn entries(v: V, debug: bool, n: *mut usize) -> *mut Entry {
-    let mut l: Vec<_> = v.mds.as_ref().map_or(Vec::new(), |m| m.iter().filter(|m| debug || m.0 != 0).copied().collect());
+fn entries(v: V, n: *mut usize) -> *mut Entry {
+    let mut l: Vec<_> = v.mds.as_ref().map_or(Vec::new(), |m| m.to_vec());
     l.sort_by_key(|m| m.0);
     put(n, l.len());
     // SAFETY: room for all of them.
@@ -78,8 +78,9 @@ capi! {
     fn LLVMSetMetadata(mut v: V, kind: c_uint, m: V) {
         v.set_metadata(kind, if m.is_null() { Md::NULL } else { core::node_of(m) });
     }
-    fn LLVMInstructionGetAllMetadataOtherThanDebugLoc(v: V, n: *mut usize) -> *mut Entry { entries(v, false, n) }
-    fn LLVMGlobalCopyAllMetadata(v: V, n: *mut usize) -> *mut Entry { entries(v, true, n) }
+    // LLVM gives the location too, despite the name.
+    fn LLVMInstructionGetAllMetadataOtherThanDebugLoc(v: V, n: *mut usize) -> *mut Entry { entries(v, n) }
+    fn LLVMGlobalCopyAllMetadata(v: V, n: *mut usize) -> *mut Entry { entries(v, n) }
     fn LLVMDisposeValueMetadataEntries(e: *mut Entry) { unsafe { free(e.cast()) } }
     fn LLVMValueMetadataEntriesGetKind(e: *mut Entry, i: c_uint) -> c_uint { unsafe { (*e.add(i as usize)).kind } }
     fn LLVMValueMetadataEntriesGetMetadata(e: *mut Entry, i: c_uint) -> Md { unsafe { (*e.add(i as usize)).md } }

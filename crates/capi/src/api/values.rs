@@ -542,7 +542,8 @@ pub fn shuffle_mask(mask: V) -> Vec<i32> {
     (0..mask.ty.n).map(|i| element(mask, i).filter(|e| !is_undef(*e)).map_or(-1, |e| e.bits() as i32)).collect()
 }
 pub fn shuffle_type(vec: T, mask: T) -> T {
-    mask.with_scalar(vec.subs[0])
+    let (e, n) = (vec.subs[0], mask.n as u32);
+    if vec.kind == tk::SVEC { vec.ctx.scalable(e, n) } else { vec.ctx.vec(e, n) }
 }
 fn asm(v: &V) -> &Asm {
     match &v.x {

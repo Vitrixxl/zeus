@@ -536,6 +536,45 @@ impl Lg<'_> {
             .collect()
     }
 
+    /// Lanes of float (half included) or double to 32-bit integers.
+    pub fn floats_to_i32(&mut self, from: Ty, p: &[Val], n: u32, signed: bool) -> Vec<Val> {
+        if from == Ty::F64 {
+            return self.f64_to_i32(p, n, signed);
+        }
+        let low = self.across(Op::FpToSi, p, n, Ty::I32);
+        if signed {
+            return low;
+        }
+        let q: Vec<Val> = p
+            .iter()
+            .map(|&x| {
+                let k = self.splat(self.f.ty(x), 0x4f00_0000);
+                self.fbin(Op::FSub, x, k, Fl::NONE)
+            })
+            .collect();
+        let high = self.across(Op::FpToSi, &q, n, Ty::I32);
+        self.join_unsigned(&low, &high)
+    }
+    /// Comparisons of floats as lanes of 0 or -1 in the layout of i32.
+    pub fn float_mask_lanes(&mut self, m: &[Val]) -> Vec<Val> {
+        let mut out = Vec::new();
+        for &m in m {
+            let k = self.ty(m).lanes();
+            let int = Ty::vec(k, Ty::I32).unwrap();
+            if shape::legal(self.c, int) {
+                out.push(self.emit(Inst::un(Op::SExt, int, m)));
+                continue;
+            }
+            let ft = Ty::vec(k, Ty::F32).unwrap();
+            let (o, z) = (self.splat(ft, u64::MAX), self.f.zero(ft));
+            let x = self.select(m, o, z);
+            for h in self.halves(&[x]) {
+                out.push(self.bitcast(h, Ty::vec(4, Ty::I32).unwrap()));
+            }
+        }
+        out
+    }
+
     pub fn vector_convert(&mut self, v: Val) -> Res {
         let i = *self.f.inst(v);
         let from = self.ty(i.va());
@@ -543,12 +582,12 @@ impl Lg<'_> {
         let split = shape::lanes(from) == Lanes::Split || shape::lanes(i.ty) == Lanes::Split;
         use Op::*;
         let to_float = matches!(i.op, SiToFp | UiToFp);
-        if !split && is_half(b) && (a == Ty::F32 || to_float && a.bits() <= 16) {
+        if !split && is_half(b) && (a == Ty::F32 || to_float && (a.bits() <= 16 || a.bits() <= 32 && b == Ty::F16)) {
             // Through float.
             let f = if to_float {
                 let w = if a == Ty::I1 { self.mask_lanes(i.va(), Ty::I32)? } else { self.small_ints(i.va(), i.op == SiToFp) };
                 let w = if a == Ty::I1 && i.op == UiToFp { w.into_iter().map(|x| self.shift(LShr, x, 31)).collect() } else { w };
-                self.across(SiToFp, &w, n, Ty::F32)
+                if i.op == UiToFp && a.bits() == 32 { self.u32_to_f32(&w, n) } else { self.across(SiToFp, &w, n, Ty::F32) }
             } else {
                 self.get(i.va())
             };
@@ -575,25 +614,7 @@ impl Lg<'_> {
             }
             FpToSi | FpToUi => {
                 let p = self.floats(i.va())?;
-                let signed = i.op == FpToSi || b.bits() < 32;
-                let w = if a == Ty::F64 {
-                    self.f64_to_i32(&p, n, signed)
-                } else {
-                    let low = self.across(FpToSi, &p, n, Ty::I32);
-                    if signed {
-                        low
-                    } else {
-                        let q: Vec<Val> = p
-                            .iter()
-                            .map(|&x| {
-                                let k = self.splat(self.f.ty(x), 0x4f00_0000);
-                                self.fbin(FSub, x, k, Fl::NONE)
-                            })
-                            .collect();
-                        let high = self.across(FpToSi, &q, n, Ty::I32);
-                        self.join_unsigned(&low, &high)
-                    }
-                };
+                let w = self.floats_to_i32(a, &p, n, i.op == FpToSi || b.bits() < 32);
                 let t = self.std(b.bits());
                 self.truncate(&w, n, t)
             }

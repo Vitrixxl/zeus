@@ -287,6 +287,7 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph, touched: 
                     && !abi
                 {
                     plan.consts.push((i as u32, c));
+                    plan.addresses |= sig.params[i].is_ptr();
                 }
                 if !live[start[k] + i] && !old.attrs.any(ParamAttr::INREG | ParamAttr::NEST | ParamAttr::SWIFTSELF | ParamAttr::SWIFTERROR | ParamAttr::BYVAL | ParamAttr::SRET) {
                     plan.params.push(To::Gone);
@@ -347,6 +348,13 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph, touched: 
         w.run(ctx, f, plans[k].as_ref(), &bodies[k].sites, &plans)
     });
     for (k, p) in plans.iter().enumerate() {
+        if p.as_ref().is_some_and(|p| p.addresses) {
+            let f = &mut m.funcs[k];
+            f.attrs = f.attrs.without(FnAttr::ARGMEMONLY);
+            if let SymKind::Func { attrs, .. } = &mut m.ctx.syms[f.sym.0 as usize].kind {
+                *attrs = attrs.without(FnAttr::ARGMEMONLY);
+            }
+        }
         if let Some(sig) = p.as_ref().and_then(|p| p.sig) {
             let s = m.funcs[k].sym;
             m.funcs[k].sig = sig;
@@ -380,6 +388,8 @@ struct Plan {
     /// The result, when it is a constant or one of the arguments.
     ret: Flow,
     sig: Option<SigId>,
+    /// An address that was an argument is now in the body: it no longer touches memory only through its arguments.
+    addresses: bool,
 }
 
 fn flow_of(f: &Func, v: Val) -> Flow {
@@ -690,6 +700,9 @@ impl Rewrite {
         // The calls first, while parameters have their old names.
         for s in sites {
             let Some(p) = &plans[s.callee as usize] else { continue };
+            if p.addresses {
+                f.inst_mut(s.call).sub &= !(FnAttr::ARGMEMONLY.0 as u16);
+            }
             let i = *f.inst(s.call);
             if !i.ty.is_void() && s.used {
                 let new = match p.ret {

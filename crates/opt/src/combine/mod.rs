@@ -155,10 +155,13 @@ impl Combine {
         dce::dce(ctx, f, &mut self.uses, &mut self.stack);
         self.cfg.compute(f);
         self.dom = Dom::new(&self.cfg);
+        self.changes = 0;
+        self.fwd.reset();
+        self.copies(f);
+        self.fwd.apply(f);
         self.alias.compute(ctx, f, &self.cfg);
         self.mem.compute(ctx, f, &self.cfg);
         self.fwd.reset();
-        self.changes = 0;
         let n = f.insts.len();
         if !self.warm {
             self.bits.clear();
@@ -237,6 +240,60 @@ impl Combine {
             }
         }
         changes > 0 || dead
+    }
+
+    /// Phis that can only hold one value, even when they feed each other around loops.
+    fn copies(&mut self, f: &mut Func) {
+        let mut phis = std::mem::take(&mut self.stack);
+        phis.clear();
+        for &b in &self.cfg.rpo {
+            let mut v = f.first(b);
+            while v.is_some() && f.op(v) == Op::Phi {
+                phis.push(v);
+                v = f.next(v);
+            }
+        }
+        // `chain` holds the only value seen so far: none, that value, or the phi itself.
+        self.chain.clear();
+        self.chain.resize(f.insts.len(), NONE);
+        let get = |chain: &[u32], f: &Func, v: Val| if f.op(v) == Op::Phi { chain[v.ix()] } else { v.0 };
+        let mut again = !phis.is_empty();
+        while again {
+            again = false;
+            for &p in &phis {
+                if self.chain[p.ix()] == p.0 {
+                    continue;
+                }
+                let mut one = NONE;
+                for (o, _) in f.phi_pairs(p) {
+                    let x = get(&self.chain, f, o);
+                    if x == NONE || x == p.0 || x == one || f.op(o) == Op::Poison {
+                        continue;
+                    }
+                    if one != NONE {
+                        one = p.0;
+                        break;
+                    }
+                    one = x;
+                }
+                if one != self.chain[p.ix()] {
+                    self.chain[p.ix()] = one;
+                    again = true;
+                }
+            }
+        }
+        for &p in &phis {
+            let x = self.chain[p.ix()];
+            if x != p.0 && x != NONE {
+                self.fwd.set(p, Val(x));
+                self.uses[x as usize] += self.uses[p.ix()];
+                self.uses[p.ix()] = 0;
+                f.remove(p);
+                self.changes += 1;
+            }
+        }
+        phis.clear();
+        self.stack = phis;
     }
 
     /// Walks until nothing changes much, `most` times at most. Leaves a graph without unreachable blocks.

@@ -767,6 +767,7 @@ impl Leaf<'_> {
                     }
                     self.address_needs(nest, n.poly, &mut todo);
                 }
+                Kind::Affine => self.address_needs(nest, n.poly, &mut todo),
                 _ => {}
             }
         }
@@ -864,6 +865,9 @@ impl Leaf<'_> {
                         Way::Each if need & VECTOR == 0 => 2 * vf as i32,
                         _ => self.each_cost(n.ty, vf, false),
                     }
+                }
+                Kind::Affine if need & VECTOR != 0 && !poly_nodes(nest, n.poly).is_empty() => {
+                    (0..vf).map(|i| 2 + self.cost.insert(n.ty, i)).sum()
                 }
                 Kind::Affine if need & VECTOR != 0 => 2 * self.cost.regs(n.ty, vf),
                 Kind::Affine if need & LANES != 0 => vf as i32,
@@ -1215,8 +1219,7 @@ fn overlap(g: &mut Gen, c: &Check, count: Val) -> Val {
     let none = [0; 4];
     let (a, b) = match c {
         Check::Near(d, low, high) => {
-            let d = g.int(&d.offset(-low - 1), &none);
-            let d = if g.f.ty(d).is_ptr() { g.here(Inst::un(Op::PtrToInt, Ty::I64, d)) } else { d };
+            let d = g.whole(&d.offset(-low - 1), &none);
             let k = g.f.iconst(Ty::I64, (high - low - 1) as u64);
             return g.icmp(IPred::Ult, d, k);
         }
@@ -1225,8 +1228,7 @@ fn overlap(g: &mut Gen, c: &Check, count: Val) -> Val {
     let one = g.f.iconst(Ty::I64, 1);
     let last = g.here(Inst::bin(Op::Sub, Ty::I64, count, one));
     let ends = |g: &mut Gen, s: &Span| {
-        let base = g.int(&s.base, &none);
-        let base = if g.f.ty(base).is_ptr() { g.here(Inst::un(Op::PtrToInt, Ty::I64, base)) } else { base };
+        let base = g.whole(&s.base, &none);
         let k = g.f.iconst(Ty::I64, s.coef as u64);
         let far = if s.coef == 0 { base } else {
             let m = g.here(Inst::bin(Op::Mul, Ty::I64, last, k));

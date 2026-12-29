@@ -14,6 +14,7 @@ pub mod simplify;
 mod soft;
 pub mod sroa;
 pub mod ssa;
+pub mod tailrec;
 pub mod thread;
 
 use zeus_ir::*;
@@ -99,6 +100,9 @@ impl Opt {
         self.step("sroa", ctx, f, |o, f| o.split_allocas(ctx, f));
         let opt = combine::Options { last: phase == Phase::Late, partial: phase != Phase::Early };
         self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 3, &mut o.clean));
+        if phase == Phase::Early && self.step("tailrec", ctx, f, |_, f| tailrec::run(ctx, f)) {
+            self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 1, &mut o.clean));
+        }
         if phase != Phase::Early {
             self.step("dse", ctx, f, |o, f| o.dead_stores(ctx, f));
         }
@@ -121,7 +125,9 @@ impl Opt {
         self.cfg.compute(f);
         self.alias.compute(ctx, f, &self.cfg);
         self.libs.update(ctx);
-        self.dse.run(ctx, f, &self.cfg, &self.alias, &self.libs)
+        let changed = self.dse.run(ctx, f, &self.cfg, &self.alias, &self.libs);
+        tailrec::mark(ctx, f, &self.cfg, &self.alias);
+        changed
     }
 
     fn split_allocas(&mut self, ctx: &Ctx, f: &mut Func) -> bool {

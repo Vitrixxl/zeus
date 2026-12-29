@@ -67,6 +67,7 @@ struct Shared<'a, F> {
     cg: &'a CallGraph,
     funcs: Slots<Func>,
     done: Slots<Option<Summary>>,
+    calls: Slots<Affinity>,
     scc: Vec<u32>,
     recursive: Vec<bool>,
     /// Functions named by each one that are finished before it starts, sorted.
@@ -86,15 +87,18 @@ pub fn bottom_up<S: Default>(
     simplify: impl Fn(&Ctx, &mut Func, &mut S) + Sync,
 ) -> InlineStats {
     let cg = CallGraph::new(m, opts.threads);
-    bottom_up_with(m, opts, &cg, simplify)
+    bottom_up_with(m, opts, &cg, simplify).0
 }
+
+/// (caller, callee, runs of the calls for one run of the caller).
+pub(crate) type Affinity = Vec<(Sym, Sym, f32)>;
 
 pub(crate) fn bottom_up_with<S: Default>(
     m: &mut Module,
     opts: &Options,
     cg: &CallGraph,
     simplify: impl Fn(&Ctx, &mut Func, &mut S) + Sync,
-) -> InlineStats {
+) -> (InlineStats, Affinity) {
     let n = m.funcs.len();
     let (order, scc) = cg.bottom_up_order();
     let mut position = vec![0u32; n];
@@ -163,12 +167,14 @@ pub(crate) fn bottom_up_with<S: Default>(
 
     let hot = crate::profile::hot_count(m);
     let mut done: Vec<Option<Summary>> = vec![None; n];
+    let mut calls: Vec<Affinity> = vec![Vec::new(); n];
     let shared = Shared {
         ctx: &m.ctx,
         opts,
         cg,
         funcs: Slots::new(&mut m.funcs),
         done: Slots::new(&mut done),
+        calls: Slots::new(&mut calls),
         scc,
         recursive,
         before,
@@ -195,7 +201,7 @@ pub(crate) fn bottom_up_with<S: Default>(
             *attrs = f.attrs;
         }
     }
-    InlineStats { inlined, refused, again }
+    (InlineStats { inlined, refused, again }, calls.concat())
 }
 
 /// Inlines the functions of these names, and only them, wherever they are called from code that is not cold; then runs `after` on
@@ -286,21 +292,26 @@ impl<S: Default> Worker<S> {
             }
             sh.stats[2].fetch_add(1, Relaxed);
         }
-        if !sh.called[me as usize] {
-            return;
-        }
-        if copy::is_sparse(f) {
+        let called = sh.called[me as usize];
+        if called && copy::is_sparse(f) {
             copy::compact(sh.ctx, f);
         }
         let mut s = Summary::new(sh.ctx, f);
+        // SAFETY: as above.
+        let calls = unsafe { sh.calls.get_mut(me as usize) };
         for &b in &f.layout {
             for v in f.block_insts(b) {
-                if let Some(k) = direct_body(sh.ctx, f, v)
-                    && self.certain[k as usize] != self.turn
-                {
-                    s.uncertain.push(k);
+                if let Some(k) = direct_body(sh.ctx, f, v) {
+                    if self.certain[k as usize] != self.turn {
+                        s.uncertain.push(k);
+                    }
+                    let to = f.callee_sym(v).expect("a direct call");
+                    calls.push((f.sym, to, s.freq.get(b.ix()).copied().unwrap_or(1.0)));
                 }
             }
+        }
+        if !called {
+            return;
         }
         s.uncertain.sort_unstable();
         s.uncertain.dedup();

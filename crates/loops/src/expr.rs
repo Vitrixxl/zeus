@@ -556,7 +556,7 @@ impl Scev {
     }
     /// Its distance to zero only grows.
     fn grows(&self, start: Ex, step: Ex) -> bool {
-        self.same_dir(start, step)
+        self.is_const(start, 0) || self.same_dir(start, step)
     }
     /// Makes the canonical sum of `acc.k` and of the (coefficient, term) of `tmp[base..]`.
     fn sum(&mut self, cx: Cx, mut acc: Acc, base: usize) -> Ex {

@@ -38,6 +38,10 @@ pub const T: u64 = 0x400;
 const COMMON: u32 = 0xfff2;
 const ABS: u32 = 0xfff1;
 
+/// In a section of assembly: subtract this target from the next relocation. Both are in one section, so that only the difference is
+/// written. (ELF gives this number to the size of a symbol, which nothing here asks for.)
+pub const MINUS: RelKind = RelKind::Size32;
+
 /// A section of module-level or inline assembly.
 #[derive(Clone, Debug, Default)]
 pub struct AsmSection {
@@ -1019,6 +1023,16 @@ impl<'a> Obj<'a> {
         (p.sec == sec && p.sec != 0 && self.secs[sec as usize].flags & M == 0).then_some(p.off)
     }
 
+    fn known_place(&self, to: To) -> Option<Place> {
+        let p = match to {
+            To::At(p) => p,
+            To::Sym(s) => self.place_of(s),
+            To::Extra(x) => self.extra[x as usize].place,
+            To::Local(_) => return None,
+        };
+        (p.sec != 0 && p.sec & GLOBAL == 0).then_some(p)
+    }
+
     // ---- output ----
 
     /// Applies or records one relocation of section `sec`, whose bytes are at `base` in `out`.
@@ -1141,11 +1155,32 @@ impl<'a> Obj<'a> {
             }
             for (off, u, n) in units {
                 let unit = self.units[u as usize];
+                let mut minus = None;
                 for r in &unit.sections[n as usize].relocs {
                     let to = match r.target {
                         RelTarget::Name(n) => self.named(&unit.names[n as usize]),
                         _ => To::At(Place { sec, off }),
                     };
+                    if r.kind == MINUS {
+                        minus = self.known_place(to);
+                        if minus.is_none() {
+                            return Err("assembly: distance to something not defined here".into());
+                        }
+                        continue;
+                    }
+                    if let Some(m) = minus.take() {
+                        let p = self.known_place(to).filter(|p| p.sec == m.sec).ok_or("assembly: distance between two sections")?;
+                        let v = (p.off as i64 - m.off as i64 + r.addend).to_le_bytes();
+                        let at = (self.secs[sec as usize].at + off + r.at as u64) as usize;
+                        let n = match r.kind {
+                            RelKind::Abs8 => 1,
+                            RelKind::Abs16 => 2,
+                            RelKind::Abs32 => 4,
+                            _ => 8,
+                        };
+                        out[at..at + n].copy_from_slice(&v[..n]);
+                        continue;
+                    }
                     self.fix(&mut out, sec, Fix { at: off + r.at as u64, kind: r.kind, to, addend: r.addend })?;
                 }
             }

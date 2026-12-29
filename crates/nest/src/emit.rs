@@ -766,7 +766,9 @@ impl<'a> Gen<'a> {
         let ity = if n.ty.is_ptr() { Ty::I64 } else { n.ty };
         let d = self.dim(self.vloop).unwrap();
         let level = self.level_of(n.vary);
-        let k = p.split(atom).and_then(|(k, _)| k.as_const());
+        // Anything else that changes from lane to lane?
+        let loose = self.nest.poly_nodes[n.poly as usize].iter().any(|&a| self.varies_v(self.nest.nodes[a as usize].vary));
+        let k = p.split(atom).and_then(|(k, _)| k.as_const()).filter(|_| !loose);
         let Some(k) = k else {
             // Its step is not constant: lane by lane.
             let mut v = self.f.poison(ty);
@@ -1145,6 +1147,11 @@ impl<'a> Gen<'a> {
     pub fn icmp(&mut self, p: IPred, a: Val, b: Val) -> Val {
         self.here(Inst::icmp(p, a, b))
     }
+    /// A polynomial as an i64, whatever it is made of.
+    pub fn whole(&mut self, p: &Poly, c: &Copy4) -> Val {
+        let v = self.int(p, c);
+        if self.f.ty(v).is_ptr() { self.here(Inst::un(Op::PtrToInt, Ty::I64, v)) } else { v }
+    }
     /// Number of iterations of a loop, computed here.
     pub fn count(&mut self, l: u32, c: &Copy4) -> Val {
         let t = self.nest.loops[l as usize].trip.clone();
@@ -1152,8 +1159,7 @@ impl<'a> Gen<'a> {
             return self.f.iconst(Ty::I64, n);
         }
         let num = self.at_copy(&t.num, c);
-        let num = self.int(&num, c);
-        let num = if self.f.ty(num).is_ptr() { self.here(Inst::un(Op::PtrToInt, Ty::I64, num)) } else { num };
+        let num = self.whole(&num, c);
         let mut n = num;
         if t.den != 1 && t.divides {
             let d = self.f.iconst(Ty::I64, t.den as u64);
@@ -1168,7 +1174,7 @@ impl<'a> Gen<'a> {
         }
         if let Some((p, a, b)) = t.test {
             let (a, b) = (self.at_copy(&a, c), self.at_copy(&b, c));
-            let (a, b) = (self.int(&a, c), self.int(&b, c));
+            let (a, b) = (self.whole(&a, c), self.whole(&b, c));
             let ok = self.icmp(p, a, b);
             let least = self.f.iconst(Ty::I64, t.least as u64);
             n = self.here(Inst::select(Ty::I64, ok, n, least));

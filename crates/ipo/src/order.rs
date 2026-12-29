@@ -8,19 +8,31 @@ const GROUP: u32 = 1200;
 
 /// Reorders `m.funcs`: the code generator emits them in that order.
 pub fn run(m: &mut Module, opts: &Options) {
-    let n = m.funcs.len();
     let cg = CallGraph::new(m, opts.threads);
     let ctx = &m.ctx;
-    // Weight of each call: how often its block runs, times how often the caller does when a profile tells.
-    let edges: Vec<(u32, Vec<(u32, f32)>)> = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, _: &mut ()| {
-        let size = f.layout.iter().map(|&b| f.block_insts(b).count() as u32).sum();
+    let calls = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, _: &mut ()| {
         if cg.sites[k].is_empty() {
-            return (size, Vec::new());
+            return Vec::new();
         }
         let cfg = Cfg::new(f);
         let q = Freq::new(ctx, f, &cfg, &Loops::new(&cfg, &Dom::new(&cfg)));
-        let calls = f.entry_count.map_or(1.0, |n| n as f32);
-        let mut e: Vec<(u32, f32)> = cg.sites[k].iter().map(|s| (s.callee, q.of(f.block_of(s.call)) * calls)).collect();
+        cg.sites[k].iter().map(|s| (f.sym, f.callee_sym(s.call).expect("a direct call"), q.of(f.block_of(s.call)))).collect::<Vec<_>>()
+    });
+    run_with(m, &calls.concat());
+}
+
+pub(crate) fn run_with(m: &mut Module, calls: &[(Sym, Sym, f32)]) {
+    let n = m.funcs.len();
+    let sizes: Vec<u32> = m.funcs.iter().map(|f| f.layout.iter().map(|&b| f.block_insts(b).count() as u32).sum()).collect();
+    // By function: what it calls and how much, times how often it runs when a profile tells.
+    let body = |s: Sym| crate::calls::func_kind(&m.ctx, s).and_then(|k| k.1);
+    let mut edges: Vec<(u32, Vec<(u32, f32)>)> = sizes.into_iter().map(|s| (s, Vec::new())).collect();
+    for &(from, to, w) in calls {
+        let (Some(a), Some(b)) = (body(from), body(to)) else { continue };
+        let runs = m.funcs[a as usize].entry_count.map_or(1.0, |n| n as f32);
+        edges[a as usize].1.push((b, w * runs));
+    }
+    for (_, e) in &mut edges {
         e.sort_by_key(|x| x.0);
         e.dedup_by(|b, a| {
             let same = a.0 == b.0;
@@ -29,8 +41,7 @@ pub fn run(m: &mut Module, opts: &Options) {
             }
             same
         });
-        (size, e)
-    });
+    }
     // Each function goes after the caller that calls it most (Ottoni and Maher's C3, over static weights).
     let mut heat = vec![0f32; n];
     let mut best: Vec<(f32, u32)> = vec![(0.0, u32::MAX); n];

@@ -35,16 +35,14 @@ impl Lg<'_> {
     pub fn mask_lanes(&mut self, v: Val, elt: Ty) -> Res<Vec<Val>> {
         let p = self.get(v);
         let n = self.ty(v).lanes();
-        let mut own = elt;
         let mut out = Vec::with_capacity(p.len());
         for m in p {
             if !self.is_i1(m) {
-                own = self.ty(m).scalar();
                 out.push(m);
                 continue;
             }
             let w = width(self.f, m).ok_or("mask of unknown width")?;
-            own = Ty::int(w);
+            let own = Ty::int(w);
             let k = self.ty(m).lanes();
             let int = Ty::vec(k, own).unwrap();
             if shape::legal(self.c, int) {
@@ -60,11 +58,11 @@ impl Lg<'_> {
                 out.push(self.bitcast(h, Ty::vec(k / 2, own).unwrap()));
             }
         }
-        match own.bits().cmp(&elt.bits()) {
-            std::cmp::Ordering::Equal => Ok(out),
-            std::cmp::Ordering::Less => Ok(self.extend(&out, n, elt, true)),
-            std::cmp::Ordering::Greater => Ok(self.truncate(&out, n, elt)),
-        }
+        Ok(self.resize(&out, n, elt))
+    }
+    /// Lanes of 0 or -1 in another width.
+    pub fn resize(&mut self, p: &[Val], n: u32, elt: Ty) -> Vec<Val> {
+        if self.ty(p[0]).scalar().bits() < elt.bits() { self.extend(p, n, elt, true) } else { self.truncate(p, n, elt) }
     }
     fn unmask(&mut self, m: Val, int: Ty) -> Val {
         let i = *self.f.inst(m);

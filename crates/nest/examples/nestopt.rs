@@ -95,8 +95,8 @@ fn after(m: &mut Module, target: &Target) {
         s.opt.run(&m.ctx, f, O::Main);
         s.loops.run(&m.ctx, f, target, L::Unroll);
         let tables = s.opt.run(&m.ctx, f, O::Late);
-        check(&m.ctx, f, "what follows");
         zeus_opt::add_pending(m, i, tables);
+        check(&m.ctx, &m.funcs[i], "what follows");
     }
 }
 

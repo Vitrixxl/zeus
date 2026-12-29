@@ -108,6 +108,16 @@ fn rotate(
             let x = f.phi_from(v, pre).expect("phi input");
             copier.set(v, x);
             repair.add(f, v, pre, x);
+        } else if !i.op.is_term() && f.can_speculate(v) && {
+            let mut fixed = true;
+            f.each_operand(v, |o| fixed &= !an.defined_in(f, o, l));
+            fixed
+        } {
+            // It never changes in the loop: once in front is enough.
+            let next = f.next(v);
+            f.move_before(end, v);
+            v = next;
+            continue;
         } else if !i.op.is_term() {
             let c = copier.inst(f, v);
             let x = if c.op.is_pure() { emit(ctx, f, end, c) } else { f.insert_before(end, c) };

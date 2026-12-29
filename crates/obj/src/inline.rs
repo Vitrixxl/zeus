@@ -36,7 +36,7 @@ pub fn assemble(a: &mut Asm, ctx: &Ctx, template: &[u8], intel: bool, args: &[Ar
     let mut s = Asmr::new(ctx, args, intel);
     s.func = true;
     s.secs[0].asm = std::mem::take(a);
-    let r = s.run(&text).and_then(|_| s.finish_inline());
+    let r = s.read(&text).and_then(|_| s.finish_inline());
     *a = std::mem::take(&mut s.secs[0].asm);
     r
 }
@@ -44,7 +44,7 @@ pub fn assemble(a: &mut Asm, ctx: &Ctx, template: &[u8], intel: bool, args: &[Ar
 /// Assembles module-level text.
 pub fn module(ctx: &Ctx, text: &[u8]) -> Res<AsmUnit> {
     let mut s = Asmr::new(ctx, &[], false);
-    s.run(text)?;
+    s.read(text)?;
     s.finish_module()
 }
 
@@ -280,6 +280,10 @@ struct Asmr<'a> {
     wide_index: bool,
     /// Intel: `ymmword ptr`.
     wide_mem: bool,
+    /// First reading: only where labels are.
+    dry: bool,
+    /// Section of each named label, from the first reading: one can be used before it is placed.
+    known: Map<Vec<u8>, usize>,
     secs: Vec<Sect>,
     cur: usize,
     prev: usize,
@@ -447,6 +451,8 @@ impl<'a> Asmr<'a> {
             func: false,
             wide_index: false,
             wide_mem: false,
+            dry: false,
+            known: Map::default(),
             secs: vec![Sect { head, asm: Asm::new(false) }],
             cur: 0,
             prev: 0,
@@ -463,6 +469,18 @@ impl<'a> Asmr<'a> {
 
     // ---- statements ----
 
+    fn read(&mut self, text: &[u8]) -> Res {
+        // With one section there is nothing to learn first.
+        if text.windows(8).any(|w| w == b".section" || w == b".pushsec") || text.windows(5).any(|w| matches!(w, b".data" | b".text")) || text.windows(4).any(|w| w == b".bss") {
+            self.dry = true;
+            self.run(text)?;
+            self.dry = false;
+            self.secs.truncate(1);
+            (self.cur, self.prev) = (0, 0);
+            self.stack.clear();
+        }
+        self.run(text)
+    }
     fn run(&mut self, text: &[u8]) -> Res {
         let mut i = 0;
         let mut line = Vec::new();
@@ -502,7 +520,7 @@ impl<'a> Asmr<'a> {
                     if is_repeat {
                         let mut p = P::new(&line);
                         p.word();
-                        let n = self.constant(&mut p)?;
+                        let n = if self.dry { 1 } else { self.constant(&mut p)? };
                         let rest = &text[(i + 1).min(text.len())..];
                         let end = rest.windows(5).position(|w| w == b".endr").ok_or("assembly: .rept without .endr")?;
                         let body = rest[..end].to_vec();
@@ -541,7 +559,9 @@ impl<'a> Asmr<'a> {
                 p.name()
             };
             if !n.is_empty() && p.eat(b':') {
-                if digits {
+                if self.dry {
+                    self.known.insert(n, self.cur);
+                } else if digits {
                     let k = text(&n).parse().unwrap();
                     let (_, next) = self.nums.get(&k).copied().unwrap_or_default();
                     let l = next.unwrap_or_else(|| self.new_lab(&n));
@@ -558,6 +578,11 @@ impl<'a> Asmr<'a> {
         }
         if p.end() {
             return Ok(());
+        }
+        if self.dry {
+            let d = text(p.word());
+            let moves = matches!(&d[..], ".text" | ".data" | ".bss" | ".section" | ".pushsection" | ".popsection" | ".previous");
+            return if moves { self.directive(&d, &mut p) } else { Ok(()) };
         }
         if p.peek() == b'{' {
             // {vex}, {vex2}, {vex3}, {disp32}: what we do anyway, or do not have to.
@@ -601,6 +626,11 @@ impl<'a> Asmr<'a> {
         let l = self.new_lab(name);
         self.sym(name).lab = Some(l);
         l
+    }
+    /// Is this label in the current section, as far as is known?
+    fn near(&self, l: u32) -> bool {
+        let l = &self.labs[l as usize];
+        l.at.or_else(|| self.known.get(&l.name).copied()).is_none_or(|s| s == self.cur)
     }
     /// The label's number in the current section's encoder.
     fn lab_here(&mut self, l: u32) -> Label {
@@ -850,21 +880,34 @@ impl<'a> Asmr<'a> {
             self.a().reloc(k, t, e.off);
             return Ok(());
         };
+        // Global labels too: a distance does not depend on who replaces them.
+        let as_label = |s: &Self, r: Ref| match &r {
+            Ref::Name(n) => s.syms.get(n).and_then(|x| x.lab).filter(|&l| s.labs[l as usize].at.is_some()).map_or(r, Ref::Lab),
+            _ => r,
+        };
+        let (plus, minus) = (as_label(self, plus), as_label(self, minus));
         let Ref::Lab(m) = minus else { return wrong() };
         let cur = self.cur;
-        let near = matches!(plus, Ref::Lab(l) if self.labs[l as usize].at.is_none_or(|s| s == cur));
+        let here = self.labs[m as usize].at == Some(cur);
+        let near = here && matches!(plus, Ref::Lab(l) if self.near(l));
         if let (Ref::Lab(l), true) = (&plus, near) {
             let (x, y) = (self.lab_here(*l), self.lab_here(m));
             self.a().difference(x, y, size, e.off);
             return Ok(());
         }
-        // Relative to here.
-        let y = self.lab_here(m);
-        if self.labs[m as usize].at != Some(cur) || !self.a().is_here(y) {
-            return wrong();
+        if self.labs[m as usize].at != Some(cur) {
+            // Two places of another section: known when the object is written.
+            let n = self.export(m);
+            let n = self.a().name(&n);
+            let t = self.target(&plus);
+            self.a().reloc_minus(n);
+            self.a().reloc(kind(true), t, e.off);
+            return Ok(());
         }
+        // Relative to a label of this section.
+        let y = self.lab_here(m);
         let t = self.target(&plus);
-        self.a().reloc(kind(false), t, e.off);
+        self.a().reloc_from(kind(false), t, e.off, y);
         Ok(())
     }
 
@@ -1198,7 +1241,7 @@ impl<'a> Asmr<'a> {
         }
         match r {
             Ref::Sym(s) => (m.kind, m.sym) = (if rip { MemKind::Sym } else { MemKind::Abs }, s.0),
-            Ref::Lab(l) if rip && self.labs[l as usize].at.is_none_or(|s| s == self.cur) => (m.kind, m.sym) = (MemKind::Label, self.lab_here(l).0),
+            Ref::Lab(l) if rip && self.near(l) => (m.kind, m.sym) = (MemKind::Label, self.lab_here(l).0),
             r => {
                 let RelTarget::Name(n) = self.target(&r) else { unreachable!() };
                 (m.kind, m.sym) = (if rip { MemKind::Name } else { MemKind::NameAbs }, n);
@@ -2137,7 +2180,7 @@ impl<'a> Asmr<'a> {
     }
     fn jump(&mut self, cc: Option<Cc>, e: Ex) -> Res {
         match e.plus {
-            Some(Ref::Lab(l)) if e.minus.is_none() && e.off == 0 && self.labs[l as usize].at.is_none_or(|s| s == self.cur) => {
+            Some(Ref::Lab(l)) if e.minus.is_none() && e.off == 0 && self.near(l) => {
                 let l = self.lab_here(l);
                 match cc {
                     Some(cc) => self.a().jcc(cc, l),

@@ -377,6 +377,8 @@ pub struct Asm {
     sites: Vec<(Pos, Pos, Option<Label>, u32)>,
     blocks: Vec<(Block, Label)>,
     exports: Vec<(u32, Label)>,
+    /// Relocations relative to a label: (number, label).
+    from: Vec<(u32, Label)>,
     uniques: u32,
     pub(crate) units: Vec<crate::object::AsmUnit>,
     pub eh: Eh,
@@ -458,10 +460,6 @@ impl Asm {
         debug_assert!(self.labels[l.0 as usize] == UNBOUND, "label bound twice");
         self.labels[l.0 as usize] = self.here();
     }
-    /// Is the label exactly here?
-    pub(crate) fn is_here(&self, l: Label) -> bool {
-        self.labels[l.0 as usize] == self.here()
-    }
     /// A number never given before for this function.
     pub(crate) fn unique(&mut self) -> u32 {
         self.uniques += 1;
@@ -513,6 +511,16 @@ impl Asm {
         self.table_labels.extend(targets);
         self.tables.push(JumpTable { kind, first, len: self.table_labels.len() as u32 - first });
         Mem::of(MemKind::Table, self.tables.len() as u32 - 1, 0)
+    }
+    /// Relocated field whose value also has `- from`, a label of this section: the linker subtracts the field's own address.
+    pub(crate) fn reloc_from(&mut self, kind: RelKind, target: RelTarget, addend: i64, from: Label) {
+        self.from.push((self.relocs.len() as u32, from));
+        self.reloc(kind, target, addend);
+    }
+    /// The next relocation is minus this name (see [`crate::object::MINUS`]).
+    pub(crate) fn reloc_minus(&mut self, name: u32) {
+        let at = self.buf.len() as u32;
+        self.relocs.push((self.fixups.len() as u32, Reloc { at, kind: crate::object::MINUS, target: RelTarget::Name(name), addend: 0 }));
     }
     /// `size` bytes: `to - from + add`.
     pub(crate) fn difference(&mut self, to: Label, from: Label, size: u8, add: i64) {
@@ -1279,7 +1287,7 @@ impl Asm {
         if let Some(l) = self.table_labels.iter().chain(self.blocks.iter().map(|b| &b.1)).chain(self.exports.iter().map(|b| &b.1)).find(|l| !self.is_bound(**l)) {
             return Err(format!("label {} was never placed", l.0));
         }
-        let code = Code {
+        let mut code = Code {
             sym,
             align: self.align,
             relocs: self.relocs.iter().map(|&(nfix, r)| Reloc { at: place(Pos { at: r.at, nfix }), ..r }).collect(),
@@ -1302,6 +1310,10 @@ impl Asm {
             units: std::mem::take(&mut self.units),
             bytes: out,
         };
+        for &(r, l) in &self.from {
+            let r = &mut code.relocs[r as usize];
+            r.addend += r.at as i64 - bound(l) as i64;
+        }
         self.reset();
         Ok(code)
     }
@@ -1322,6 +1334,7 @@ impl Asm {
         self.sites.clear();
         self.blocks.clear();
         self.exports.clear();
+        self.from.clear();
         self.uniques = 0;
         self.units.clear();
         self.eh = Eh::default();

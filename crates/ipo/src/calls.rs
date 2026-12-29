@@ -149,18 +149,24 @@ pub struct CallGraph {
 
 impl CallGraph {
     pub fn new(m: &mut Module, threads: usize) -> CallGraph {
+        let mut g = CallGraph::default();
+        g.update(m, threads, &vec![true; m.funcs.len()]);
+        g
+    }
+    /// Brings the graph up to date when the code of the `touched` functions changed; `m.funcs` must be the same as before.
+    pub(crate) fn update(&mut self, m: &mut Module, threads: usize, touched: &[bool]) {
         let n = m.funcs.len();
-        let mut g = CallGraph { ncalls: vec![0; n], escapes: vec![false; n], ..Default::default() };
-        for (sites, refs) in par::map_funcs(m, threads, |ctx, f, _: &mut ()| scan(ctx, f)) {
-            for s in &sites {
-                g.ncalls[s.callee as usize] += 1;
-            }
-            for &r in &refs {
-                g.escapes[r as usize] = true;
-            }
-            g.sites.push(sites);
-            g.refs.push(refs);
+        let g = self;
+        g.sites.resize_with(n, Vec::new);
+        g.refs.resize_with(n, Vec::new);
+        let ctx = &m.ctx;
+        let new = par::map(&mut m.funcs, threads, |f| f.insts.len(), |k, f, _: &mut ()| touched[k].then(|| scan(ctx, f)));
+        for (k, (sites, refs)) in new.into_iter().enumerate().filter_map(|(k, x)| Some((k, x?))) {
+            (g.sites[k], g.refs[k]) = (sites, refs);
         }
+        (g.ncalls, g.escapes) = (vec![0; n], vec![false; n]);
+        g.sites.iter().flatten().for_each(|s| g.ncalls[s.callee as usize] += 1);
+        g.refs.iter().flatten().for_each(|&r| g.escapes[r as usize] = true);
         // What names a function outside of the bodies.
         let escapes = &mut g.escapes;
         let mut take = |s: Sym| {
@@ -179,7 +185,6 @@ impl CallGraph {
             }
         }
         m.funcs.iter().filter_map(|f| f.personality).for_each(&mut take);
-        g
     }
     /// Functions so that callees come before callers; in a cycle, some calls go backwards. Also gives the number of each strongly
     /// connected component (of direct calls), in that order.

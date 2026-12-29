@@ -73,6 +73,8 @@ fn main() {
             }
             "run" => {
                 use zeus_opt::{Opt, Phase};
+                // Time spent in the function passes, which are not ours.
+                let inside = std::sync::atomic::AtomicU64::new(0);
                 let pass = |ctx: &Ctx, f: &mut Func, o: &mut Opt, phase| {
                     let check = |f: &Func, when: &str| {
                         if !time && let Err(e) = verify_func(ctx, f) {
@@ -91,7 +93,9 @@ fn main() {
                     }
                     // To judge the module passes alone, with another optimizer after them.
                     if std::env::var_os("NOOPT").is_none() {
+                        let start = Instant::now();
                         o.run(ctx, f, phase);
+                        inside.fetch_add(start.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
                     }
                     check(f, "after");
                 };
@@ -100,6 +104,9 @@ fn main() {
                 let s = run(&mut m, &opts, &Pipelines { early: &early, simplify: &main, late: &main }).unwrap();
                 eprintln!("{:?}", s.inline);
                 if time {
+                    let all: f64 = s.times.iter().map(|t| t.1).sum();
+                    let inside = inside.into_inner() as f64 / 1e6;
+                    eprintln!("  all {all:.1} ms, of which function passes {inside:.1} ms, this crate {:.1} ms", all - inside);
                     s.times.iter().for_each(|t| eprintln!("  {:32} {:8.2} ms", t.0, t.1));
                 }
             }

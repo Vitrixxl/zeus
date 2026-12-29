@@ -1260,3 +1260,27 @@ impl Nest {
         FPred::from(n.sub)
     }
 }
+
+/// For debugging: loops, nodes and recurrences.
+impl std::fmt::Debug for Nest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let r = |r: R| match outer(r) {
+            _ if r == NOR => "-".to_string(),
+            Some(v) => format!("v{}", v.0),
+            None => format!("n{r}"),
+        };
+        for (i, l) in self.loops.iter().enumerate() {
+            writeln!(f, "L{i} in {} trip {:?} pred {} atom {} before {:?} after {:?}", l.parent as i32, l.trip, r(l.pred), l.atom, l.before, l.after)?;
+            for x in &l.recs {
+                writeln!(f, "  rec n{} init {} next {} last {}", x.node, r(x.init), r(x.next), x.last)?;
+            }
+            writeln!(f, "  items {:?}", l.items)?;
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
+            let p = if n.poly != u32::MAX { format!("{:?}", self.polys[n.poly as usize]) } else { String::new() };
+            let a: Vec<String> = n.args.iter().filter(|&&a| a != NOR).map(|&a| r(a)).collect();
+            writeln!(f, "n{i} L{} {:?} {:?} {:?} ({}) pred {} vary {:b} src v{} {p}", n.home as i32, n.kind, n.op, n.ty, a.join(" "), r(n.pred), n.vary, n.src.0 as i32)?;
+        }
+        Ok(())
+    }
+}

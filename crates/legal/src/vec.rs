@@ -852,10 +852,11 @@ impl Lg<'_> {
                 (t, here)
             })
             .collect();
-        let s = self.stack(at, 5);
+        // Not more than the stack has: realigning it costs more than an unaligned store.
+        let s = self.stack(at, 4);
         for (&x, &(_, off)) in p.iter().zip(&list) {
             let q = self.offset(s, off as i64);
-            self.emit(Inst::store(x, q, Mem::plain(if off == 0 { 5 } else { off.trailing_zeros().min(5) as u8 })));
+            self.emit(Inst::store(x, q, Mem::plain(if off == 0 { 4 } else { off.trailing_zeros().min(4) as u8 })));
         }
         Ok((s, list))
     }

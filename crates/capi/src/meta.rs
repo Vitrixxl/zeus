@@ -39,6 +39,60 @@ pub enum F {
     Raw(String),
 }
 
+/// LLVMDbgRecordRef: what a debugger learns between two instructions.
+pub struct Record {
+    /// LLVMDbgRecordKind: label, declare, value, assign; then 4, a declare of a value.
+    pub kind: std::ffi::c_int,
+    /// The variable, or the label.
+    pub var: Md,
+    pub val: Md,
+    pub expr: Md,
+    pub loc: Md,
+    /// Identifier, address and its expression, of an assign.
+    pub assign: Option<Box<(Md, Md, Md)>>,
+    /// The instruction it comes before, or the block it ends.
+    pub owner: V,
+}
+impl Default for Record {
+    fn default() -> Record {
+        Record { kind: 0, var: Md::NULL, val: Md::NULL, expr: Md::NULL, loc: Md::NULL, assign: None, owner: V::NULL }
+    }
+}
+
+impl V {
+    pub fn records(&self) -> &[Box<Record>] {
+        if !self.has(fl::RECORDS) {
+            return &[];
+        }
+        let c = self.ctx();
+        let p: *const [Box<Record>] = c.records.get(self).map_or(&[], |r| &r[..]);
+        // SAFETY: lives in the context until the value goes.
+        unsafe { &*p }
+    }
+    /// Puts a record before an instruction, or at the end of a block.
+    pub fn add_record(mut self, mut r: Record) -> *mut Record {
+        r.owner = self;
+        self.flags |= fl::RECORDS;
+        let mut c = self.ctx();
+        let l = c.records.entry(self).or_default();
+        l.push(Box::new(r));
+        &mut **l.last_mut().unwrap()
+    }
+    /// Records that were elsewhere: programs may hold them, they keep their address.
+    pub fn adopt_records(mut self, mut l: Vec<Box<Record>>) {
+        l.iter_mut().for_each(|r| r.owner = self);
+        self.flags |= fl::RECORDS;
+        self.ctx().records.entry(self).or_default().extend(l);
+    }
+    pub fn take_records(mut self) -> Vec<Box<Record>> {
+        if !self.has(fl::RECORDS) {
+            return Vec::new();
+        }
+        self.flags &= !fl::RECORDS;
+        self.ctx().records.remove(&self).unwrap_or_default()
+    }
+}
+
 /// LLVMMetadataKind.
 pub mod mk {
     pub const STR: u8 = 0;
@@ -68,6 +122,7 @@ pub mod mk {
     pub const IMPORTED: u8 = 28;
     pub const MACRO: u8 = 29;
     pub const MACRO_FILE: u8 = 30;
+    pub const ARG_LIST: u8 = 34;
     pub const SUBRANGE_TYPE: u8 = 36;
 }
 
@@ -178,6 +233,10 @@ impl Md {
             MX::Node(o) => o,
             _ => &[],
         }
+    }
+    /// Written where it is used rather than by its number.
+    pub fn is_inline(self) -> bool {
+        matches!(self.kind(), mk::EXPRESSION | mk::ARG_LIST)
     }
     pub fn is_node(self) -> bool {
         matches!(self.x, MX::Node(_) | MX::Di(_))

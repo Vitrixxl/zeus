@@ -279,6 +279,10 @@ impl Copies {
             n.x = X::Phi(b);
         }
         self.attach(i, n);
+        for r in i.records() {
+            let assign = r.assign.as_ref().map(|a| Box::new((self.md(a.0), self.md(a.1), self.md(a.2))));
+            n.add_record(Record { kind: r.kind, var: r.var, val: self.md(r.val), expr: r.expr, loc: r.loc, assign, owner: n });
+        }
         self.map.insert(i, n);
         n
     }
@@ -320,7 +324,7 @@ impl Copies {
 pub fn clone_with(i: V, ops: &[V]) -> V {
     let mut n = inst(i.op, i.ty, ops);
     (n.pred, n.align, n.order, n.order2, n.scope) = (i.pred, i.align, i.order, i.order2, i.scope);
-    n.flags = i.flags & !(fl::IN_METADATA | fl::PLACED);
+    n.flags = i.flags & !(fl::IN_METADATA | fl::PLACED | fl::RECORDS);
     n.mds = i.mds.as_ref().map(|m| Box::new(m.to_vec()));
     n.x = match &i.x {
         X::Ty(t) => X::Ty(*t),

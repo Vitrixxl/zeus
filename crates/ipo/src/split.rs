@@ -58,7 +58,8 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
 }
 
 fn find(ctx: &Ctx, f: &Func, calls: u32, opts: &Options) -> Option<Cut> {
-    if f.layout.len() < 3 {
+    // Nothing costs more than a call, a few times an instruction.
+    if f.layout.len() < 3 || f.insts.len() as u32 * cost::INST < opts.inline_limit / 2 {
         return None;
     }
     let cfg = Cfg::new(f);
@@ -72,6 +73,12 @@ fn find(ctx: &Ctx, f: &Func, calls: u32, opts: &Options) -> Option<Cut> {
     let total: u32 = costs.iter().sum();
     if total < opts.inline_limit {
         // Goes in whole.
+        return None;
+    }
+    // Without a return near the start nor anything cold, there is nothing to look for.
+    let near = |b: Block| f.op(f.term(b)) == Op::Ret;
+    let starts = calls > 0 && costs[f.entry().ix()] <= FRONT && f.layout.iter().any(|&b| near(b) && costs[b.ix()] <= FRONT);
+    if !starts && total < 2 * COLD_PART {
         return None;
     }
     let dom = Dom::new(&cfg);

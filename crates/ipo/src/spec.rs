@@ -153,7 +153,12 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
         name.extend_from_slice(format!(".spec{n}").as_bytes());
         *n += 1;
         let name = m.ctx.str(&name);
-        let SymKind::Func { sig, attrs, .. } = old.kind else { unreachable!() };
+        let SymKind::Func { sig, mut attrs, .. } = old.kind else { unreachable!() };
+        // An address in the body is not an argument any more.
+        let addresses = w.key.iter().any(|k| matches!(k.1, KnownKey::Addr(..)));
+        if addresses {
+            attrs = attrs.without(FnAttr::ARGMEMONLY);
+        }
         let body = (m.funcs.len() + copies.len()) as u32;
         let sym = m.ctx.add_sym(Symbol {
             name,
@@ -168,6 +173,9 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
         });
         for &(f, call) in &w.sites {
             let f = &mut m.funcs[f as usize];
+            if addresses {
+                f.inst_mut(call).sub &= !(FnAttr::ARGMEMONLY.0 as u16);
+            }
             let to = f.sym_addr(sym, 0);
             let at = f.inst(call).a as usize;
             f.extra[at] = to.0;
@@ -181,6 +189,10 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
         let mut f = g.clone();
         let (old, new) = (g.sym, names[&(*callee, key.clone())]);
         f.sym = new;
+        if let SymKind::Func { attrs, .. } = m.ctx.sym(new).kind {
+            f.attrs = attrs;
+        }
+        let addresses = f.attrs != g.attrs;
         fwd.reset();
         for &(p, k) in key {
             let c = match k {
@@ -205,6 +217,9 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
                     }
             });
             if same {
+                if addresses {
+                    f.inst_mut(v).sub &= !(FnAttr::ARGMEMONLY.0 as u16);
+                }
                 let to = f.sym_addr(new, 0);
                 let at = f.inst(v).a as usize;
                 f.extra[at] = to.0;

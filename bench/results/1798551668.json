@@ -1,0 +1,5 @@
+[
+{"code_bytes": 78464, "compile_s": 1.183138, "config": "O3", "cycles": 145655322, "error": "", "family": "int", "instructions": 446587505.5, "note": "", "program": "wasm3-coremark", "runs": 8, "spread": 0.0013589378420655288, "wall_s": 0.0661834145},
+{"code_bytes": 150041, "compile_s": 0.049721999999999995, "config": "zeus-O0", "cycles": 489715745, "error": "", "family": "int", "instructions": 1839373123.5, "note": "", "program": "wasm3-coremark", "runs": 8, "spread": 0.0032532158416627233, "wall_s": 0.223146972},
+{"code_bytes": 82464, "compile_s": 0.15846699999999997, "config": "zeus-O1", "cycles": 165874134, "error": "", "family": "int", "instructions": 484993530.5, "note": "", "program": "wasm3-coremark", "runs": 8, "spread": 0.0011541633942413754, "wall_s": 0.073835337},
+{"code_bytes": 82656, "compile_s": 0.169809, "config": "zeus", "cycles": 167420013, "error": "", "family": "int", "instructions": 484988233, "note": "", "program": "wasm3-coremark", "runs": 8, "spread": 0.0030765743684943677, "wall_s": 0.076603243}]

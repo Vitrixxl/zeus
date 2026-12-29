@@ -159,6 +159,10 @@ pub fn run(m: &MFunc, f: &Fin) -> Result<(), String> {
                 }
                 match f.trace[ev].1 {
                     Ev::Start(n) => {
+                        // The copies of the edge that led here are done.
+                        if let Some(e) = edge.take() {
+                            phis(&mut x, e);
+                        }
                         let q = &m.insts[n as usize];
                         inside = Some(n);
                         if q.op == O::PCOPY {

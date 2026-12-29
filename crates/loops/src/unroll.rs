@@ -274,7 +274,12 @@ fn special(cx: Cx, se: &mut Scev, l: u32) -> u32 {
                 break;
             }
             if !cx.an.defined_in(f, n, l) {
-                if f.phi_from(p, pre) != Some(n) {
+                let first = f.phi_from(p, pre).unwrap();
+                let equal = Scev::handles(f, n) && {
+                    let (a, b) = (se.of(cx, first), se.of(cx, n));
+                    se.same(a, b)
+                };
+                if first != n && !equal {
                     most = most.max(k);
                 }
                 break;

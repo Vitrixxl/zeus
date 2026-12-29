@@ -99,6 +99,9 @@ pub fn way(w: &Walk, v: u32, vf: u32, m: u32, m_width: u32) -> Way {
     }
 }
 
+/// More than any nest costs.
+const IMPOSSIBLE: f64 = 1e40;
+
 /// Cycles to bring a line that the hardware saw coming, and one that it did not.
 const NEAR_LINE: f64 = 1.5;
 const FAR_LINE: f64 = 5.0;
@@ -187,13 +190,13 @@ impl<'a> Estimator<'a> {
             let vary = self.moves.along(nest, w);
             let vector = in_lanes(vary) || write && in_lanes(n.vary) && in_lanes(vary);
             if n.pred != NOR && !(vector && self.cost.avx2() && matches!(n.ty.bits(), 32 | 64) && matches!(way, Way::Row | Way::Back)) {
-                return NEVER as f64;
+                return IMPOSSIBLE;
             }
             let quiet = is_leaf && self.moves.stays(nest, w, m, nodes, deps);
             if write {
                 if !vector && in_lanes(n.vary) && !quiet && vf > 1 && self.lanes_of(n.args[0]) & bit(vloop) != 0 {
                     // Lanes that all write one place: sums across lanes, not for now.
-                    return NEVER as f64;
+                    return IMPOSSIBLE;
                 }
                 todo.push((n.args[0], if vector && way != Way::Each { 1 } else { 2 }));
                 if quiet && self.moves.partner(w, nodes).is_none() {
@@ -253,7 +256,7 @@ impl<'a> Estimator<'a> {
                 continue;
             }
             if vf > 1 && vloop == m && red.is_none() {
-                return NEVER as f64;
+                return IMPOSSIBLE;
             }
             let ty = nest.nodes[r.node as usize].ty;
             let around = nest.nodes[r.node as usize].vary & !bit(m);
@@ -303,7 +306,7 @@ impl<'a> Estimator<'a> {
             let lanes = if what == 1 && in_lanes(n.vary) { vf } else { 1 };
             let one = self.op_cost(n, lanes);
             if one >= NEVER {
-                return NEVER as f64;
+                return IMPOSSIBLE;
             }
             let times = count(n.vary, what == 1);
             total += one * times;
@@ -706,7 +709,7 @@ pub fn choose(e: &Estimator, deps: &Deps, root: u32) -> Option<(SLoop, f64)> {
         if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  nest: {:.0} cycles, {alone:.0} by innermost loops alone: {}", t, show(&s));
         }
-        if t > alone * 0.85 {
+        if t > alone * 0.85 || t >= IMPOSSIBLE {
             return None;
         }
         if deps.legal(nest, std::slice::from_ref(&Sched::Loop(s.clone()))) {

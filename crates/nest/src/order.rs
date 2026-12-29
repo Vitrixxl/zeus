@@ -150,7 +150,8 @@ impl Bounds<'_> {
                 r
             };
         }
-        Some(p)
+        // Counts may depend on values made in the nest.
+        atom_nodes(self.nest, self.polys, &p).is_empty().then_some(p)
     }
     /// Counter of the last iteration, when it is a sum. (Rounded up when the count is a quotient.)
     fn last(&self, l: usize) -> Option<Poly> {

@@ -46,19 +46,25 @@ def one(src):
     # What the passes have no part in will not change.
     if r[0] == "skip" and not r[2].startswith("reader"): open(d + "/skip", "w").write(r[2])
     return r
+def rust_libs():
+    lib = subprocess.run(["rustc", "--print", "target-libdir"], stdout=subprocess.PIPE).stdout.decode().strip()
+    return [os.path.join(lib, f) for f in sorted(os.listdir(lib)) if f.startswith(("libcore-", "libcompiler_builtins-")) and f.endswith(".rlib")]
 def compare(src, d):
+    libs = ["-lm"] + (rust_libs() + ["-Wl,--defsym=rust_eh_personality=0"] if src.endswith(".rs") else [])
     pre, ref, refout = d + "/pre.ll", d + "/ref", d + "/ref.out"
     if not os.path.exists(refout):
         if src.endswith(".ll"):
             pre = src
         else:
-            for std in ("gnu17", "gnu89"):
+            if src.endswith(".rs"):
+                r = run(["rustc", "--edition=2021", "--crate-type=bin", "--emit=llvm-ir", "-Copt-level=2", "-Cno-prepopulate-passes", "-Cpanic=abort", "-Coverflow-checks=off", "-Awarnings", src, "-o", d + "/a.ll"], 60)
+            for std in () if src.endswith(".rs") else ("gnu17", "gnu89"):
                 r = run(["clang", "-w", "-O2", "-fno-vectorize", "-fno-slp-vectorize", "-std=" + std, "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", src, "-o", d + "/a.ll"], 60, cwd=os.path.dirname(src))
                 if r.returncode == 0: break
-            if r.returncode: return ("skip", src, "clang: " + (re.findall(r"error: (.*)", r.stderr.decode(errors="replace")) or ["?"])[0])
+            if r.returncode: return ("skip", src, "compile: " + (re.findall(r"error: (.*)", r.stderr.decode(errors="replace")) or ["?"])[0])
             r = run(["opt", "-S", "-passes=" + PRE, d + "/a.ll", "-o", pre], 60)
             if r.returncode: return ("skip", src, "opt")
-        r = run(["clang", "-w", "-O2", "-Xclang", "-disable-llvm-passes", pre, "-o", ref, "-lm"], 60)
+        r = run(["clang", "-w", "-O2", "-Xclang", "-disable-llvm-passes", pre, "-o", ref] + libs, 60)
         if r.returncode: return ("skip", src, "link " + r.stderr.decode()[-200:])
         a = execute(ref, d); b = execute(ref, d)
         open(refout, "wb").write(repr(a).encode() if a == b else b"unstable")
@@ -74,7 +80,7 @@ def compare(src, d):
     h, good = hashlib.md5(r.stdout).hexdigest(), d + "/good"
     if os.path.exists(good) and h in open(good).read(): return ("ok", src, "")
     open(d + "/out.ll", "wb").write(r.stdout)
-    r = run(["clang", "-w", "-O2", "-Xclang", "-disable-llvm-passes", d + "/out.ll", "-o", d + "/out", "-lm"], 60)
+    r = run(["clang", "-w", "-O2", "-Xclang", "-disable-llvm-passes", d + "/out.ll", "-o", d + "/out"] + libs, 60)
     if r.returncode: return ("INVALID", src, d + " " + r.stderr.decode(errors="replace")[:500])
     got = repr(execute(d + "/out", d)).encode()
     if got != want: return ("WRONG", src, d + f"\n  want {want[:150]}\n  got  {got[:150]}")
@@ -84,7 +90,7 @@ files = []
 for a in args:
     a = os.path.abspath(a)
     if os.path.isdir(a):
-        for b, _, n in os.walk(a): files += [os.path.join(b, x) for x in n if x.endswith((".c", ".ll"))]
+        for b, _, n in os.walk(a): files += [os.path.join(b, x) for x in n if x.endswith((".c", ".ll", ".rs"))]
     else: files.append(a)
 # Signed overflow in what it prints: any output is right.
 files = [f for f in files if not f.endswith("2003-07-09-LoadShorts.c")]

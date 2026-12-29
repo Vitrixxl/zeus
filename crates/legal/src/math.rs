@@ -166,33 +166,14 @@ impl Lg<'_> {
             self.set(v, &r);
             return Ok(());
         }
-        if matches!(which, FpToSiSat | FpToUiSat) && e == Ty::F32 && i.ty.scalar() == Ty::I32 && which == FpToSiSat {
-            // The conversion gives the minimum out of range: right but above the maximum, and for NaN.
+        if let FpToSiSat | FpToUiSat = which
+            && float
+            && let Lanes::Packed(to) = shape::lanes(i.ty)
+            && to.bits() <= 32
+        {
             let p = self.get(args[0]);
-            let conv = Inst::un(Op::FpToSi, i.ty, args[0]);
-            let low = self.emit(conv);
-            self.at = low;
-            self.parts.resize(self.f.insts.len(), crate::UNSET);
-            self.fwd.resize(self.f.insts.len(), Val::NONE);
-            let after = self.f.next(low);
-            self.vector_convert(low)?;
-            self.at = after;
-            let low = self.get(low);
-            let types: Vec<Ty> = low.iter().map(|&x| self.ty(x)).collect();
-            let ft: Vec<Val> = if types.len() == p.len() { p } else { self.halves(&p) };
-            let r: Vec<Val> = low
-                .iter()
-                .zip(&ft)
-                .map(|(&r, &x)| {
-                    let (t, f) = (self.f.ty(r), self.f.ty(x));
-                    let (big, max) = (self.splat(f, 0x4f00_0000), self.splat(t, 0x7fff_ffff));
-                    let c = self.fcmp(FPred::Oge, x, big);
-                    let r = self.emit(Inst::select(t, c, max, r));
-                    let c = self.fcmp(FPred::Ord, x, x);
-                    let m = self.emit(Inst::un(Op::SExt, t, c));
-                    self.bin(Op::And, r, m)
-                })
-                .collect();
+            let r = self.to_int_sat_vector(e, &p, n, i.ty.scalar().bits(), which == FpToSiSat);
+            let r = self.truncate(&r, n, to);
             self.done(v, &r);
             return Ok(());
         }
@@ -705,6 +686,60 @@ impl Lg<'_> {
         }
         Ok(out)
     }
+    /// To lanes of 32 bits that hold numbers of `b` bits.
+    fn to_int_sat_vector(&mut self, e: Ty, p: &[Val], n: u32, b: u32, signed: bool) -> Vec<Val> {
+        let top = b - signed as u32;
+        let digits = if e == Ty::F32 { 24 } else { 53 };
+        let exact = top <= digits;
+        let max = 2f64.powi(top as i32) - 1.0;
+        let x: Vec<Val> = p
+            .iter()
+            .map(|&x| {
+                let t = self.f.ty(x);
+                let zero = self.f.zero(t);
+                let mut x = x;
+                if signed {
+                    let c = self.fcmp(FPred::Ord, x, x);
+                    x = self.emit(Inst::select(t, c, x, zero));
+                }
+                if signed && !exact {
+                    // Out of range gives the minimum: only wrong above.
+                    return x;
+                }
+                // `x > low ? x : low` is maxps, and takes NaN to 0 when unsigned.
+                let low = if signed { self.number(t, -max - 1.0) } else { zero };
+                let c = self.fcmp(FPred::Ogt, x, low);
+                x = self.emit(Inst::select(t, c, x, low));
+                if exact {
+                    let high = self.number(t, max);
+                    let c = self.fcmp(FPred::Olt, x, high);
+                    x = self.emit(Inst::select(t, c, x, high));
+                }
+                x
+            })
+            .collect();
+        let r = self.floats_to_i32(e, &x, n, signed || b < 32);
+        if exact {
+            return r;
+        }
+        // Only float to 32 bits comes here: lanes match.
+        let limit = 2f64.powi(top as i32);
+        let above: Vec<Val> = x
+            .iter()
+            .map(|&x| {
+                let k = self.number(self.f.ty(x), limit);
+                self.fcmp(FPred::Oge, x, k)
+            })
+            .collect();
+        let above = self.float_mask_lanes(&above);
+        r.iter()
+            .zip(&above)
+            .map(|(&r, &a)| {
+                // The maximum: the minimum (or what is there) with all its bits turned, or all ones.
+                if signed { self.bin(Op::Xor, r, a) } else { self.bin(Op::Or, r, a) }
+            })
+            .collect()
+    }
     /// 2^n
     fn power(&mut self, ty: Ty, n: u32) -> Val {
         if ty == Ty::F32 && n > 127 {
@@ -1015,6 +1050,20 @@ impl Lg<'_> {
             return Ok(());
         }
         let bt = self.ctx.types.field(i.ty, 1).0;
+        let n = t.lanes();
+        let std = matches!(shape::lanes(t), Lanes::Packed(p) if p == t.scalar());
+        if std && !(t.scalar() == Ty::I64 && matches!(which, Intrinsic::SMulO | Intrinsic::UMulO)) {
+            let (a, b) = (self.get(args[0]), self.get(args[1]));
+            let (mut r, mut o) = (Vec::new(), Vec::new());
+            for (&a, &b) in a.iter().zip(&b) {
+                let (x, y) = self.voverflow(which, a, b).unwrap();
+                r.push(x);
+                o.push(y);
+            }
+            r.extend(self.resize(&o, n, shape::mask_lane(n)));
+            self.set(v, &r);
+            return Ok(());
+        }
         let (mut r, mut o) = (Vec::new(), Vec::new());
         for k in 0..t.lanes() {
             let (x, y) = (self.lane(args[0], k)?, self.lane(args[1], k)?);

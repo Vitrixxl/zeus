@@ -100,6 +100,22 @@ impl Scev {
             Ek::Rec => 2 + sum(Ex(n.a), Ex(n.b)),
         }
     }
+    /// The end of the farthest block, out of the loops around `at`, where `e` can be computed as well.
+    pub fn outermost(&mut self, cx: Cx, e: Ex, mut at: Val) -> Val {
+        loop {
+            let b = cx.f.block_of(at);
+            let l = cx.an.loops.of.get(b.ix()).copied().unwrap_or(crate::NO_LOOP);
+            if l == crate::NO_LOOP || !self.invariant(cx, e, l) {
+                return at;
+            }
+            let Some(p) = cx.an.preheader(l) else { return at };
+            let up = cx.f.term(p);
+            if !self.can_expand(cx, e, up) {
+                return at;
+            }
+            at = up;
+        }
+    }
     /// Computes `e` before the instruction `at`, as a value of type `ty` (an integer of that width, or a pointer). Check
     /// [`Scev::can_expand`] first. `an` must describe `f` (new instructions are fine, not new blocks).
     pub fn expand(&mut self, ctx: &Ctx, f: &mut Func, an: &Analyses, e: Ex, ty: Ty, at: Val) -> Val {

@@ -279,7 +279,7 @@ impl Printer {
         }
     }
     fn md_slot(&mut self, m: Md) {
-        if !m.is_node() || m.kind() == mk::EXPRESSION || self.mds.contains_key(&m) {
+        if !m.is_node() || m.is_inline() || self.mds.contains_key(&m) {
             return;
         }
         self.mds.insert(m, self.md_list.len() as u32);
@@ -315,6 +315,7 @@ impl Printer {
         self.locals.clear();
         self.attached(f);
         for i in f.blocks().flat_map(|b| b.insts()) {
+            i.records().iter().for_each(|r| self.record_slots(r));
             if i.op == op::CALL && i.called_function().is_some_and(|c| c.name.bytes().starts_with(b"llvm.")) {
                 for o in i.operands() {
                     if let X::Md(m) = o.x {
@@ -341,6 +342,36 @@ impl Printer {
                 }
             }
         }
+    }
+
+    fn record_slots(&mut self, r: &Record) {
+        // A node instead of a value: `!{}`, for one that is gone.
+        for m in [r.val, r.var, r.assign.as_ref().map_or(Md::NULL, |a| a.0), r.loc] {
+            if !m.is_null() {
+                self.md_slot(m);
+            }
+        }
+    }
+    pub fn record(&mut self, r: &Record) {
+        self.s(["#dbg_label(", "#dbg_declare(", "#dbg_value(", "#dbg_assign(", "#dbg_declare_value("][r.kind as usize]);
+        if r.kind != 0 {
+            self.md_ref(r.val);
+            self.s(", ");
+        }
+        self.md_ref(r.var);
+        self.s(", ");
+        if r.kind != 0 {
+            self.md_ref(r.expr);
+            self.s(", ");
+        }
+        if let Some(a) = &r.assign {
+            for m in [a.0, a.1, a.2] {
+                self.md_ref(m);
+                self.s(", ");
+            }
+        }
+        self.md_ref(r.loc);
+        self.s(")");
     }
 
     // ---- pieces ----
@@ -573,7 +604,9 @@ impl Printer {
             }
             vk::PTRAUTH => {
                 self.s("ptrauth (");
-                self.list(v.operands());
+                // Discriminators that are zero are left out.
+                let n = (0..v.nops).rfind(|&i| i < 2 || !consts::is_null(v.operand(i))).map_or(0, |i| i + 1);
+                self.list(v.operands().take(n as usize));
                 self.s(")");
             }
             vk::EXPR => {
@@ -659,7 +692,7 @@ impl Printer {
                 quoted(&mut self.out, s.bytes());
             }
             MX::Val(v) => self.operand(*v, true),
-            MX::Di(d) if d.kind == mk::EXPRESSION => self.md_body(m),
+            MX::Di(_) if m.is_inline() => self.md_body(m),
             _ => match self.mds.get(&m) {
                 Some(n) => w!(self.out, "!{n}"),
                 None => w!(self.out, "<{:p}>", m.0),
@@ -1050,7 +1083,17 @@ impl Printer {
         }
         self.s("\n");
         for i in b.insts() {
+            for r in i.records() {
+                self.s("    ");
+                self.record(r);
+                self.s("\n");
+            }
             self.inst(i);
+            self.s("\n");
+        }
+        for r in b.records() {
+            self.s("    ");
+            self.record(r);
             self.s("\n");
         }
     }
@@ -1380,11 +1423,22 @@ impl Printer {
     /// A node on its own: its number, then what is in it.
     fn md(&mut self, m: Md) {
         self.md_ref(m);
-        if m.is_node() && m.kind() != mk::EXPRESSION {
+        if m.is_node() && !m.is_inline() {
             self.s(" = ");
             self.md_body(m);
         }
     }
+}
+
+/// LLVMPrintDbgRecordToString.
+pub fn record(r: &Record) -> Vec<u8> {
+    let m = r.owner.module();
+    let mut p = if m.is_null() { Printer::new(r.owner.ctx()) } else { Printer::for_module(m) };
+    if let Some(f) = r.owner.function().some() {
+        p.function(f);
+    }
+    p.record(r);
+    p.out
 }
 
 pub fn metadata(m: Md) -> Vec<u8> {
