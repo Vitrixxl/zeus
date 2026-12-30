@@ -1228,6 +1228,55 @@ impl Func {
         let apart = |s: u64, n: u64| s != 0 && s & !n == 0;
         !apart(x.scopes, y.noalias) && !apart(y.scopes, x.noalias) && ctx.tbaa_may_alias(x.tbaa, y.tbaa)
     }
+    /// Gives back the scopes that keep no two accesses apart any more: there are 64 for a function. True if some were.
+    pub fn tidy_scopes(&mut self) -> bool {
+        let mut used = vec![false; self.alias.len()];
+        for i in &self.insts {
+            if matches!(i.op, Op::Load | Op::Store) && i.c != 0 {
+                used[i.c as usize - 1] = true;
+            }
+        }
+        let each = |a: &[Alias], pick: fn(&Alias) -> u64| a.iter().zip(&used).filter(|x| *x.1).fold(0, |m, x| m | pick(x.0));
+        let avoided = each(&self.alias, |a| a.noalias);
+        // An access that is in a scope nobody avoids is never apart from another one.
+        for a in &mut self.alias {
+            if a.scopes & !avoided != 0 {
+                a.scopes = 0;
+            }
+        }
+        let keep = avoided & each(&self.alias, |a| a.scopes);
+        if keep.count_ones() >= self.nscopes as u32 {
+            return false;
+        }
+        let pack = |m: u64| {
+            let (mut out, mut left, mut n) = (0, keep, 0);
+            while left != 0 {
+                let bit = left.isolate_lowest_one();
+                left ^= bit;
+                out |= ((m & bit != 0) as u64) << n;
+                n += 1;
+            }
+            out
+        };
+        for a in &mut self.alias {
+            (a.scopes, a.noalias) = (pack(a.scopes), pack(a.noalias));
+        }
+        for v in (0..self.insts.len()).map(|n| Val(n as u32)) {
+            let i = self.insts[v.ix()];
+            if i.op == Op::Intrin && i.sub == crate::Intrinsic::NoAliasScope as u16 && self.block_of(v) != Block::NONE {
+                match pack(self.as_iconst(self.args(v)[0]).unwrap_or(0)) {
+                    0 => self.remove(v),
+                    m => {
+                        let k = self.iconst(Ty::I64, m);
+                        self.extra[i.a as usize] = k.0;
+                    }
+                }
+            }
+        }
+        self.nscopes = keep.count_ones() as u8;
+        true
+    }
+
     /// Records the profiled count of a block.
     pub fn set_count(&mut self, b: Block, n: u64) {
         if !self.counts.is_empty() {

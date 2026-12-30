@@ -4,9 +4,10 @@
 //! `-c` writes bitcode under the name of an object, for the whole program to be optimized at the link. `-fno-lto` writes a real object
 //! instead, compiled by Zeus on its own: for `nm`, `objcopy`, `ld -r`, or a link by somebody else.
 use crate::{link, pipeline};
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const SOURCES: &[&str] = &["c", "cc", "cpp", "cxx", "c++", "C", "CPP", "m", "mm", "i", "ii", "S", "s", "cppm"];
 
@@ -26,6 +27,40 @@ fn needs_llvm(a: &str) -> bool {
     }
 }
 
+/// Clang, and the option that makes a C++ compiler of it when there is no `clang++`.
+fn clang(cpp: bool) -> Option<(PathBuf, Option<&'static str>)> {
+    let alone = |p: PathBuf| (p, None);
+    if cpp {
+        let own = std::env::var_os("ZEUS_CLANGXX").map(PathBuf::from).or_else(|| find(&["clang++"])).map(alone);
+        return own.or_else(|| clang(false).map(|c| (c.0, Some("--driver-mode=g++"))));
+    }
+    std::env::var_os("ZEUS_CLANG").map(PathBuf::from).or_else(|| find(&["clang"])).map(alone)
+}
+
+/// Bitcode whose coroutines are cut in ordinary functions, by the passes LLVM has for it: Zeus has none. `None` when there are no coroutines.
+pub fn without_coroutines(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let name = b"llvm.coro.begin";
+    // Names are whole bytes in the string table.
+    if !pipeline::is_bitcode(data) || !data.windows(name.len()).any(|w| w == name) {
+        return Ok(None);
+    }
+    let (clang, _) = clang(false).ok_or("clang is needed to compile coroutines: put it on the PATH, or name it in ZEUS_CLANG")?;
+    let error = |e: std::io::Error| format!("{}: {e}", clang.display());
+    let mut child = Command::new(&clang)
+        .args(["-O0", "-w", "-c", "-Xclang", "-emit-llvm-bc", "-x", "ir", "-", "-o", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(error)?;
+    let mut input = child.stdin.take().unwrap();
+    let out = std::thread::scope(|s| {
+        s.spawn(move || input.write_all(data));
+        child.wait_with_output()
+    });
+    let out = out.map_err(error)?;
+    if out.status.success() { Ok(Some(out.stdout)) } else { Err("clang could not compile the coroutines".into()) }
+}
+
 /// Replaces the bitcode clang wrote as objects by what Zeus makes of it.
 fn to_objects(outputs: &[PathBuf], options: &pipeline::Options) -> Result<(), String> {
     for path in outputs {
@@ -33,6 +68,7 @@ fn to_objects(outputs: &[PathBuf], options: &pipeline::Options) -> Result<(), St
         let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
         if pipeline::is_bitcode(&data) {
             let seen = pipeline::Seen { visible: &|_| true, native: &|_| false, shared: &|_| false };
+            let data = without_coroutines(&data)?.unwrap_or(data);
             let object = pipeline::whole_program(&[(&name, &data)], options, &seen)?;
             std::fs::write(path, object).map_err(|e| format!("{name}: {e}"))?;
         }
@@ -61,9 +97,7 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     }
     let has = |o: &str| args.iter().any(|a| a == o);
     let compile_only = ["-c", "-S", "-E", "-M", "-MM", "-fsyntax-only"].iter().any(|o| has(o));
-    let clang = std::env::var_os(if cpp { "ZEUS_CLANGXX" } else { "ZEUS_CLANG" })
-        .map(PathBuf::from)
-        .or_else(|| find(&[if cpp { "clang++" } else { "clang" }]));
+    let clang = clang(cpp);
     // The linker found as `ld` in a directory of ours, the one way every compiler driver knows.
     let dir = std::env::temp_dir().join(format!("zeus-cc-{}", std::process::id()));
     let ld = dir.join("ld");
@@ -87,8 +121,9 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     }
     let mut command;
     if has_source || clang.is_some() {
-        let clang = clang.ok_or("clang is needed to read C and C++ sources: put it on the PATH, or name it in ZEUS_CLANG")?;
+        let (clang, mode) = clang.ok_or("clang is needed to read C and C++ sources: put it on the PATH, or name it in ZEUS_CLANG")?;
         command = Command::new(clang);
+        command.args(mode);
         command.args(given.iter().filter(|a| !ours(a)));
         if !has("-E") && !has("-S") {
             let ours = optimizes && !args.iter().any(|a| needs_llvm(a));

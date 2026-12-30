@@ -1,0 +1,1 @@
+$CC $F -no-pie -fno-pie a.c m.c -o prog -Wl,--wrap=wrapped -Wl,--defsym=aliased=plain -Wl,--defsym=absval=0x1234 -Wl,-Map=out.map -Wl,--build-id=sha1 -Wl,-O1 -Wl,--hash-style=gnu -Wl,--sort-common; test -s out.map

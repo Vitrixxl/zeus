@@ -2,7 +2,7 @@
 //!
 //! That is how a language uses Zeus without knowing it: whatever emits bitcode objects (`clang -flto`, `rustc
 //! -Clinker-plugin-lto`, `ldc2 -flto=full`...) only needs its linker replaced.
-use crate::{ar, elf, pipeline};
+use crate::{ar, cc, elf, pipeline};
 use zeus_ir::util::{Map, Set};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -386,7 +386,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     // Objects that hold both machine code and bitcode, like Rust's standard library: which one to take.
     let embedded = !line.own.iter().any(|o| o == "--no-embedded");
     // Read every file once, then index what they define.
-    let files: Vec<Option<Vec<u8>>> = line
+    let mut files: Vec<Option<Vec<u8>>> = line
         .args
         .iter()
         .map(|a| match a {
@@ -394,6 +394,11 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             Arg::Other(_) => None,
         })
         .collect();
+    for f in files.iter_mut().flatten() {
+        if let Some(without) = cc::without_coroutines(f)? {
+            *f = without;
+        }
+    }
     let mut named = Vec::new();
     for (i, (a, f)) in line.args.iter().zip(&files).enumerate() {
         if let (Arg::File { path, .. }, Some(f)) = (a, f)
@@ -411,7 +416,13 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         if let (Arg::File { path, whole, .. }, Some(f)) = (a, f)
             && ar::is_archive(f)
         {
-            archives.push((i, *whole, path.file_name().unwrap_or_default().to_string_lossy(), ar::read(f, path)?));
+            let mut members = ar::read(f, path)?;
+            for m in &mut members {
+                if let Some(without) = cc::without_coroutines(&m.data)? {
+                    m.data = without.into();
+                }
+            }
+            archives.push((i, *whole, path.file_name().unwrap_or_default().to_string_lossy(), members));
         }
     }
     let mut in_scripts = Vec::new();
@@ -530,6 +541,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         && !line.relocatable
         && !line.is_static
         && !own_malloc
+        && !line.wrap.iter().any(|w| pipeline::ALLOCATOR.contains(&w.as_bytes()))
         && !live_objects().any(|o| o.defined.iter().any(|d| *d.0 == *b"malloc"))
         && live_objects().any(|o| o.undefined.iter().any(|u| allocates(u)));
     let options = pipeline::Options {
@@ -546,6 +558,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
                 let file = o.name.rsplit('/').next().unwrap_or_default();
                 o.bitcode.is_some() || !o.in_archive && file.starts_with("crt") || file.starts_with("libgcc")
             }),
+        wrap: line.wrap.clone(),
         extra: line.own.iter().filter(|o| *o != "--no-embedded").cloned().collect(),
         ..Default::default()
     };

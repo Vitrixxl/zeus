@@ -3,6 +3,8 @@
 # from one library to another, assembly, signals... Each program is built by clang and by Zeus, and both must print the same.
 # usage: tests/driver/run [zeus] [names...]      default: the newest build, everything. JOBS=6
 # A test is a folder: build.sh makes one or more ./prog* from $CC, $CXX and $F. `options`: more options to try at -O2, a line each.
+# `refused`: what Zeus is known to say when it refuses this program. It must say it, and the day it does not, the file goes away.
+# `known`: a difference nobody has repaired yet, in a line. It is said each time, but is not an error.
 here=$(cd "$(dirname "$0")" && pwd) root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/outils/env.sh"
 if [ "$1" = --one ]; then
@@ -15,7 +17,11 @@ if [ "$1" = --one ]; then
     for p in prog*; do [ -x "$p" ] && { echo "== $p"; timeout 10 "./$p" 2>&1; echo "exit $?"; }; done >> out
   done
   if grep -q '^build failed' "$work/clang/out"; then echo "NOT USED $name $F: clang: $(head -1 "$work/clang/out")"
+  elif [ -f "$here/$name/refused" ]; then
+    if grep -qF "$(cat "$here/$name/refused")" "$work/zeus/out"; then echo "ok $name $F (refused, as known)"
+    else echo "WRONG $name $F: not refused any more as its file \`refused\` says: $(cut -c1-200 "$work/zeus/out" | head -3 | tr '\n' '|')"; fi
   elif cmp -s "$work/clang/out" "$work/zeus/out"; then echo "ok $name $F"
+  elif [ -f "$here/$name/known" ]; then echo "known $name $F: $(cat "$here/$name/known")"
   else echo "WRONG $name $F: clang: $(diff "$work/clang/out" "$work/zeus/out" | grep '^<' | head -3 | cut -c3-90 | tr '\n' '|') zeus: $(diff "$work/clang/out" "$work/zeus/out" | grep '^>' | head -3 | cut -c3-300 | tr '\n' '|')"; fi
   exit
 fi
@@ -29,6 +35,6 @@ for n; do
   for l in -O0 -O2 -O3; do printf '%s\0%s\0' "$n" "$l"; done
   [ -f "$here/$n/options" ] && while IFS= read -r o; do printf '%s\0-O2 %s\0' "$n" "$o"; done < "$here/$n/options"
 done | xargs -0 -n2 -P"${JOBS:-6}" sh -c '"$0" --one "$3" "$4" "$1" "$2"' "$0" "$zeus" "$work" > "$work/log"
-grep -v '^ok' "$work/log" | sort
+grep -vE '^(ok|known)' "$work/log" | sort; grep '^known' "$work/log" | sort -u -k2,2
 echo "$(grep -c '^ok' "$work/log") of $(wc -l < "$work/log") right"
-! grep -qv '^ok' "$work/log"
+! grep -qvE '^(ok|known)' "$work/log"

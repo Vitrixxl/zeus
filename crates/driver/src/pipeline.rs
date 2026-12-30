@@ -38,6 +38,8 @@ pub struct Options {
     pub alloc: bool,
     /// Options given through a linker, parsed late.
     pub extra: Vec<String>,
+    /// Names of the linker's `--wrap`.
+    pub wrap: Vec<String>,
 }
 
 impl Default for Options {
@@ -60,6 +62,7 @@ impl Default for Options {
             instrument: false,
             alloc: false,
             extra: Vec::new(),
+            wrap: Vec::new(),
         }
     }
 }
@@ -309,6 +312,25 @@ fn twice(s: &zeus_ir::Symbol) -> bool {
     matches!(s.kind, SymKind::Func { .. }) && matches!(s.linkage, Linkage::LinkOnceOdr | Linkage::WeakOdr)
 }
 
+/// The linker's `--wrap=x`, for what never reaches the linker as an undefined symbol: `x` means `__wrap_x` in the modules that do not
+/// define it, and `__real_x` means `x`. When `x` is not one of ours, the linker does the second half.
+fn wrap(modules: &mut [Module], names: &[String]) {
+    for name in names.iter().map(String::as_bytes) {
+        let (wrapper, real) = ([b"__wrap_", name].concat(), [b"__real_", name].concat());
+        let is = |m: &Module, s: &zeus_ir::Symbol, n: &[u8]| !s.linkage.is_local() && m.ctx.bytes(s.name) == n;
+        let ours = modules.iter().any(|m| m.ctx.syms.iter().any(|s| !s.is_decl() && is(m, s, name)));
+        for m in modules.iter_mut() {
+            let find = |n: &[u8]| m.ctx.syms.iter().position(|s| s.is_decl() && is(m, s, n));
+            let (uses, calls_real) = (find(name), find(&real).filter(|_| ours));
+            for (at, to) in [(uses, &wrapper[..]), (calls_real, name)] {
+                if let Some(i) = at {
+                    m.ctx.syms[i].name = m.ctx.str(to);
+                }
+            }
+        }
+    }
+}
+
 /// Compiles modules as one program.
 pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -> Result<Vec<u8>, String> {
     let mut o = options.clone();
@@ -324,6 +346,11 @@ pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -
     let mut clock = Clock { on: o.time, start: now, last: now };
 
     let mut modules = read(inputs, threads)?;
+    if !o.wrap.is_empty() {
+        wrap(&mut modules, &o.wrap);
+        // Two names of one module may have become the same: only the merge puts them together.
+        modules.push(Module::default());
+    }
     clock.step("read");
     let mut m = if modules.len() == 1 { modules.pop().unwrap() } else { zeus_ipo::link(modules, threads, seen.native)? };
     clock.step("link modules");

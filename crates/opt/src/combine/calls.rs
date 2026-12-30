@@ -360,6 +360,22 @@ impl Cx<'_> {
             }
             Free | Delete | DeleteSized | DeleteArray | DeleteArraySized => (num(self, a) == Some(0)).then_some(None),
             Realloc if num(self, a) == Some(0) => self.call_lib(Malloc, &[b]).map(Some),
+            // Every malloc aligns its blocks to 8 at least, and to 16 when they are that long. Rust's allocator calls the one or the other, depending on the
+            // size: they are the same then.
+            PosixMemalign if make && (num(self, b) == Some(8) || num(self, b) == Some(16) && self.bits(c).lo >= 16) => {
+                let p = self.call_lib(Malloc, &[c])?;
+                let null = self.f.iconst(Ty::PTR, 0);
+                // ENOMEM. (No allocator gives an address of zero to a block of no bytes.)
+                let failed = self.emit(Inst::icmp(IPred::Eq, p, null));
+                let (twelve, none) = (self.f.iconst(ty, 12), self.f.iconst(ty, 0));
+                let r = self.emit(Inst::select(ty, failed, twelve, none));
+                let s = self.f.insert_before(self.at, Inst::store(p, a, Mem::plain(3)));
+                self.grow();
+                self.count_operands(s);
+                self.s.done[s.ix()] = true;
+                self.insert_def(s);
+                Some(Some(r))
+            }
             Printf => {
                 if !unused {
                     return None;

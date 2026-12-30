@@ -18,6 +18,8 @@ pub(crate) struct Inliner {
     follow: Vec<Block>,
     alias: Map<Alias, u32>,
     alias_ready: bool,
+    /// Scopes in use from which they are worth tidying again.
+    tidy_at: u8,
     /// Landing pads already split so that a resumed exception can enter: (landing pad, what follows it).
     resumes: Vec<(Block, Block)>,
     /// Blocks no longer reachable because the callee never returns.
@@ -46,6 +48,7 @@ impl Inliner {
             self.follow[w[0].ix()] = w[1];
         }
         self.alias_ready = false;
+        self.tidy_at = 0;
         self.resumes.clear();
         self.dead.reset(f.blocks.len());
         self.freq.clear();
@@ -443,6 +446,13 @@ impl Inliner {
     /// Reserves scopes for those of the callee and for its noalias parameters.
     fn scopes<'a>(&mut self, ctx: &Ctx, f: &mut Func, call: Val, g: &Func, s: &'a Summary, freq: f32) -> Scopes<'a> {
         let mut r = Scopes { origins: &s.origins, params: 0, captured: s.captured, first: 0, own: None };
+        // The runtime of a language can use them all before the loop that matters comes in.
+        if f.nscopes >= self.tidy_at && f.nscopes as usize + g.nscopes as usize + ctx.get_sig(g.sig).params.len() > 64 {
+            if f.tidy_scopes() {
+                self.alias_ready = false;
+            }
+            self.tidy_at = f.nscopes + 8;
+        }
         if g.nscopes > 0 && f.nscopes + g.nscopes <= 64 {
             r.own = Some(f.nscopes);
             f.nscopes += g.nscopes;

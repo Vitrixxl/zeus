@@ -258,3 +258,15 @@ the same of the others until nothing moves. `static long last = 42; last = (last
 **Compile time, 02:30**: 11 % went into `Cfg::compute` and `Dom::compute`, called by every pass. Each thread keeps the last graph and its dominators: when no edge has changed since (55 to 65 % of the
 calls), they are copied. -3.5 to -5 % of all instructions, same code to the byte. Tried and worse: a table of all pairs of `!tbaa` tags; the common operations first in `dce::removable_call`.
 `target/loops/areas.sh BINARY PROGRAM` says where the instructions of a compilation go.
+
+**Registers around inner loops** (x64, 2026-12-30, 2:30; `limits_around_a_copy_loop.ll`). LZ4, zlib and brotli did not lack `cmp N(%rsp), %r`: they reloaded limits that had no reason to leave their register.
+`LZ4_decompress_safe` read or wrote its stack 24 times per hundred instructions, 0.3 now. Weighted accesses to slots over 2,474 functions: 7.5 % fewer. Against 4ff4954, 23 programs: cycles
+1.031 to 1.020 of clang's; js-richards 2.2 % fewer instructions and 2.5 % fewer cycles, lodepng 2.0 %, zstd-19 2.1 %, lz4 1.9 %. Lost: zlib +2 % instructions (`inflate_fast`; its cycles are the same), coremark +1 %.
+
+**Loads that wait for stores, loop ends that wait for jumps** (x64, 2026-12-30, 2:50; `tests/ll/x64_copy_of_fresh_fields.ll`, `search_with_two_ways_out.ll`). These programs had as many instructions as
+clang's, or fewer, and took longer: it was their back end (`llc` on our IR did better). @@T2@@
+
+**Rust through the linker** (`zeus-ld`, 02:50; the mode of `cargo` with `-Clinker-plugin-lto`; times clang -O3 of the program alone, same std): 1.140 to 1.182 with Zeus's memory allocator, 1.045 to 1.077
+without; clang's LTO 1.071. rs-spectral 1.05 to 1.80: a function has 64 alias scopes, and `main` had spent them on the parts of std that came in first; `Func::tidy_scopes` gives back those that keep no two
+accesses apart any more, when a body would not find room. And `posix_memalign` with an alignment of 8 is `malloc` (`combine/calls.rs`): Rust's allocator chose between the two at each allocation.
+Left there: rs-chess 0.91, rs-lz4 0.93, rs-regex 0.94, rs-collections 0.95, rs-sha2 0.95 (1.02 file by file).

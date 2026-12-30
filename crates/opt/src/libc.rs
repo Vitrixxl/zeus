@@ -22,6 +22,7 @@ lib! {
     MemcpyChk "__memcpy_chk" "pppll", MemmoveChk "__memmove_chk" "pppll", MemsetChk "__memset_chk" "ppill",
     StrcpyChk "__strcpy_chk" "pppl", StrcatChk "__strcat_chk" "pppl",
     Malloc "malloc" "pl", Calloc "calloc" "pll", Realloc "realloc" "ppl", Free "free" "vp", AlignedAlloc "aligned_alloc" "pll",
+    PosixMemalign "posix_memalign" "ipll",
     // Operator new and delete.
     New "_Znwm" "pl", NewArray "_Znam" "pl", Delete "_ZdlPv" "vp", DeleteSized "_ZdlPvm" "vpl",
     DeleteArray "_ZdaPv" "vp", DeleteArraySized "_ZdaPvm" "vpl",
@@ -160,6 +161,7 @@ fn effects(l: Lib) -> (FnAttr, ParamAttr, &'static [ParamAttr]) {
         Stpcpy | Mempcpy => (args, NO, &[ParamAttr::WRITEONLY, RO]),
         Memset | MemsetChk => (args, NO, &[DST]),
         Bzero => (args, NO, &[WO]),
+        PosixMemalign => (N | FnAttr::WILLRETURN, NO, &[WO]),
         Malloc | Calloc | AlignedAlloc => (args | FnAttr::ALLOC, ParamAttr::NOALIAS, &[]),
         Realloc => (args | FnAttr::ALLOC, ParamAttr::NOALIAS, &[NC]),
         Strdup => (args | FnAttr::ALLOC, ParamAttr::NOALIAS, &[RO]),
