@@ -109,6 +109,7 @@ Nothing known on 2026-12-30 at 02:15.
 | driver, ir | NumPy 2.3.5 (`tests/driver/{avx512-asked,gather,insertps}`) | refused only when linking: `-mavx512f` (now at once, so projects do without), the gathers of AVX2 and `insertps` (now there) |
 | opt | csmith 2177162695 (`opt_load_after_a_dead_block.ll`) | where the value of a load comes from was asked to a block found dead earlier in the same walk: stopped |
 | x64 | NumPy, `np.log(NaN)` (`tests/driver/quiet-comparisons`) | strict floating point: `x < y` raised "invalid" for a quiet NaN (`vcmpltps` for `vcmplt_oqps`), and a vector operation whose result nobody reads went away with its exception |
+| nest | zeus-small (`nest_late_store_and_another_pointer.ll`) | loops done several turns at a time: a store always at the same place waits for the last turn; one through another pointer did not make it come out, as if the two had been found apart. The same for values kept from a load. `Weave::settle` now asks `Deps::may_meet` |
 
 ## Not bugs
 

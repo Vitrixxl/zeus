@@ -930,7 +930,7 @@ impl Isel<'_> {
         let ty = self.f.ty(v);
         let e = ty.scalar();
         let n = ty.lanes() as usize;
-        if e.bits() < 32 || ty.bits() < 128 {
+        if e.bits() < 8 || ty.bits() < 128 {
             return Ok(false);
         }
         let mut lanes = vec![Val::NONE; n];
@@ -947,6 +947,16 @@ impl Isel<'_> {
             x = i.va();
         }
         let filled = lanes.iter().filter(|l| l.is_some()).count();
+        // The same one everywhere (`_mm_set1_epi8`): put there once, then in all the lanes.
+        if filled == n && n > 2 && lanes.iter().all(|&l| l == lanes[0]) && !self.f.op(lanes[0]).is_const() {
+            let v128 = vt(128 / e.bits(), e);
+            let t = self.new_reg(v128);
+            self.scalar_to_vector(lanes[0], t)?;
+            return self.splat_first(ty, d, t).map(|_| true);
+        }
+        if e.bits() < 32 {
+            return Ok(false);
+        }
         if filled < n.min(3) || filled < n && !matches!(self.f.op(x), Op::Undef | Op::Poison) || filled < n - 1 {
             return Ok(false);
         }

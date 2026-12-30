@@ -23,6 +23,8 @@ struct Slot {
     bytes: i64,
     ty: Ty,
     val: Val,
+    /// The access that made it.
+    node: u32,
     /// Not written yet: the store that will do it.
     late: Option<u32>,
     /// Kept in a register all along the loop.
@@ -637,7 +639,7 @@ impl Weave<'_> {
                     let i = self.g.mem_inst(&n, ty, ptr);
                     let val = self.g.here(i);
                     let bytes = ty.store_bytes() as i64;
-                    out.push(Slot { terms: p.terms, k: p.k, bytes, ty, val, late: None, kept: Some(Kept { phi: Val::NONE, ptr, node: id }) });
+                    out.push(Slot { terms: p.terms, k: p.k, bytes, ty, val, node: id, late: None, kept: Some(Kept { phi: Val::NONE, ptr, node: id }) });
                 }
             }
         }
@@ -737,7 +739,7 @@ impl Weave<'_> {
         };
         let val = self.g.here(i);
         if n.pred == NOR && known && self.g.levels.len() > 1 {
-            self.slots.push(Slot { terms: p.terms, k: p.k, bytes: ty.store_bytes() as i64, ty, val, late: None, kept: None });
+            self.slots.push(Slot { terms: p.terms, k: p.k, bytes: ty.store_bytes() as i64, ty, val, node: id, late: None, kept: None });
         }
         val
     }
@@ -818,14 +820,14 @@ impl Weave<'_> {
         }
         if let Some(i) = self.slots.iter().position(|s| s.k == p.k && s.ty == ty && s.terms == p.terms) {
             let mut old = self.slots.remove(i);
-            (old.val, old.late) = (x, Some(id));
+            (old.val, old.node, old.late) = (x, id, Some(id));
             // It moves after what was read or written since: that is all elsewhere.
             self.settle(id, Some((&p, ty.store_bytes() as i64)));
             self.slots.push(old);
             return;
         }
         self.settle(id, Some((&p, ty.store_bytes() as i64)));
-        self.slots.push(Slot { terms: p.terms, k: p.k, bytes: ty.store_bytes() as i64, ty, val: x, late: Some(id), kept: None });
+        self.slots.push(Slot { terms: p.terms, k: p.k, bytes: ty.store_bytes() as i64, ty, val: x, node: id, late: Some(id), kept: None });
     }
 
     /// Before access `id` (at a given place, or anywhere): writes what it may meet, and for a store, forgets it.
@@ -839,8 +841,8 @@ impl Weave<'_> {
                     let d = p.k - s.k;
                     d >= s.bytes || -d >= bytes
                 }
-                // Another array: found apart, one way or the other, or the schedule would not be legal.
-                _ => base.is_some_and(|b| !s.terms.iter().any(|t| t.0 == [b, 0, 0, 0])),
+                // Another array, found apart one way or the other. (It may not be: the copies of straight code follow each other as in the program.)
+                _ => base.is_some_and(|b| !s.terms.iter().any(|t| t.0 == [b, 0, 0, 0])) && !self.deps.may_meet(id, s.node),
             };
             meets.push(!clear && (write || s.late.is_some()) && s.kept.is_none());
         }

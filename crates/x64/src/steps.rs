@@ -132,20 +132,58 @@ impl Steps {
             return;
         }
         let mut at = if i.op == O::LEA { i.addr() } else { Addr { base: i.a, idx: i.b, scale: 0, disp: 0 } };
+        let stays = m.succs(b).iter().any(|e| l.is_live_in(e.to as usize, i.d.v()) || edge_args(m, e).contains(&i.d));
+        // Fields of one element of a table: with the whole address in each load, there is no sum left.
+        let last = self.last[i.d.v()];
+        let fields = |x: &MInst| loads(x) && x.base == i.d && x.idx.is_none() && ![x.a, x.b].contains(&i.d) && at.disp.checked_add(x.disp).is_some();
+        if !stays && last <= n + 14 && m.insts[n as usize + 1..=last as usize].iter().all(|x| x.op != O::PCOPY && (!x.uses().contains(&i.d) || fields(x))) {
+            for x in &mut m.insts[n as usize + 1..=last as usize] {
+                if x.base == i.d {
+                    *x = x.mem(Addr { disp: at.disp + x.disp, ..at });
+                }
+            }
+            m.insts[n as usize] = MInst::new(O::NOP, Size::D);
+            for r in [at.base, at.idx] {
+                if r.is_v() {
+                    self.last[r.v()] = self.last[r.v()].max(last);
+                }
+            }
+            return;
+        }
         let Some(disp) = at.disp.checked_add(x.disp) else { return };
         at.disp = disp;
         // Both ends of the sum would stay a little longer.
         let on = |r: R| r.is_v() && (self.last[r.v()] > k || m.succs(b).iter().any(|e| l.is_live_in(e.to as usize, r.v()) || edge_args(m, e).contains(&r)));
-        if at.base.is_v() && !on(at.base) && !on(at.idx) {
+        // (Worth it for the number that a jump waits for: each wrong guess is known that much sooner.)
+        let decides = || k == n + 1 && m.insts[k as usize + 1..bl.end.min(k + 6) as usize].iter().any(|c| matches!(c.op, O::CMP | O::TEST) && [c.a, c.b].contains(&x.d));
+        if at.base.is_v() && !on(at.base) && !on(at.idx) && !decides() {
             return;
         }
         // The addition overwrites the flags: they must not have been set in between.
         if i.op == O::ADD && m.insts[n as usize + 1..=k as usize].iter().any(|x| x.op.flags().any(OFl::SETS | OFl::IMPL) || x.op.is_vec() && x.op.shape() == Shape::Flags) {
             return;
         }
-        let gone = !on(i.d);
+        let mut gone = !on(i.d);
         m.insts[k as usize] = x.mem(at);
         m.insts[n as usize..=k as usize].rotate_left(1);
+        // The next load from there, a few instructions later, does not wait for the sum either.
+        let full = Addr { disp: if i.op == O::LEA { i.disp } else { 0 }, ..at };
+        for u in k + 1..(k + 9).min(bl.end) {
+            let x = m.insts[u as usize];
+            if !x.uses().contains(&i.d) && x.op != O::PCOPY {
+                continue;
+            }
+            if loads(&x) && x.base == i.d && x.idx.is_none() && ![x.a, x.b].contains(&i.d) && let Some(disp) = full.disp.checked_add(x.disp) {
+                m.insts[u as usize] = x.mem(Addr { disp, ..full });
+                for r in [full.base, full.idx] {
+                    if r.is_v() && (self.last[r.v()] < u || self.last[r.v()] == NONE) {
+                        self.last[r.v()] = u;
+                    }
+                }
+                gone |= !stays && self.last[i.d.v()] == u;
+            }
+            break;
+        }
         if gone {
             m.insts[k as usize] = MInst::new(O::NOP, Size::D);
         }

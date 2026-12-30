@@ -133,6 +133,34 @@ impl Isel<'_> {
         Ok(true)
     }
 
+    /// d = the first lane of `a`, a register of 128 bits, in every lane.
+    pub(super) fn splat_first(&mut self, ty: Ty, d: R, a: R) -> Res {
+        let e = ty.scalar();
+        if self.feat.has(Feat::AVX2) {
+            let op = match (e.is_float(), e.bits()) {
+                (true, 32) => V::Vbroadcastss,
+                (true, _) if ty.bits() == 256 => V::Vbroadcastsd,
+                (true, _) => V::Movddup,
+                (_, 8) => V::Vpbroadcastb,
+                (_, 16) => V::Vpbroadcastw,
+                (_, 32) => V::Vpbroadcastd,
+                _ => V::Vpbroadcastq,
+            };
+            self.vop(Shape::V2, op, ty, d, R::NONE, a);
+            return Ok(());
+        }
+        let half = vt(128 / e.bits(), e);
+        let zeros = vec![0; half.lanes() as usize];
+        if ty.bits() == 128 {
+            return self.shuffle_regs(half, d, a, a, false, &zeros);
+        }
+        let (r, t) = (self.new_reg(half), self.new_reg(ty));
+        self.shuffle_regs(half, r, a, a, false, &zeros)?;
+        self.emit(MInst::copy(t, r));
+        self.vop_imm(Shape::V3I, V::Vinsertf128, ty, d, t, r, 1);
+        Ok(())
+    }
+
     /// Any shuffle of two vectors of the type of the result.
     pub(super) fn shuffle_lanes(&mut self, ty: Ty, d: R, x: Val, y: Val, mask: &[u32]) -> Res {
         let n = ty.lanes();
@@ -348,6 +376,18 @@ impl Isel<'_> {
         }
         let bits = ty.scalar().bits();
         let n = m.len() as u32;
+        // One byte everywhere, without `pshufb`: twice the byte, then words.
+        if bits == 8
+            && !two
+            && !self.feat.has(Feat::SSSE3)
+            && let Some(k) = m.iter().copied().find(|&l| l != ANY)
+            && m.iter().all(|&l| l == ANY || l == k)
+        {
+            let v8 = vt(8, Ty::I16);
+            let t = self.new_reg(v8);
+            self.v3(if k < 8 { V::Punpcklbw } else { V::Punpckhbw }, t, a, a);
+            return self.shuffle_regs(v8, d, t, t, false, &[k % 8; 8]);
+        }
         if two && bits == 32 {
             // Two shufps: gather the lanes wanted, then put them in order.
             let mut want: Vec<u32> = Vec::new();
