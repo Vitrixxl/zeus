@@ -616,6 +616,8 @@ pub struct Func {
     /// Profiled number of runs of each block (same length as `blocks`), or empty. Passes that make blocks keep it in step
     /// through [`Func::set_count`] or clear it.
     pub counts: Vec<u64>,
+    /// Where each value comes from, with `-g`.
+    pub debug: Option<Box<crate::Debug>>,
     consts: Map<ConstKey, Val>,
 }
 
@@ -640,6 +642,7 @@ impl Func {
             nscopes: 0,
             entry_count: None,
             counts: Vec::new(),
+            debug: None,
             consts: Map::default(),
         }
     }
@@ -679,6 +682,7 @@ impl Func {
             nscopes: std::mem::take(&mut self.nscopes),
             entry_count: self.entry_count.take(),
             counts: std::mem::take(&mut self.counts),
+            debug: self.debug.take(),
             consts: std::mem::take(&mut self.consts),
         }
     }

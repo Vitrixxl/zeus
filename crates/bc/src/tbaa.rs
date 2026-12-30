@@ -141,7 +141,8 @@ impl Worker<'_, '_, '_> {
             for p in fields.chunks_exact(2) {
                 let node = p[1] as u32;
                 match kind(p[0]) {
-                    MdKind::Ignored => {}
+                    MdKind::Dbg if inst.is_none() => self.own_places = Some(node),
+                    MdKind::Ignored | MdKind::Dbg => {}
                     MdKind::Tbaa | MdKind::Scope | MdKind::NoAlias if !access => {}
                     MdKind::Tbaa => alias.tbaa = self.tag(node)?,
                     MdKind::Scope => alias.scopes = self.scopes(node, false)?,

@@ -2,6 +2,7 @@
 //!
 //! See `docs/ir.md` for the rules every pass and every reader relies on.
 mod cfg;
+mod debug;
 mod freq;
 mod func;
 mod intrinsic;
@@ -15,6 +16,7 @@ pub mod util;
 mod verify;
 
 pub use cfg::*;
+pub use debug::*;
 pub use freq::*;
 pub use func::*;
 pub use intrinsic::*;

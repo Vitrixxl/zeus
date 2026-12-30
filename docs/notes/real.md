@@ -70,7 +70,7 @@ Always by name, at compile or link time. First, what will stop the most people:
 
 | Refused | Who meets it | Instead |
 |---|---|---|
-| Debug information: `-g` is taken, and nothing comes out | everyone with a debugger, or who wants line numbers in a backtrace | clang for debug builds |
+| Variables and types in the debug information (`-g` gives files, lines, functions, inlined ones too) | who prints a variable in a debugger | clang for debug builds |
 | Other processors, 32 bits, Windows, macOS | cross-compilation | |
 | AVX-512 in a function chosen at run time, `target("avx512f")` | simdjson, simdutf, so Node.js; Highway; xxHash's dispatcher | their option that leaves it out (`SIMDJSON_IMPLEMENTATION_ICELAKE=0`) |
 | `-fsanitize=address`, `thread`, `memory` (`undefined` works) | test builds | clang for them |

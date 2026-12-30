@@ -73,6 +73,9 @@ impl Lg<'_> {
         links.resize(insts.len(), nowhere);
         self.f.insts = insts;
         self.f.links = links;
+        if let Some(d) = &mut self.f.debug {
+            **d = d.renumbered(|v| (v.ix() >= n).then(|| to(v)));
+        }
         for b in &mut self.f.blocks {
             (b.first, b.last) = (to(b.first), to(b.last));
         }

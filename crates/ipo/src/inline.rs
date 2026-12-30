@@ -107,9 +107,17 @@ impl Inliner {
             && crate::calls::same_shape(ctx.get_sig(SigId(i.c)), ctx.get_sig(g.sig))
     }
 
+    /// Where the copies come from: what has a number of `had` or more was made for them.
+    fn places(&self, f: &mut Func, g: &Func, call: Val, had: usize) {
+        if let (Some(d), Some(from)) = (&mut f.debug, &g.debug) {
+            let at = d.at(call);
+            d.inlined(from, at, |v| self.map.get(v.ix()).copied().filter(|t| t.is_some() && t.ix() >= had));
+        }
+    }
     /// Does it. The call must be placed in a live block, and [`Inliner::can`] have said yes.
     pub fn inline(&mut self, ctx: &Ctx, f: &mut Func, call: Val, g: &Func, s: &Summary) {
         self.active = true;
+        let had = f.insts.len();
         let i = *f.inst(call);
         let site = Site {
             call,
@@ -158,6 +166,7 @@ impl Inliner {
 
         if !site.invoke && g.layout.len() == 1 && g.op(g.term(g.entry())) == Op::Ret {
             self.straight(f, g, &site, &scopes);
+            self.places(f, g, call, had);
             for &p in &slots {
                 lifetime(f, call, p, Intrinsic::LifetimeEnd);
             }
@@ -282,6 +291,7 @@ impl Inliner {
             }
             self.stop[b.ix()] = at;
         }
+        self.places(f, g, call, had);
         for &b in &g.layout {
             let mut v = g.first(b);
             while v.is_some() && g.op(v) == Op::Phi {

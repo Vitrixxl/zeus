@@ -320,6 +320,7 @@ pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code], u
     o.place_pools()?;
     o.arrays()?;
     o.unwind()?;
+    o.debug();
     o.local_symbols()?;
     o.finish(text)
 }
@@ -703,6 +704,29 @@ impl<'a> Obj<'a> {
         Ok(())
     }
 
+    /// Sections of debug information, with `-g`.
+    fn debug(&mut self) {
+        let Some(made) = crate::dwarf::build(self.codes) else { return };
+        let secs: Vec<u32> = crate::dwarf::NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| self.section(name, PROGBITS, if i == crate::dwarf::STRINGS { M | S } else { 0 }, (i == crate::dwarf::STRINGS) as u64, 0))
+            .collect();
+        for (s, &sec) in made.into_iter().zip(&secs) {
+            // Assembly may have made some of these: ours comes after.
+            let base = self.put(sec, s.bytes, 0).off;
+            let fixes = s.fixes.into_iter().map(|(at, kind, to, addend)| {
+                let p = match to {
+                    crate::dwarf::Ref::Code(c) => self.code_at[c],
+                    crate::dwarf::Ref::Section(n) => Place { sec: secs[n], off: 0 },
+                };
+                Fix { at: at + base, kind, to: To::At(p), addend }
+            });
+            let fixes: Vec<Fix> = fixes.collect();
+            self.secs[sec as usize].fixes.extend(fixes);
+        }
+    }
+
     // ---- assembly ----
 
     fn new_extra(&self, name: u32) -> Extra {
@@ -943,7 +967,8 @@ impl<'a> Obj<'a> {
         // Section symbols: only the linker needs them, one each is cheap.
         for s in 1..self.secs.len() as u32 {
             let q = &self.secs[s as usize];
-            if q.kind != GROUP && q.flags & M == 0 {
+            // (`.debug_str` is named by offsets: linkers follow its strings where they go.)
+            if q.kind != GROUP && (q.flags & M == 0 || q.flags & A == 0) {
                 let n = self.locals.len() as u32 / 24;
                 self.local(0, 3, Place { sec: s, off: 0 }, 0, n);
                 self.secs[s as usize].symbol = n;

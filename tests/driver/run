@@ -28,7 +28,8 @@ fi
 if [ -x "$1" ] && [ -f "$1" ]; then zeus=$(realpath "$1"); shift
 else zeus=$(ls -t "$root"/target/{,coord/}{release,fast}/zeus 2>/dev/null | head -1); fi
 [ -x "$zeus" ] || { echo "no zeus binary: build it or name it" >&2; exit 1; }
-work=$(mktemp -d "$root/target/driver.XXXXXX"); trap 'rm -rf "$work"' EXIT
+mkdir -p "$root/target"
+work=$(mktemp -d "$root/target/driver.XXXXXX") || exit 1; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"; for n in zeus-cc zeus-c++ zeus-ld; do ln -s "$zeus" "$work/bin/$n"; done
 [ $# -gt 0 ] || set -- $(cd "$here" && ls -d */ | tr -d /)
 for n; do

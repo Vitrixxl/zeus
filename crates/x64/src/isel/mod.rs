@@ -399,7 +399,7 @@ impl<'a> Isel<'a> {
         let mut k = self.s.hoist_at[b.ix()];
         while k != NONE {
             let (next, i) = self.s.hoisted[k as usize];
-            self.s.rev.push(i);
+            self.s.rev.push(MInst { place: 0, ..i });
             k = next;
         }
         let mut v = self.f.prev(t);
@@ -430,8 +430,11 @@ impl<'a> Isel<'a> {
         }
         if b == self.f.entry() {
             self.at = t;
+            let had = self.s.rev.len();
             self.entry()?;
             self.flush();
+            // The arguments come from nowhere in the source.
+            self.s.rev[had..].iter_mut().for_each(|i| i.place = 0);
         }
         // The registers of the phis, in order.
         let (p0, p1) = self.s.phi_at[b.ix()];
@@ -738,7 +741,8 @@ impl<'a> Isel<'a> {
 
     #[inline]
     fn emit(&mut self, i: MInst) {
-        self.s.seq.push(i);
+        let place = self.f.debug.as_ref().map_or(0, |d| d.at(self.at));
+        self.s.seq.push(MInst { place, ..i });
     }
     /// A copy as the result of an operation of this size: a 32-bit one leaves nothing in the top half, as `bits` says.
     fn copy_low(&mut self, d: R, a: R, sz: Size) {

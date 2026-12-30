@@ -376,6 +376,7 @@ pub struct Asm {
     table_labels: Vec<Label>,
     names: Vec<Box<[u8]>>,
     cfi: Vec<(Pos, Cfi)>,
+    rows: Vec<(Pos, u32)>,
     sites: Vec<(Pos, Pos, Option<Label>, u32)>,
     blocks: Vec<(Block, Label)>,
     exports: Vec<(u32, Label)>,
@@ -541,6 +542,12 @@ impl Asm {
     // ---- unwinding ----
 
     /// What the unwinder must know from here on.
+    /// What follows comes from that place: 1 + an index in [`zeus_ir::Debug::places`].
+    pub fn from_place(&mut self, place: u32) {
+        if self.rows.last().is_none_or(|r| r.1 != place) {
+            self.rows.push((self.here(), place));
+        }
+    }
     pub fn cfi(&mut self, c: Cfi) {
         self.cfi.push((self.here(), c));
     }
@@ -1303,6 +1310,8 @@ impl Asm {
             table_targets: self.table_labels.iter().map(|&l| bound(l)).collect(),
             names: std::mem::take(&mut self.names),
             cfi: self.cfi.iter().map(|&(p, c)| (place(p), c)).collect(),
+            rows: Vec::new(),
+            debug: None,
             uwtable: self.uwtable,
             eh: self.personality.map(|_| std::mem::take(&mut self.eh)),
             sites: self
@@ -1316,6 +1325,14 @@ impl Asm {
             units: std::mem::take(&mut self.units),
             bytes: out,
         };
+        for &(p, n) in &self.rows {
+            // Of two at the same offset, only the last has code.
+            let at = place(p);
+            if code.rows.last().is_some_and(|r| r.0 == at) {
+                code.rows.pop();
+            }
+            code.rows.push((at, n));
+        }
         for &(r, l) in &self.from {
             let r = &mut code.relocs[r as usize];
             r.addend += r.at as i64 - bound(l) as i64;
@@ -1337,6 +1354,7 @@ impl Asm {
         self.table_labels.clear();
         self.names.clear();
         self.cfi.clear();
+        self.rows.clear();
         self.sites.clear();
         self.blocks.clear();
         self.exports.clear();

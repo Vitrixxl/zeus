@@ -11,6 +11,7 @@
 mod bits;
 mod body;
 mod init;
+mod debug;
 mod md;
 mod module;
 mod symbols;
@@ -54,6 +55,8 @@ pub struct File<'a> {
     /// Without the wrapper: alignment counts from there.
     data: &'a [u8],
     modules: Vec<(Sub, &'a [u8])>,
+    /// Whether to read where the code comes from, when the file says it: [`Func::debug`].
+    pub debug: bool,
 }
 
 impl<'a> File<'a> {
@@ -106,7 +109,7 @@ impl<'a> File<'a> {
         if modules.is_empty() {
             return bad("no module in this bitcode file");
         }
-        Ok(File { data, modules: modules.into_iter().map(|(s, n)| (s, n.unwrap_or(&[]))).collect() })
+        Ok(File { data, debug: false, modules: modules.into_iter().map(|(s, n)| (s, n.unwrap_or(&[]))).collect() })
     }
     /// Number of modules.
     #[allow(clippy::len_without_is_empty)]
@@ -116,7 +119,7 @@ impl<'a> File<'a> {
     /// Reads module `i`. The result is the same whatever the number of threads.
     pub fn read(&self, i: usize, threads: usize) -> Result<Module, String> {
         let (sub, names) = self.modules[i];
-        read_module(self.data, sub, names, threads).map_err(|e| *e.0)
+        read_module(self.data, sub, names, threads, self.debug).map_err(|e| *e.0)
     }
     /// What module `i` defines and needs, for a linker: neither bodies, constants nor metadata are read. Local symbols are left
     /// out.
@@ -129,9 +132,11 @@ impl<'a> File<'a> {
 /// A thread is worth starting for that many bytes of bodies. (Tests want them on small files.)
 const PER_THREAD: usize = if cfg!(test) { 64 } else { 32 << 10 };
 
-fn read_module(data: &[u8], sub: Sub, names: &[u8], threads: usize) -> R<Module> {
+fn read_module(data: &[u8], sub: Sub, names: &[u8], threads: usize, debug: bool) -> R<Module> {
     let info = module::block_info(&mut Cursor::new(data, 0), sub)?;
-    let (mut ctx, sh, todo) = module::read(data, sub, names, &info)?;
+    let (mut ctx, mut sh, todo) = module::read(data, sub, names, &info)?;
+    // Without a unit there is nothing to find.
+    sh.debug = debug && sh.md.named.iter().any(|n| n.0 == b"llvm.dbg.cu");
     lower::finish_symbols(&ctx)?;
     let mut funcs = Vec::with_capacity(todo.len());
     let mut addrs = body::block_addresses(&sh, &sh.consts)?;

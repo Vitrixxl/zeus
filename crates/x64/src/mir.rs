@@ -453,9 +453,11 @@ pub struct MInst {
     pub idx: R,
     pub disp: i32,
     pub imm: i32,
+    /// With `-g`, where it comes from (see [`zeus_ir::Debug::at`]). Only for `emit`: nothing else may look at it.
+    pub place: u32,
 }
 
-const _: () = assert!(size_of::<MInst>() == 32);
+const _: () = assert!(size_of::<MInst>() == 36);
 
 /// A memory operand on its own.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -510,6 +512,7 @@ impl MInst {
             idx: R::NONE,
             disp: 0,
             imm: 0,
+            place: 0,
         }
     }
     #[must_use]

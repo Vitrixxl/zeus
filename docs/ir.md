@@ -38,7 +38,7 @@ LLVM's semantics (undefined behaviour, poison, undef, memory model, fast-math), 
 - **Allocas** only know their size in bytes. Static ones are in the entry block.
 - **Blocks**: `layout` lists the live ones, entry first; the entry has no predecessor. Each ends with its one terminator. Phis are
   first. Unreachable blocks are allowed between passes, not after one that changes the CFG.
-- **Metadata** kept: TBAA and alias scopes (`Func::alias`), branch weights (`CondBr.sub`, `counts`). The rest is dropped, debug info too for now.
+- **Metadata** kept: TBAA and alias scopes (`Func::alias`), branch weights (`CondBr.sub`, `counts`). With `-g`, where each instruction comes from (`Func::debug`, `docs/notes/debug.md`): never read by a pass to decide anything. The rest is dropped.
 - **Ctx is read-only** while functions compile in parallel. A pass never needs a new type (scalars and vectors encode themselves).
 - No use lists. Count uses with `use_counts`, replace by keeping a `Vec<Val>` forwarding table and rewriting operands in
   one forward sweep.

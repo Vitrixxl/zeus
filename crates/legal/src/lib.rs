@@ -45,6 +45,7 @@ pub fn prepare(m: &mut Module, target: &Target) {
 pub fn run(ctx: &Ctx, f: &mut Func, target: &Target) -> Res<bool> {
     let caps = Caps::new(target.feat | ctx.sym(f.sym).feat);
     let sig = legal_sig(ctx, f.sig, caps)?;
+    f.guess_places();
     let halved = halves::run(f);
     if sig == f.sig && !needs::any(ctx, f, caps) && !newer::any(ctx, f, caps) && !carry::any(f) && !jumps::any(f) && !shorts::any(f, caps) {
         return Ok(halved);
@@ -128,7 +129,9 @@ impl Lg<'_> {
                 // What was made here, parameters put together, is legal already.
                 if v.0 < count {
                     self.at = v;
+                    let had = self.f.insts.len();
                     self.inst(v)?;
+                    self.f.place_new(had, v);
                 }
                 v = next;
             }

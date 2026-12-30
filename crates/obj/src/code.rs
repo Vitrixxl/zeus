@@ -190,6 +190,9 @@ pub struct Code {
     pub table_targets: Vec<u32>,
     pub names: Vec<Box<[u8]>>,
     pub cfi: Vec<(u32, Cfi)>,
+    /// With `-g`: from this offset on, the code comes from that place of `debug` (1 + its index).
+    pub rows: Vec<(u32, u32)>,
+    pub debug: Option<Box<zeus_ir::Debug>>,
     /// Emit an unwind table entry even though nothing here can unwind.
     pub uwtable: bool,
     /// Can only be there with call sites; needs `personality`.

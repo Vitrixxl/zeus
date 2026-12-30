@@ -41,6 +41,8 @@ pub struct Options {
     pub alloc: bool,
     /// Asked by name: also in a program that may open a library with RTLD_DEEPBIND.
     pub alloc_anyway: bool,
+    /// Leave out where the code comes from, even if the bitcode says it.
+    pub strip: bool,
     /// Options given through a linker, parsed late.
     pub extra: Vec<String>,
     /// Names of the linker's `--wrap`.
@@ -68,6 +70,7 @@ impl Default for Options {
             profile_to: "zeus.prof".into(),
             alloc: false,
             alloc_anyway: false,
+            strip: false,
             extra: Vec::new(),
             wrap: Vec::new(),
         }
@@ -440,7 +443,7 @@ pub fn read(inputs: &[(&str, &[u8])], options: &Options) -> Result<Vec<Vec<Modul
                 loop {
                     let i = next.fetch_add(1, Relaxed) as usize;
                     let Some(&(name, data)) = inputs.get(i) else { break };
-                    *results[i].lock().unwrap() = read_one(data, inner).map_err(|e| format!("{name}: {e}"));
+                    *results[i].lock().unwrap() = read_one(data, inner, !options.strip).map_err(|e| format!("{name}: {e}"));
                 }
             });
         }
@@ -448,11 +451,12 @@ pub fn read(inputs: &[(&str, &[u8])], options: &Options) -> Result<Vec<Vec<Modul
     results.into_iter().map(|r| r.into_inner().unwrap()).collect()
 }
 
-fn read_one(data: &[u8], threads: usize) -> Result<Vec<Module>, String> {
+fn read_one(data: &[u8], threads: usize, debug: bool) -> Result<Vec<Module>, String> {
     if !is_bitcode(data) {
         return Ok(vec![for_x86(zeus_ll::read(data)?)?]);
     }
-    let file = zeus_bc::File::open(data)?;
+    let mut file = zeus_bc::File::open(data)?;
+    file.debug = debug;
     (0..file.len()).map(|i| for_x86(file.read(i, threads)?)).collect()
 }
 

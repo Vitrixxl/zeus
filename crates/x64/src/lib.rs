@@ -144,5 +144,7 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     // (What a naked function overwrites is its own business.)
     let saved = if f.attrs.has(FnAttr::NAKED) { 0 } else { s.color.saved };
     s.emit.run(&mut s.asm, ctx, f, m, l, &mut s.fin, saved)?;
-    s.asm.finish(f.sym)
+    let mut code = s.asm.finish(f.sym)?;
+    code.debug = f.debug.as_ref().map(|d| Box::new(d.renumbered(|_| None)));
+    Ok(code)
 }

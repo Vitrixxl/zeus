@@ -1006,6 +1006,9 @@ impl Emit {
             o.framed = framed;
             for n in bl.first..bl.end {
                 let i = &fin.insts[n as usize];
+                if i.place != 0 {
+                    o.a.from_place(i.place);
+                }
                 match i.op {
                     O::ENTER => {
                         o.prologue(f.attrs.has(FnAttr::PROBESTACK));

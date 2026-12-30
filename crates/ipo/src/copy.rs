@@ -129,6 +129,9 @@ pub(crate) fn rebuild(ctx: &Ctx, f: &mut Func, sig: SigId, names: impl FnOnce(&m
             }
         }
     }
+    if let Some(d) = &old.debug {
+        f.debug = Some(Box::new(d.renumbered(|v| Some(map[v.ix()]).filter(|n| n.is_some()))));
+    }
     if old.counts.len() == old.blocks.len() {
         f.counts = vec![0; f.blocks.len()];
         for (b, new) in blocks.iter().enumerate().filter(|b| !b.1.is_none()) {

@@ -106,6 +106,9 @@ impl Compact {
         std::mem::swap(&mut f.links, &mut self.links);
         std::mem::swap(&mut f.extra, &mut self.extra);
         std::mem::swap(&mut f.blocks, &mut self.data);
+        if let Some(d) = &mut f.debug {
+            **d = d.renumbered(|v| Some(Val(self.vals[v.ix()])).filter(|n| n.0 != NONE));
+        }
         for (k, b) in f.layout.iter_mut().enumerate() {
             *b = Block(k as u32);
         }

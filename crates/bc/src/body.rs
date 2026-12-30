@@ -32,7 +32,7 @@ pub struct Worker<'s, 'a, 'i> {
     cur: Block,
     nblocks: u32,
     /// Number of instructions when the current record started.
-    mark: usize,
+    pub(crate) mark: usize,
     /// Bits left in the function: no valid id is further than that.
     room: usize,
     copies: bool,
@@ -64,6 +64,9 @@ pub struct Worker<'s, 'a, 'i> {
     pub(crate) aliases: lower::AliasTable,
     pub tbaa: Tbaa,
     pub(crate) recs: [Rec; 2],
+    pub(crate) places: crate::debug::Reader,
+    /// The subprogram of this function.
+    pub(crate) own_places: Option<u32>,
 }
 
 /// A body, and what must be set once all are known.
@@ -131,6 +134,8 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
             aliases: Default::default(),
             tbaa: Tbaa::new(sh.md.len()),
             recs: Default::default(),
+            places: Default::default(),
+            own_places: None,
         }
     }
 
@@ -177,7 +182,9 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
         self.tbaa.next_func();
 
         self.late.clear();
+        self.no_places();
         self.records(t.sub, rec)?;
+        self.finish_places()?;
 
         if self.cur.0 != self.nblocks || self.nblocks == 0 {
             return bad("bitcode: a block without terminator");
@@ -249,7 +256,9 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
                 }
             };
             self.room = sub.end - cur.pos;
-            self.mark = self.f.insts.len();
+            if !matches!(code, 33 | 35) {
+                self.mark = self.f.insts.len();
+            }
             self.record(code, &rec.v)?;
         }
     }
@@ -748,7 +757,9 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
                 Ok(())
             }
             // Positions in the source, debug records, and the list of functions that take the address of blocks here.
-            33 | 35 | 60..=66 => Ok(()),
+            33 => self.debug_loc(None),
+            35 => self.debug_loc(Some(r)),
+            60..=66 => Ok(()),
             // VSELECT: [if true, if false, condition, fast-math]
             29 => {
                 let (a, ty) = self.pair(r, at)?;

@@ -93,6 +93,7 @@ impl Copier {
         let i = *f.inst(t);
         f.insts.pop();
         f.links.pop();
+        f.next_place(v);
         i
     }
     fn alias_without(&mut self, f: &mut Func, c: u32) -> u32 {
@@ -143,6 +144,7 @@ impl Copier {
         for (v, c) in made {
             let i = self.inst(f, v);
             *f.inst_mut(c) = i;
+            f.same_place(v, c);
         }
         new
     }

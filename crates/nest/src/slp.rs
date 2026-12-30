@@ -248,6 +248,7 @@ impl Slp<'_> {
         n == 1
     }
     fn insert(&mut self, at: Val, i: Inst) -> Val {
+        self.f.next_place(at);
         let v = self.f.insert_before(at, i);
         self.grown(v);
         v
@@ -2230,6 +2231,7 @@ impl Slp<'_> {
     }
     fn shuffle(&mut self, ty: Ty, a: Val, b: Val, mask: &[u32], at: Val) -> Val {
         let c = self.f.add_extra(mask);
+        self.f.next_place(at);
         let v = self.f.insert_before(at, Inst::new(Op::Shuffle, ty, a.0, b.0, c));
         self.catch_up();
         v

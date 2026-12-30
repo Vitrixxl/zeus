@@ -48,6 +48,8 @@ struct Line {
     linker: Option<String>,
     /// A linker script rules the output: mold reads none.
     script: bool,
+    /// The output has no debug information: none is made.
+    strip: bool,
 }
 
 pub fn expand(args: Vec<String>, depth: u32) -> Result<Vec<String>, String> {
@@ -145,6 +147,7 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
         own: Vec::new(),
         dirs: Vec::new(),
         linker: None,
+        strip: false,
         script: false,
     };
     let args = expand(args, 0)?;
@@ -232,6 +235,7 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
                 line.keep.extend(words.filter(|w| !w.is_empty()).map(<[u8]>::to_vec));
             }
             "-wrap" => line.wrap.push(v),
+            "-s" | "-strip-all" | "-S" | "-strip-debug" => line.strip = true,
             "-version-script" | "-dynamic-list" => {
                 let text = std::fs::read_to_string(&v).map_err(|e| format!("{v}: {e}"))?;
                 let (patterns, hides) = exported_patterns(&text, bare == "-dynamic-list");
@@ -522,7 +526,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     let mut wanted: Vec<&[u8]> = line.keep.iter().map(Vec::as_slice).collect();
     wanted.sort_unstable();
     let extra: Vec<String> = line.own.iter().filter(|o| *o != "--no-embedded").cloned().collect();
-    let reading = pipeline::Options { extra: extra.clone(), ..Default::default() };
+    let reading = pipeline::Options { extra: extra.clone(), strip: line.strip, ..Default::default() };
     let start = std::time::Instant::now();
     let _loan = jobs::Loan;
     // The modules of each object, read as soon as it is known to be linked: the text of their assembly may want others.

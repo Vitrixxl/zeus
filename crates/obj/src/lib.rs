@@ -1,6 +1,7 @@
 //! The ground under the code generators: x86-64 encoder, assembler for inline assembly, ELF writer, unwind tables.
 pub mod asm;
 pub mod code;
+mod dwarf;
 pub mod inline;
 pub mod names;
 pub mod object;

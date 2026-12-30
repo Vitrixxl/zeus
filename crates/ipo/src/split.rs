@@ -350,6 +350,10 @@ fn apply(m: &mut Module, k: usize, c: &Cut) {
             }
         }
     }
+    if let Some(d) = &g.debug {
+        let n = f.nparams;
+        f.debug = Some(Box::new(d.renumbered(|v| map.get(v.ix()).copied().filter(|t| t.is_some() && t.0 >= n))));
+    }
     let count = |g: &Func, b: Block| g.counts.get(b.ix()).copied();
     if let Some(n) = count(g, c.head) {
         f.entry_count = Some(n);
@@ -374,6 +378,7 @@ fn apply(m: &mut Module, k: usize, c: &Cut) {
         *g.inst_mut(v) = phi;
     }
     let mut v = g.first_non_phi(c.head);
+    let moved = v;
     while v.is_some() {
         let next = g.next(v);
         g.remove(v);
@@ -391,6 +396,7 @@ fn apply(m: &mut Module, k: usize, c: &Cut) {
         ..Inst::new(Op::Call, sig.ret, a, c.inputs.len() as u32, new_sig.0)
     };
     let r = g.push(c.head, call);
+    g.same_place(moved, r);
     if returns {
         g.push(c.head, Inst::ret(if sig.ret.is_void() { Val::NONE } else { r }));
     } else {

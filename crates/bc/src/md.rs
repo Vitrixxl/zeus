@@ -129,6 +129,12 @@ impl<'i> MdBlock<'i> {
             None => truncated(),
         }
     }
+    /// The code of a node whatever it is, with its fields in the record. `None` for a string.
+    pub fn record(&self, data: &[u8], id: u32, rec: &mut Rec) -> R<Option<u32>> {
+        let Some(at) = (id.wrapping_sub(self.first) as usize).checked_sub(self.strings.len()) else { return Ok(None) };
+        let (Some(&pos), Some(block)) = (self.nodes.get(at), &self.block) else { return bad("bitcode: invalid metadata id") };
+        Cursor::new(data, pos).record(block, rec)
+    }
     pub fn string<'d>(&self, data: &'d [u8], id: u32) -> Option<&'d [u8]> {
         let &(at, len) = self.strings.get(id.wrapping_sub(self.first) as usize)?;
         Some(&data[at as usize..(at + len) as usize])
@@ -149,6 +155,8 @@ pub enum Kind {
     NoAlias,
     Invariant,
     NonTemporal,
+    /// Of a function: its subprogram.
+    Dbg,
 }
 
 /// Kinds by the number the file gives them.
@@ -165,6 +173,7 @@ pub fn read_kinds(cur: &mut Cursor, sub: Sub, info: &BlockInfo, kinds: &mut Vec<
                 b"noalias" => Kind::NoAlias,
                 b"invariant.load" => Kind::Invariant,
                 b"nontemporal" => Kind::NonTemporal,
+                b"dbg" => Kind::Dbg,
                 _ => Kind::Ignored,
             };
         }

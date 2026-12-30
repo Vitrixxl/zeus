@@ -105,6 +105,8 @@ pub struct Gen<'a> {
     /// What recurrences ended with.
     pub outs: Map<(u32, u32, Copy4), Val>,
     pub failed: Option<&'static str>,
+    /// What the code being written replaces: where it comes from, with `-g`.
+    from: Val,
 }
 
 /// Alignment (log2) of an address `by` bytes away from one aligned to `align`.
@@ -141,6 +143,7 @@ impl<'a> Gen<'a> {
             recs: Map::default(),
             outs: Map::default(),
             failed: None,
+            from: Val::NONE,
         }
     }
 
@@ -301,6 +304,7 @@ impl<'a> Gen<'a> {
     }
 
     pub fn put(&mut self, level: usize, i: Inst) -> Val {
+        self.f.next_place(self.from);
         let gate = self.levels[level].gate;
         if gate.is_none() { self.f.push(self.cur, i) } else { self.f.insert_before(gate, i) }
     }
@@ -734,6 +738,7 @@ impl<'a> Gen<'a> {
 
     /// An operation on scalars or vectors.
     pub fn make(&mut self, level: usize, n: &Node, ty: Ty, a: &[Val; 3]) -> Val {
+        self.from = n.src;
         if n.op == Op::Xor && n.src.is_none() {
             // A negated condition.
             let ones = if ty.is_vec() { self.ones(ty) } else { self.f.iconst(Ty::I1, 1) };
@@ -967,6 +972,7 @@ impl<'a> Gen<'a> {
     }
 
     fn load(&mut self, id: u32, n: &Node, way: Way, c: Copy4, vec: bool) {
+        self.from = n.src;
         let p = self.nest.poly(n).clone();
         if !vec {
             let level = self.level_at(id);
@@ -1038,6 +1044,7 @@ impl<'a> Gen<'a> {
     }
 
     fn store(&mut self, id: u32, n: &Node, way: Way, c: Copy4, vec: bool) {
+        self.from = n.src;
         let p = self.nest.poly(n).clone();
         if !vec {
             let a = self.address(&p, &c, 0);
@@ -1113,6 +1120,7 @@ impl<'a> Gen<'a> {
             return;
         }
         let first = self.nest.nodes[id as usize];
+        self.from = first.src;
         let ty = self.vty(first.ty);
         let size = first.ty.store_bytes() as i64;
         let k = g.members.len();
@@ -1187,6 +1195,7 @@ impl<'a> Gen<'a> {
             return;
         }
         let first = self.nest.nodes[id as usize];
+        self.from = first.src;
         let size = first.ty.store_bytes() as i64;
         let alias = self.group_alias(&g);
         if g.rolled {

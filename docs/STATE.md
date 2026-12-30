@@ -11,7 +11,7 @@ drop-in `libLLVM.so` (C API, `docs/notes/capi.md`). The details are in `docs/not
 | `tests/ll` and `tests/fuzz`: one small file per bug ever found | 210 of 210, at -O0, -O1, -O3, whole program, `-march=native` (one needs more stack than there is at -O0, with clang too) |
 | c-testsuite; gcc's torture; LLVM's unit tests | 220 of 220; 1644 of 1647, 1743 of 1744, nothing wrong, the others refused by name |
 | The 341 programs of the bench, -O1, -O3 | right |
-| `tests/driver/run`: what a compiler driver must know (shared libraries, TLS, exceptions across libraries, static, sanitizers...) next to clang | 143 of 143 |
+| `tests/driver/run`: what a compiler driver must know (shared libraries, TLS, exceptions across libraries, static, sanitizers...) next to clang | 149 of 149 |
 | Real projects, built by `zeus cc` and `zeus c++`, with their own tests: CPython 3.13, Git, Perl, PHP, PostgreSQL 17.5, FFmpeg, OpenSSL, SQLite, Redis, curl, NumPy, abseil, GMP, tokio, ripgrep, serde_json and thirty others | the same results as with clang: table in `docs/notes/real.md` |
 | Intel's intrinsics up to AVX2, SHA and AES (1,010) | none refused, none wrong; 3,000 random chains |
 | Crystal 1.22.3, not modified, on Zeus's library | same output as with LLVM, debug and release |
@@ -40,7 +40,7 @@ say where the time goes: it is flat now, `combine` 13 %.
 
 ## Refused by name, or not done
 
-- `-g`: accepted, gives nothing. Being done: file and line of each instruction, not the variables.
+- `-g` gives files, lines and functions, inlined ones too (gdb's `bt`, `addr2line`, `perf`, Rust's backtraces, as with clang), not variables nor types: `docs/notes/debug.md`.
 - Other processors than x86-64: refused by name.
 - AVX-512, also in functions that ask for it and are chosen at run time (simdjson, simdutf, Highway): 53 intrinsics are missing, the list is in `real.md`.
 - `asm goto` (`callbr`): the Linux kernel. No other project tried needs it. Scalable vectors, AMX, i256 to float.
@@ -49,7 +49,7 @@ say where the time goes: it is flat now, `combine` 13 %.
 ## Next, by value
 
 1. Wrong code first: `bench/fuzz/start small 3600` every night, and teach it exceptions, structures by value, atomics, whole programs.
-2. Debug information: lines, then variables.
+2. Debug information: variables and types.
 3. The programs still behind clang (list above); most lose a few percent in several places.
 4. Compile time of projects with many executables: whole program is done again for each one (`-fno-lto` avoids it).
 5. AArch64.
