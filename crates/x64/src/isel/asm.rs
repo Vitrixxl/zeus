@@ -184,7 +184,7 @@ impl Isel<'_> {
         }
         let mut ops = vec![AsmOp::Imm(0); cons.len()];
         // Outputs, inputs, then the addresses of memory operands.
-        let sp = 1u32 << 4 | if self.m.frame_pointer || self.m.dynamic { 1 << 5 } else { 0 };
+        let sp = 1u32 << 4 | if self.m.frame_pointer || self.m.dynamic { 1 << 5 } else { 0 } | (self.m.realign as u32) << 3;
         let pick = |class: Mask, avoid: Mask, soft: Mask| -> Res<u8> {
             let all = class & !avoid & !sp;
             let free = if all & !soft != 0 { all & !soft } else { all };

@@ -17,7 +17,7 @@ pub struct Emit {
 }
 
 /// Where things are, from rsp (or rbp when `fp`), once the frame is set up.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug)]
 struct Frame {
     /// Bytes subtracted from rsp after the pushes.
     size: i32,
@@ -26,12 +26,17 @@ struct Frame {
     incoming: i32,
     /// Registers pushed.
     saved: Mask,
-    /// Locals are addressed from rbp.
+    /// There is a frame pointer: locals are addressed from rbp, unless the stack is realigned.
     fp: bool,
+    /// What locals are addressed from.
+    base: Reg,
     /// Locals live under rsp.
     red_zone: bool,
     args: i32,
 }
+
+/// What `-fstack-protector` puts under the return address: the C library chooses it when the program starts.
+const SECRET: Mem = Mem::abs(0x28).seg(Seg::Fs);
 
 /// Order in which callee-saved registers are pushed.
 const PUSH: [Reg; 6] = [RBP, R15, R14, R13, R12, RBX];
@@ -46,6 +51,8 @@ struct Out<'a> {
     tables: Vec<Option<Mem>>,
     edge_to: &'a [u32],
     ir_labels: Vec<(u32, u32)>,
+    /// Where a function goes whose secret word has changed.
+    smashed: Label,
     cfi: bool,
     /// The frame is set up in the block being written.
     framed: bool,
@@ -63,14 +70,14 @@ impl Out<'_> {
     }
     fn mem_of(&mut self, x: Addr) -> Mem {
         let mut m = Mem::new(Reg::NONE, Reg::NONE, 1 << x.scale, x.disp);
-        let local = if self.fr.fp { RBP } else { RSP };
+        let local = self.fr.base;
         match x.base {
             R::NONE => {}
             R::FRAME => (m.base, m.disp) = (local, self.fr.allocas + x.disp - self.unpushed()),
             R::SLOT => (m.base, m.disp) = (local, self.fr.slots + self.slot_off[x.disp as usize] - self.unpushed()),
             R::ARGS => m.base = RSP,
             R::INARG if !self.framed => (m.base, m.disp) = (RSP, 8 + x.disp),
-            R::INARG => (m.base, m.disp) = (local, self.fr.incoming + x.disp),
+            R::INARG => (m.base, m.disp) = (if self.fr.fp { RBP } else { RSP }, self.fr.incoming + x.disp),
             R::FS => m.seg = Seg::Fs,
             r => m.base = Reg(r.0 as u8),
         }
@@ -495,6 +502,9 @@ impl Out<'_> {
                 if self.m.ymm && !self.m.calls[i.imm as usize].ymm {
                     self.a.fixed(Fixed::Vzeroupper);
                 }
+                // (Where to go may be in r11.)
+                let taken = [i.a, i.base, i.idx].contains(&R::phys(R11.0));
+                self.check_guard(if taken { R10 } else { R11 });
                 self.epilogue(false, true);
                 if i.has(MFl::MEM) {
                     let m = self.mem(i);
@@ -511,6 +521,7 @@ impl Out<'_> {
                 if self.m.ymm && !i.has(MFl::Y) {
                     self.a.fixed(Fixed::Vzeroupper);
                 }
+                self.check_guard(R11);
                 self.epilogue(true, true);
             }
             O::JMPR => {
@@ -628,6 +639,23 @@ impl Out<'_> {
     fn prologue(&mut self, probe: bool) {
         self.set_up(probe);
         self.align_args();
+        if self.fr.base == RBX {
+            self.a.mov(Size::Q, RBX, RSP);
+        }
+        if let Some(at) = self.m.guard {
+            let m = self.mem_of(Addr::base(R::FRAME, at));
+            self.a.load(Size::Q, R11, SECRET);
+            self.a.store(Size::Q, m, R11);
+        }
+    }
+    /// The secret word is still the same, or the function does not return. `t`: a register that nobody reads any more.
+    fn check_guard(&mut self, t: Reg) {
+        if let Some(at) = self.m.guard {
+            let m = self.mem_of(Addr::base(R::FRAME, at));
+            self.a.load(Size::Q, t, m);
+            self.a.alu(Alu::Cmp, Size::Q, t, SECRET);
+            self.a.jcc(Cc::Ne, self.smashed);
+        }
     }
     fn set_up(&mut self, probe: bool) {
         let mut cfa = 8;
@@ -649,6 +677,9 @@ impl Out<'_> {
                     }
                 }
             }
+        }
+        if self.m.realign {
+            self.a.alu_i(Alu::And, Size::Q, RSP, -16);
         }
         let n = self.fr.size;
         if n == 0 || self.fr.red_zone {
@@ -699,7 +730,7 @@ impl Out<'_> {
         }
         let mut cfa = 8 + 8 * pushed;
         if self.fr.fp {
-            if self.m.dynamic || n != 0 {
+            if self.m.dynamic || self.m.realign || n != 0 {
                 let m = Mem::base(RBP, -8 * (pushed - 1));
                 if m.disp == 0 { self.a.mov(Size::Q, RSP, RBP) } else { self.a.lea(Size::Q, RSP, m) }
             }
@@ -866,13 +897,13 @@ impl Emit {
             return Err("x64: naked function that needs a frame".into());
         }
         let fp = (m.frame_pointer || m.dynamic) && !naked;
-        let saved = saved | if fp { 1 << RBP.0 } else { 0 };
+        let saved = saved | if fp { 1 << RBP.0 } else { 0 } | if m.based() { 1 << RBX.0 } else { 0 };
         let pushed = saved.count_ones() as i32;
         let args = (m.args_size as i32 + 15) & !15;
         // From the bottom: outgoing arguments, slots (biggest first), allocas.
         let locals = ((slots + 15) & !15) + m.alloca_size as i32;
         let mut size = args + locals;
-        let leaf = !m.calls_any && !m.dynamic && !f.attrs.has(FnAttr::NOREDZONE);
+        let leaf = !m.calls_any && !m.dynamic && !m.realign && !f.attrs.has(FnAttr::NOREDZONE);
         let red_zone = leaf && size <= 128 - 8 && size > 0;
         // Keep rsp a multiple of 16 when something needs it.
         if size > 0 || m.calls_any && !naked {
@@ -881,13 +912,18 @@ impl Emit {
                 size += (16 - mis) & 15;
             }
         }
+        if m.realign {
+            size = (args + locals + 15) & !15;
+        }
+        let from_rbp = fp && !m.realign;
         let fr = Frame {
             size,
-            slots: if fp { -(8 * (pushed - 1)) - size + args } else { args } - if red_zone && !fp { size } else { 0 },
+            slots: if from_rbp { -(8 * (pushed - 1)) - size + args } else { args } - if red_zone && !fp { size } else { 0 },
             allocas: 0,
             incoming: if fp { 16 } else { 8 + 8 * pushed + if red_zone { 0 } else { size } },
             saved,
             fp,
+            base: if m.based() { RBX } else if from_rbp { RBP } else { RSP },
             red_zone,
             args,
         };
@@ -897,7 +933,8 @@ impl Emit {
         a.uwtable = cfi;
         a.personality = f.personality;
 
-        let wrap = if fp || saved == 0 && (red_zone || size == 0) {
+        // (With a secret word, all the ways out go through the frame.)
+        let wrap = if fp || m.guard.is_some() || saved == 0 && (red_zone || size == 0) {
             None
         } else {
             let under = red_zone && size + 8 * pushed <= 128;
@@ -918,6 +955,7 @@ impl Emit {
             .map(|(n, b)| (b.ir, self.forward[n]))
             .collect();
         ir_labels.sort_unstable();
+        let smashed = a.label();
         let mut o = Out {
             a,
             m,
@@ -927,6 +965,7 @@ impl Emit {
             tables: vec![None; m.tables.len()],
             edge_to: &fin.edge_to,
             ir_labels,
+            smashed,
             cfi,
             framed: true,
             told: false,
@@ -1007,6 +1046,12 @@ impl Emit {
                     }
                 }
             }
+        }
+        if m.guard.is_some() {
+            o.tell(true);
+            o.a.bind(smashed);
+            let name = o.a.name(b"__stack_chk_fail");
+            o.a.call_to(RelTarget::Name(name));
         }
         for &b in &f.addr_taken {
             if o.ir_labels.binary_search_by_key(&b.0, |x| x.0).is_ok() {

@@ -5,6 +5,7 @@ mod call;
 mod cmp;
 mod exits;
 mod fp;
+mod guard;
 mod guess;
 mod int;
 mod intrin;
@@ -208,7 +209,8 @@ pub fn run(
     let n = f.insts.len();
     let feat = target.feat | ctx.sym(f.sym).feat;
     m.vex = feat.has(Feat::AVX);
-    m.frame_pointer = f.attrs.has(FnAttr::FRAMEPOINTER);
+    m.realign = f.attrs.has(FnAttr::REALIGN) && !f.attrs.has(FnAttr::NAKED);
+    m.frame_pointer = f.attrs.has(FnAttr::FRAMEPOINTER) || m.realign;
     s.uses.clear();
     s.uses.resize(n, 0);
     s.vmap.clear();
@@ -288,6 +290,7 @@ impl<'a> Isel<'a> {
     fn prepare(&mut self) -> Res {
         let f = self.f;
         let (mut pos, mut epoch) = (0u32, 0u32);
+        let guarded = guard::locals(self.ctx, f, &self.s.cfg.rpo);
         // A block per IR block, the entry first.
         for k in 0..self.s.cfg.rpo.len() {
             let b = self.s.cfg.rpo[k];
@@ -315,12 +318,9 @@ impl<'a> Isel<'a> {
                 epoch += self.writes(i) as u32;
                 match i.op {
                     Op::Alloca if !i.flags.has(Fl::DYNAMIC) => {
-                        // More than 16: room to align by hand.
-                        let align = 1u32 << i.sub;
-                        let size = if align > 16 { i.a + align } else { i.a };
-                        let at = self.m.alloca_size.next_multiple_of(align.min(16));
-                        self.s.alloca[v.ix()] = at as i32;
-                        self.m.alloca_size = at.checked_add(size).filter(|&n| n < 1 << 30).ok_or("x64: frame too big")?;
+                        if guarded.is_none() {
+                            self.place_local(v)?;
+                        }
                     }
                     Op::Alloca => self.m.dynamic = true,
                     _ => {}
@@ -328,6 +328,17 @@ impl<'a> Isel<'a> {
                 v = f.next(v);
             }
             epoch += 1;
+        }
+        if let Some(mut all) = guarded {
+            all.sort_by_key(|l| l.1);
+            for (v, _) in all {
+                self.place_local(v)?;
+            }
+            let at = self.m.alloca_size.next_multiple_of(8);
+            self.m.guard = Some(at as i32);
+            self.m.alloca_size = at + 8;
+            // For `__stack_chk_fail`: an aligned stack, nothing under it.
+            self.m.calls_any = true;
         }
         self.m.alloca_size = self.m.alloca_size.next_multiple_of(16);
         for k in 0..self.s.cfg.rpo.len() {

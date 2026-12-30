@@ -39,6 +39,12 @@ flags! {
         HOT = 27,
         /// Loops without side effects end.
         MUSTPROGRESS = 28,
+        /// A canary under the return address: if there is an array of 8 characters or more; if there is any array or a local whose address leaves; always.
+        SSP = 29,
+        SSPSTRONG = 30,
+        SSPREQ = 31,
+        /// Called with a stack that may not be aligned.
+        REALIGN = 13,
     }
 }
 

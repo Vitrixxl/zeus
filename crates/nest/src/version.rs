@@ -464,7 +464,8 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize, w
     let mut name = m.ctx.bytes(old_sym.name).to_vec();
     name.extend_from_slice(format!(".v3.{number}").as_bytes());
     let name = m.ctx.str(&name);
-    let keep = FnAttr::UWTABLE | FnAttr::FRAMEPOINTER | FnAttr::MUSTPROGRESS | FnAttr::PROBESTACK | FnAttr::NOREDZONE | FnAttr::HOT | FnAttr::NOBUILTIN;
+    let ssp = FnAttr::SSP | FnAttr::SSPSTRONG | FnAttr::SSPREQ;
+    let keep = FnAttr::UWTABLE | FnAttr::FRAMEPOINTER | FnAttr::MUSTPROGRESS | FnAttr::PROBESTACK | FnAttr::NOREDZONE | FnAttr::HOT | FnAttr::NOBUILTIN | ssp;
     let fattrs = FnAttr(old_attrs.0 & keep.0) | FnAttr::NOUNWIND | FnAttr::NOINLINE | FnAttr::NORECURSE;
     let body = m.funcs.len() as u32;
     let mut s = Symbol::new(name, SymKind::Func { sig, body: Some(body), attrs: fattrs });

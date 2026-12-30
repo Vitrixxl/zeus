@@ -78,7 +78,7 @@ fn link_and_run(t: &Tools, obj: &Path, rest: Option<&Path>, limit: u32) -> Resul
     }
     a.push(obj.into());
     a.extend(rest.map(|r| r.into()));
-    a.extend(["-lm".into(), "-o".into(), exe.clone().into()]);
+    a.extend(["-lm".into(), "-lstdc++".into(), "-o".into(), exe.clone().into()]);
     let l = Run::new(a).go();
     if l.code != 0 {
         return Err(Bad::Link(first(&l.text())));

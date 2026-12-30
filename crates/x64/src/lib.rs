@@ -100,6 +100,17 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     if m.frame_pointer || m.dynamic {
         reserved |= 1 << 5;
     }
+    if m.based() {
+        reserved |= 1 << 3;
+        let rbx = mir::R::phys(3);
+        let takes = |i: &mir::MInst| {
+            let (u, d, c) = m.implicit(i);
+            (u | d | c) & rbx.bit() != 0 || [i.d, i.a, i.b, i.base, i.idx].contains(&rbx) || i.op == mir::O::PCOPY && m.pairs(i).contains(&rbx.0)
+        };
+        if m.insts.iter().any(takes) || m.sjlj {
+            return Err("x64: stackrealign with an alloca of variable size, and rbx already taken (inline assembly, setjmp)".into());
+        }
+    }
     l.build(m, reserved, None);
     let entry = m.blocks[0].freq;
     let frame = wrap::early(m, l);

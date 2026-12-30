@@ -505,7 +505,7 @@ impl<'a> Printer<'a> {
         }
     }
     fn fn_attrs(&mut self, a: FnAttr) {
-        const A: [(FnAttr, &str); 20] = [
+        const A: [(FnAttr, &str); 24] = [
             (FnAttr::NOUNWIND, " nounwind"),
             (FnAttr::NORETURN, " noreturn"),
             (FnAttr::WILLRETURN, " willreturn"),
@@ -519,6 +519,10 @@ impl<'a> Printer<'a> {
             (FnAttr::NAKED, " naked"),
             (FnAttr::UWTABLE, " uwtable"),
             (FnAttr::NOREDZONE, " noredzone"),
+            (FnAttr::SSP, " ssp"),
+            (FnAttr::SSPSTRONG, " sspstrong"),
+            (FnAttr::SSPREQ, " sspreq"),
+            (FnAttr::REALIGN, " \"stackrealign\""),
             (FnAttr::FRAMEPOINTER, " \"frame-pointer\"=\"all\""),
             (FnAttr::NORECURSE, " norecurse"),
             (FnAttr::STRICTFP, " strictfp"),

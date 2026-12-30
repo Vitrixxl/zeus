@@ -174,7 +174,7 @@ pub fn plan(m: &MFunc, f: &Fin, mut needs: Vec<bool>, memory: bool) -> Option<Ve
 
 /// The same question before registers are chosen, when only calls and memory in the frame are known to need it.
 pub fn early(m: &MFunc, l: &Live) -> Option<(Vec<bool>, f32)> {
-    if m.frame_pointer || m.dynamic || !m.calls_any || m.sjlj || !m.asms.is_empty() {
+    if m.guard.is_some() || m.frame_pointer || m.dynamic || !m.calls_any || m.sjlj || !m.asms.is_empty() {
         return None;
     }
     let mut g = Graph { edges: Vec::with_capacity(m.edges.len()), freq: m.blocks.iter().map(|b| b.freq).collect(), ret: Vec::new() };

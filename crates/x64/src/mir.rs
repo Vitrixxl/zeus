@@ -784,12 +784,16 @@ pub struct MFunc {
     pub asms: Vec<MAsm>,
     /// Size of the static allocas and log2 of their alignment (4 at most: more is made by hand).
     pub alloca_size: u32,
+    /// The secret word of `-fstack-protector`, from the start of the allocas.
+    pub guard: Option<i32>,
     pub args_size: u32,
     /// Alignment their area needs, when more than 16: the frame is then addressed from rbp.
     pub args_align: u32,
     /// Has dynamic allocas: rsp moves, the frame goes through rbp.
     pub dynamic: bool,
     pub frame_pointer: bool,
+    /// May be called with a stack that is not aligned: the prologue aligns it, arguments are read from rbp and locals from what is aligned.
+    pub realign: bool,
     pub calls_any: bool,
     /// Calls a function that may return twice: a slot keeps the same value all along.
     pub setjmp: bool,
@@ -801,6 +805,10 @@ pub struct MFunc {
 }
 
 impl MFunc {
+    /// Its locals are addressed from rbx: rbp is not aligned and rsp moves.
+    pub fn based(&self) -> bool {
+        self.realign && (self.dynamic || self.args_align > 16)
+    }
     pub fn clear(&mut self) {
         self.insts.clear();
         self.blocks.clear();
@@ -819,10 +827,12 @@ impl MFunc {
         self.tables.clear();
         self.asms.clear();
         self.alloca_size = 0;
+        self.guard = None;
         self.args_size = 0;
         self.args_align = 16;
         self.dynamic = false;
         self.frame_pointer = false;
+        self.realign = false;
         self.calls_any = false;
         self.setjmp = false;
         self.sjlj = false;

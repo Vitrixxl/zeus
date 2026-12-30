@@ -112,6 +112,8 @@ struct Sig {
     /// Arrays received by address, after the others: element, and how many there are at least.
     arrays: Vec<(Ty, usize)>,
     ret: Ty,
+    /// An exception can come out of it.
+    throws: bool,
     /// Rough number of instructions one call runs.
     cost: u64,
 }
@@ -120,6 +122,8 @@ pub struct Options {
     pub vectors: bool,
     pub floats: bool,
     pub odd: bool,
+    /// C++ exceptions: an int or a long thrown, caught by type or by anything, or let through.
+    pub throws: bool,
 }
 
 struct Gen {
@@ -143,13 +147,15 @@ struct Gen {
     /// How often the current block runs per call.
     weight: u64,
     cost: u64,
+    /// The current function lets an exception out.
+    leaks: bool,
 }
 
 /// A whole module for this seed.
 pub fn generate(seed: u64) -> String {
     let mut r = Rng::new(seed);
-    let o = Options { vectors: r.chance(55), floats: r.chance(60), odd: r.chance(30) };
-    let mut g = Gen { r, o, out: String::new(), decls: Default::default(), globals: Vec::new(), arrays: Vec::new(), sigs: Vec::new(), tables: Vec::new(), vals: Vec::new(), n: 0, label: String::new(), depth: 0, loops: 0, budget: 0, weight: 1, cost: 0 };
+    let o = Options { vectors: r.chance(55), floats: r.chance(60), odd: r.chance(30), throws: r.chance(35) };
+    let mut g = Gen { r, o, out: String::new(), decls: Default::default(), globals: Vec::new(), arrays: Vec::new(), sigs: Vec::new(), tables: Vec::new(), vals: Vec::new(), n: 0, label: String::new(), depth: 0, loops: 0, budget: 0, weight: 1, cost: 0, leaks: false };
     g.module()
 }
 
@@ -334,6 +340,8 @@ impl Gen {
             64..=72 => self.intrinsic(t),
             73..=78 => self.vector(),
             79..=80 => self.block_copy(),
+            81..=82 if self.o.throws => self.throw_sometimes(),
+            83..=86 if self.o.throws => self.call_other(),
             81..=86 => self.convert_some(),
             87..=89 => self.call_other(),
             90..=95 if self.depth < 4 => self.branch(),
@@ -733,7 +741,126 @@ impl Gen {
         let arrays = self.arrays.clone();
         let (args, ret) = (self.arguments(k, &arrays), self.sigs[k].ret);
         self.cost += cost * self.weight;
-        self.def(ret, &format!("call {} {target}({args})", ret.name()));
+        if !like.iter().any(|&i| self.sigs[i].throws) && !self.sigs[k].throws {
+            self.def(ret, &format!("call {} {target}({args})", ret.name()));
+        } else if self.r.chance(35) {
+            self.leaks = true;
+            self.def(ret, &format!("call {} {target}({args})", ret.name()));
+        } else {
+            let all = self.r.chance(50);
+            self.try_call(ret, &format!("{} {target}({args})", ret.name()), all);
+        }
+    }
+
+    /// `if (c) throw x;`
+    fn throw_sometimes(&mut self) {
+        let (a, b) = (self.val(I(32)), self.r.below(16));
+        let a = self.tmp(&format!("and i32 {a}, 15"));
+        let c = self.tmp(&format!("icmp eq i32 {a}, {b}"));
+        let (yes, on) = (self.fresh(), self.fresh());
+        self.line(&format!("br i1 {c}, label %{yes}, label %{on}"));
+        let base = self.vals.len();
+        self.open(&yes);
+        let (t, info) = if self.r.chance(60) { (I(32), "@_ZTIi") } else { (I(64), "@_ZTIl") };
+        let x = self.val(t);
+        self.decls.insert("declare ptr @__cxa_allocate_exception(i64)".into());
+        self.decls.insert("declare void @__cxa_throw(ptr, ptr, ptr)".into());
+        let e = self.tmp("call ptr @__cxa_allocate_exception(i64 8)");
+        self.line(&format!("store {} {x}, ptr {e}", t.name()));
+        self.line(&format!("call void @__cxa_throw(ptr {e}, ptr {info}, ptr null)"));
+        self.line("unreachable");
+        self.vals.truncate(base);
+        self.leaks = true;
+        self.open(&on);
+    }
+
+    /// A call whose exceptions are caught here: one type, both, or anything (`all`); the others go on up. Gives its value, or one made of what was thrown.
+    fn try_call(&mut self, ret: Ty, call: &str, all: bool) -> String {
+        for d in ["declare ptr @__cxa_begin_catch(ptr)", "declare void @__cxa_end_catch()", "declare i32 @llvm.eh.typeid.for.p0(ptr)"] {
+            self.decls.insert(d.into());
+        }
+        let (ok, pad, end) = (self.fresh(), self.fresh(), self.fresh());
+        let base = self.vals.len();
+        let v = self.tmp(&format!("invoke {call} to label %{ok} unwind label %{pad}"));
+        self.open(&ok);
+        self.vals.push((ret, v));
+        self.body(2);
+        self.line(&format!("br label %{end}"));
+        let mut paths = vec![(self.label.clone(), self.vals.clone())];
+        self.vals.truncate(base);
+        self.open(&pad);
+        let mut types = vec![(I(32), "@_ZTIi"), (I(64), "@_ZTIl")];
+        if self.r.chance(50) {
+            types.swap(0, 1);
+        }
+        types.truncate(1 + self.r.below(2));
+        let mut clauses: Vec<String> = types.iter().map(|t| format!("catch ptr {}", t.1)).collect();
+        if all {
+            clauses.push("catch ptr null".into());
+        } else if self.r.chance(40) {
+            clauses.insert(0, "cleanup".into());
+        }
+        let l = self.tmp(&format!("landingpad {{ ptr, i32 }} {}", clauses.join(" ")));
+        let o = self.tmp(&format!("extractvalue {{ ptr, i32 }} {l}, 0"));
+        let which = self.tmp(&format!("extractvalue {{ ptr, i32 }} {l}, 1"));
+        if clauses.iter().any(|c| c == "cleanup" || c == "catch ptr null") && self.r.chance(40) {
+            // What a destructor does on the way. (Only if this pad stops every exception: otherwise it depends on what is inlined, with clang too.)
+            let (p, e) = self.place(None);
+            let x = self.val(e);
+            self.line(&format!("store {} {x}, ptr {p}", e.name()));
+        }
+        for (t, info) in types {
+            let n = self.tmp(&format!("call i32 @llvm.eh.typeid.for.p0(ptr {info})"));
+            let c = self.tmp(&format!("icmp eq i32 {which}, {n}"));
+            let (mine, other) = (self.fresh(), self.fresh());
+            self.line(&format!("br i1 {c}, label %{mine}, label %{other}"));
+            self.open(&mine);
+            let p = self.tmp(&format!("call ptr @__cxa_begin_catch(ptr {o})"));
+            self.def(t, &format!("load {}, ptr {p}", t.name()));
+            if self.r.chance(50) {
+                self.line("call void @__cxa_end_catch()");
+                self.body(3);
+            } else {
+                self.body_without_throw(2);
+                self.line("call void @__cxa_end_catch()");
+            }
+            let x = self.val(ret);
+            self.vals.push((ret, x));
+            self.line(&format!("br label %{end}"));
+            paths.push((self.label.clone(), self.vals.clone()));
+            self.vals.truncate(base);
+            self.open(&other);
+        }
+        if all {
+            self.tmp(&format!("call ptr @__cxa_begin_catch(ptr {o})"));
+            self.line("call void @__cxa_end_catch()");
+            let x = self.constant(ret);
+            self.vals.push((ret, x));
+            self.line(&format!("br label %{end}"));
+            paths.push((self.label.clone(), self.vals.clone()));
+            self.vals.truncate(base);
+        } else {
+            self.leaks = true;
+            self.line(&format!("resume {{ ptr, i32 }} {l}"));
+        }
+        self.open(&end);
+        // The value of the call first: whoever wants one finds it.
+        let mut inc = Vec::new();
+        for (l, vals) in &paths {
+            let x = vals[base..].iter().rev().find(|v| v.0 == ret).unwrap().1.clone();
+            inc.push(format!("[ {x}, %{l} ]"));
+        }
+        let v = self.def(ret, &format!("phi {} {}", ret.name(), inc.join(", ")));
+        self.join(&paths, base);
+        v
+    }
+
+    /// Statements inside of a catch: nothing leaves it by an exception, which would skip `__cxa_end_catch`.
+    fn body_without_throw(&mut self, most: usize) {
+        let (throws, sigs) = (self.o.throws, std::mem::take(&mut self.sigs));
+        self.o.throws = false;
+        self.body(most);
+        (self.o.throws, self.sigs) = (throws, sigs);
     }
 
     /// What to call function `k` with.
@@ -953,11 +1080,13 @@ impl Gen {
         self.arrays.extend(lent.iter().enumerate().map(|(i, &(elem, len))| Global { name: format!("%q{i}"), elem, len }));
         self.budget = 30 + self.r.below(170) as i32;
         (self.cost, self.weight, self.depth, self.loops) = (5, 1, 0, 0);
+        self.leaks = false;
         let mut p: Vec<String> = params.iter().enumerate().map(|(i, t)| format!("{} %p{i}", t.name())).collect();
         p.extend((0..lent.len()).map(|i| format!("ptr %q{i}")));
         let attr = *self.r.pick(&["", "", " noinline", " alwaysinline"]);
         let link = *self.r.pick(&["internal ", "internal ", ""]);
-        let _ = writeln!(self.out, "\ndefine {link}{} @f{k}({}){attr} {{", ret.name(), p.join(", "));
+        let pad = self.personality();
+        let _ = writeln!(self.out, "\ndefine {link}{} @f{k}({}){attr}{pad} {{", ret.name(), p.join(", "));
         self.open("entry");
         for i in 0..self.r.below(3) {
             let elem = if self.r.chance(60) { self.r.pick(&self.globals).elem } else { self.ty() };
@@ -982,7 +1111,15 @@ impl Gen {
         let v = self.val(ret);
         self.line(&format!("ret {} {v}", ret.name()));
         self.out.push_str("}\n");
-        self.sigs.push(Sig { name: format!("f{k}"), params, arrays: lent, ret, cost: self.cost });
+        self.sigs.push(Sig { name: format!("f{k}"), params, arrays: lent, ret, throws: self.leaks, cost: self.cost });
+    }
+
+    fn personality(&mut self) -> &'static str {
+        if !self.o.throws {
+            return "";
+        }
+        self.decls.insert("declare i32 @__gxx_personality_v0(...)".into());
+        " personality ptr @__gxx_personality_v0"
     }
 
     fn module(&mut self) -> String {
@@ -999,11 +1136,15 @@ impl Gen {
         }
         head.push_str("@fmt = private constant [6 x i8] c\"%llx\\0A\\00\"\n");
         self.decls.insert("declare i64 @llvm.fshl.i64(i64, i64, i64)".into());
+        if self.o.throws {
+            head.push_str("@_ZTIi = external constant ptr\n@_ZTIl = external constant ptr\n");
+        }
         let n = 1 + self.r.below(6);
         for k in 0..n {
             self.function(k);
         }
-        self.out.push_str("\ndefine i32 @main() {\n");
+        let p = self.personality();
+        let _ = writeln!(self.out, "\ndefine i32 @main(){p} {{");
         self.open("entry");
         self.vals.clear();
         self.weight = 1;
@@ -1014,7 +1155,11 @@ impl Gen {
                 let (globals, ret) = (self.globals.clone(), self.sigs[k].ret);
                 self.vals.clear();
                 let args = self.arguments(k, &globals);
-                let v = self.tmp(&format!("call {} @f{k}({args})", ret.name()));
+                let v = if self.sigs[k].throws {
+                    self.try_call(ret, &format!("{} @f{k}({args})", ret.name()), true)
+                } else {
+                    self.tmp(&format!("call {} @f{k}({args})", ret.name()))
+                };
                 sum = self.mix(sum, ret, &v);
                 self.line(&format!("call i32 (ptr, ...) @printf(ptr @fmt, i64 {sum})"));
             }

@@ -512,7 +512,9 @@ impl Inliner {
     }
 
     fn merge_attrs(&self, f: &mut Func, g: &Func) {
-        f.attrs |= FnAttr(g.attrs.0 & (FnAttr::NOREDZONE | FnAttr::PROBESTACK | FnAttr::UWTABLE).0);
+        // (The strongest protection of the stack wins: the arrays of `g` are in the frame of `f` now.)
+        let from = FnAttr::NOREDZONE | FnAttr::PROBESTACK | FnAttr::UWTABLE | FnAttr::SSP | FnAttr::SSPSTRONG | FnAttr::SSPREQ;
+        f.attrs |= FnAttr(g.attrs.0 & from.0);
         if !g.attrs.has(FnAttr::MUSTPROGRESS) {
             f.attrs = f.attrs.without(FnAttr::MUSTPROGRESS);
         }
