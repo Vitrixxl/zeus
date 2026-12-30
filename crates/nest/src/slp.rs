@@ -397,7 +397,10 @@ impl Slp<'_> {
         let (mut chain, mut at) = (Vec::new(), last);
         while lanes.contains(&Val::NONE) {
             let i = *self.f.inst(at);
-            let Some(k) = self.f.as_iconst(i.vc()).filter(|&k| i.op == Op::InsertElt && k < n as u64) else { return false };
+            if i.op != Op::InsertElt {
+                return false;
+            }
+            let Some(k) = self.f.as_iconst(i.vc()).filter(|&k| k < n as u64) else { return false };
             if self.f.block_of(at) != b || at != last && !self.one_use(at) {
                 return false;
             }

@@ -530,6 +530,23 @@ pub fn icmp<K: Know>(ctx: &Ctx, f: &Func, k: &K, p: IPred, a: Val, b: Val) -> Op
             return Some(r);
         }
         let _ = w;
+    } else if t.scalar().is_int()
+        && let Some(c) = fold::splat(f, b)
+    {
+        // Wide numbers: against the first and the last one.
+        let m = fold::mask(t.scalar().bits());
+        let min = m ^ m >> 1;
+        match p {
+            Ule if c == m => return Some(true),
+            Ugt if c == m => return Some(false),
+            Uge if c == 0 => return Some(true),
+            Ult if c == 0 => return Some(false),
+            Sle if c == min - 1 => return Some(true),
+            Sgt if c == min - 1 => return Some(false),
+            Sge if c == min => return Some(true),
+            Slt if c == min => return Some(false),
+            _ => {}
+        }
     }
     if t.is_ptr()
         && let Some(r) = icmp_ptr(ctx, f, p, a, b)

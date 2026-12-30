@@ -107,7 +107,7 @@ impl Automaton {
                     let from = f.block_of(x);
                     let way = if let Some(k) = f.as_iconst(x) {
                         Way::Known(k)
-                    } else if f.op(x) == Op::Phi && dom.dominates(s, p) && !dom.dominates(s, from) {
+                    } else if x == state && dom.dominates(s, p) {
                         // The state as the switch saw it.
                         self.case(f, dom, s, p).map_or(Way::Unknown, Way::Known)
                     } else if f.op(x) == Op::Phi && after.has(from.ix()) {

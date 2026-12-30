@@ -282,6 +282,12 @@ impl Combine {
         self.chain.clear();
         self.chain.resize(f.insts.len(), NONE);
         let get = |chain: &[u32], f: &Func, v: Val| if f.op(v) == Op::Phi { chain[v.ix()] } else { v.0 };
+        // Entries without a value were ignored: what remains may not be computed on every path to a phi, or may be there what it was one turn of a
+        // loop before. Such a phi is a value of its own, for those it feeds too.
+        let here = |x: Val, p: Val| {
+            let (h, b) = (f.block_of(x), f.block_of(p));
+            f.op(x).is_global() || h != b && self.dom.dominates(h, b)
+        };
         let mut again = !phis.is_empty();
         while again {
             again = false;
@@ -306,16 +312,19 @@ impl Combine {
                     again = true;
                 }
             }
+            if !again {
+                for &p in &phis {
+                    let x = self.chain[p.ix()];
+                    if x != p.0 && x != NONE && !here(Val(x), p) {
+                        self.chain[p.ix()] = p.0;
+                        again = true;
+                    }
+                }
+            }
         }
         for &p in &phis {
             let x = self.chain[p.ix()];
-            // Entries without a value were ignored: what remains may not be computed on every path to here, or may be what it was
-            // one turn of a loop before.
-            let here = |x: Val| {
-                let (h, b) = (f.block_of(x), f.block_of(p));
-                f.op(x).is_global() || h != b && self.dom.dominates(h, b)
-            };
-            if x != p.0 && x != NONE && here(Val(x)) {
+            if x != p.0 && x != NONE {
                 self.fwd.set(p, Val(x));
                 self.uses[x as usize] += self.uses[p.ix()];
                 self.uses[p.ix()] = 0;

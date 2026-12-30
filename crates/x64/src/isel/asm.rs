@@ -182,6 +182,10 @@ impl Isel<'_> {
                 if c.out { outs |= 1 << reg[k] } else { ins |= 1 << reg[k] }
             }
         }
+        // Without AVX2, `legal` holds 32 bytes of integers as two halves, and an operand is one register.
+        if !self.feat.has(Feat::AVX2) && tys.iter().zip(cons.iter()).any(|(t, c)| !c.indirect && t.is_vec() && t.scalar().is_int() && t.bits() == 256) {
+            return Err("x64: 256 bits of integers as an operand of inline assembly need AVX2".into());
+        }
         let mut ops = vec![AsmOp::Imm(0); cons.len()];
         // Outputs, inputs, then the addresses of memory operands.
         let sp = 1u32 << 4 | if self.m.frame_pointer || self.m.dynamic { 1 << 5 } else { 0 } | (self.m.realign as u32) << 3;

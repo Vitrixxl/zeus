@@ -49,10 +49,9 @@ struct Form {
     scale: i64,
     base: Ex,
     disp: i64,
+    /// The counter after one more step.
+    next: bool,
 }
-
-/// Displacement of a form that is its counter after one more step.
-const NEXT: i64 = i64::MIN;
 
 /// Loops must be in form; the control flow stays. True if something changed: dead code is left.
 pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd) -> bool {
@@ -386,7 +385,7 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
                 counters.push(blank(early, u.step, None));
                 counters.len() - 1
             });
-            forms[n] = Some(Form { counter: c, scale: 1, base: Ex::NONE, disp: NEXT });
+            forms[n] = Some(Form { counter: c, scale: 1, base: Ex::NONE, disp: 0, next: true });
             continue;
         }
         let c = have.unwrap_or_else(|| {
@@ -403,7 +402,7 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
                 || u.k == Some(disp) && f.op(u.user) == Op::Phi && f.block_of(u.user) == lp.head;
             after += !is_next as u32;
         }
-        forms[n] = Some(Form { counter: c, scale: 1, base: Ex::NONE, disp });
+        forms[n] = Some(Form { counter: c, scale: 1, base: Ex::NONE, disp, next: false });
     }
     let mut can_end = test.is_some();
     // Then addresses, by step. Bases that differ by a constant share a register.
@@ -494,7 +493,7 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
             if base != Ex::NONE && !bases.iter().any(|&b| se.same(b, base)) {
                 bases.push(base);
             }
-            forms[n] = Some(Form { counter: with, scale, base, disp });
+            forms[n] = Some(Form { counter: with, scale, base, disp, next: false });
         }
         left.retain(|n| !group.contains(n));
     }
@@ -511,7 +510,7 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
             let d = se.const_distance(t.start, counters[c].start).unwrap();
             let disp = zeus_ir::sext(d, se.bits(t.e) as u32);
             uses.push(Use { user: t.cmp, v: t.v, e: t.e, start: t.start, step: t.step, k: se.as_sconst(t.step), kind: Kind::Value });
-            forms.push(Some(Form { counter: c, scale: 1, base: Ex::NONE, disp }));
+            forms.push(Some(Form { counter: c, scale: 1, base: Ex::NONE, disp, next: false }));
             after += !t.free as u32 + (d != 0 && se.as_sconst(t.step) != Some(disp)) as u32;
         } else {
             let one = se.konst(cx, 1, 64);
@@ -558,7 +557,7 @@ fn one(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, outside: &
         };
         let back = se.scale(cx, counters[c].start, scale.wrapping_neg() as u64, Nw::NONE);
         let base = se.add(cx, u.start, back, Nw::NONE);
-        forms[n] = Some(Form { counter: c, scale, base, disp: 0 });
+        forms[n] = Some(Form { counter: c, scale, base, disp: 0, next: false });
     }
     if counters.is_empty() {
         return false;
@@ -652,7 +651,7 @@ fn derive(cx: Cx, se: &mut Scev, counters: &[Counter], u: &Use, uses: &[Use], ba
             continue;
         }
         if free || rare || bases.contains(&base) {
-            return Some(Form { counter: n, scale, base: if free { Ex::NONE } else { base }, disp });
+            return Some(Form { counter: n, scale, base: if free { Ex::NONE } else { base }, disp, next: false });
         }
     }
     None
@@ -876,7 +875,7 @@ fn rewrite(
         // A value: the counter, its next value, or one computed from it, once, where the old one was.
         let ty = f.ty(u.v);
         let simple = x.scale == 1 && x.base == Ex::NONE;
-        let shared = if simple && (x.disp == 0 || x.disp == NEXT || c.k == Some(x.disp)) {
+        let shared = if simple && (x.disp == 0 || x.next || c.k == Some(x.disp)) {
             None
         } else {
             Some(match made.iter().find(|m| m.0 == u.v) {
@@ -897,12 +896,12 @@ fn rewrite(
             for (o, p) in pairs {
                 if o == u.v {
                     let at = f.term(p);
-                    let v = shared.unwrap_or_else(|| near(ctx, f, lp, c, x.disp, ty, at));
+                    let v = shared.unwrap_or_else(|| near(ctx, f, lp, c, x, ty, at));
                     crate::set_phi_from(f, u.user, p, v);
                 }
             }
         } else {
-            let v = shared.unwrap_or_else(|| near(ctx, f, lp, c, x.disp, ty, u.user));
+            let v = shared.unwrap_or_else(|| near(ctx, f, lp, c, x, ty, u.user));
             f.map_operands(u.user, |o| if o == u.v { v } else { o });
         }
     }
@@ -933,15 +932,16 @@ fn far(ctx: &Ctx, f: &mut Func, p: Val, disp: i64, at: Val) -> Val {
     zeus_opt::simplify::emit(ctx, f, at, i)
 }
 
-/// counter + disp, in the type asked for.
-fn near(ctx: &Ctx, f: &mut Func, lp: &Loop, c: &Counter, disp: i64, ty: Ty, at: Val) -> Val {
+/// counter + disp, or its next value, in the type asked for.
+fn near(ctx: &Ctx, f: &mut Func, lp: &Loop, c: &Counter, x: Form, ty: Ty, at: Val) -> Val {
     use zeus_opt::simplify::emit;
+    let disp = x.disp;
     let from = f.ty(c.phi);
-    let v = if disp == 0 {
+    let v = if disp == 0 && !x.next {
         c.phi
-    } else if (disp == NEXT || c.k == Some(disp)) && ready(f, lp, c.next, at) {
+    } else if (x.next || c.k == Some(disp)) && ready(f, lp, c.next, at) {
         c.next
-    } else if disp == NEXT {
+    } else if x.next {
         let i = *f.inst(c.next);
         emit(ctx, f, at, i)
     } else if from.is_ptr() {

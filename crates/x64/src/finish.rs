@@ -836,7 +836,8 @@ impl Fin {
                 O::RET => len <= 3 && (!framed(t) || leave <= 3),
                 O::TAILCALL => len <= 2 && plain && !framed(t),
                 // The processor also predicts each copy by itself.
-                O::JMPR => len <= 12 && !table && bl.freq >= 0.001 * x.freq,
+                // (Alone, it is shorter than the jump to it.)
+                O::JMPR => !table && (len <= 2 || len <= 12 && bl.freq >= 0.001 * x.freq),
                 _ => false,
             };
             // A block whose only way in was this one when they were placed follows it anyway.

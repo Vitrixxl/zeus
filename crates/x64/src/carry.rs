@@ -14,6 +14,21 @@ fn puts_back(i: &MInst) -> bool {
     i.op == O::ADD && i.size() == Size::B && i.has(MFl::FLAGS) && i.has(MFl::IMM) && i.imm == -1 && i.a.is_v()
 }
 
+/// Of the flags that `n` sets, only the carry is read.
+fn only_carry(m: &MFunc, b: usize, n: u32) -> bool {
+    let carry = |c: Cc| matches!(c, Cc::B | Cc::Ae);
+    for i in &m.insts[n as usize + 1..m.blocks[b].end as usize] {
+        let f = i.op.flags();
+        if f.has(OFl::READS) && !matches!(i.op, O::ADC | O::SBB | O::ADCM | O::SBBM) && !carry(i.cond()) {
+            return false;
+        }
+        if f.any(OFl::SETS | OFl::IMPL) || i.op.is_vec() && i.op.shape() == Shape::Flags {
+            return true;
+        }
+    }
+    !matches!(m.blocks[b].term, Term::IfOeq) && !matches!(m.blocks[b].term, Term::If(c) if !carry(c))
+}
+
 /// Computes a value from others, or the flags, and nothing else.
 fn moves(i: &MInst) -> bool {
     let plain = matches!(
@@ -37,6 +52,9 @@ impl Reuse {
                 if !*counted {
                     self.count(m);
                     *counted = true;
+                }
+                if i.d.is_v() && self.left[i.d.v()] != 0 || !only_carry(m, b, n) {
+                    continue;
                 }
                 let s = self.def[i.a.v()];
                 if s == NONE || s < bl.first || s >= n {

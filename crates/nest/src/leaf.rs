@@ -1422,10 +1422,12 @@ pub fn emit(ctx: &Ctx, f: &mut Func, nest: &Nest, polys: &Polys, feat: Feat, p: 
     if let Some(c) = clash {
         jump(&mut g, c, &mut bail);
     }
+    // A sum of counters is known from their number; with something computed at each turn in it, it is a value like the others.
+    let counted = |n: &crate::lift::Node| n.kind == Kind::Affine && nest.poly_nodes[n.poly as usize].iter().all(|&a| nest.nodes[a as usize].vary >> l & 1 == 0);
     let lasts: Vec<R> = if lp.top_test {
         Vec::new()
     } else {
-        nest.lives.iter().filter(|v| v.last && nest.node(v.node).is_some_and(|n| n.kind != Kind::Affine)).map(|v| v.node).collect()
+        nest.lives.iter().filter(|v| v.last && nest.node(v.node).is_some_and(|n| !counted(n))).map(|v| v.node).collect()
     };
 
     // What the vector loops leave: iterations done, recurrences, last values.
@@ -1573,7 +1575,7 @@ pub fn emit(ctx: &Ctx, f: &mut Func, nest: &Nest, polys: &Polys, feat: Feat, p: 
                 let node = nest.nodes[v.node as usize];
                 match node.kind {
                     Kind::Out => recs[node.args[0] as usize],
-                    Kind::Affine => {
+                    Kind::Affine if counted(&node) || !v.last => {
                         let q = nest.poly(&node).clone();
                         at(&mut g, &q, n, if v.last { -1 } else { 0 }, node.ty)
                     }

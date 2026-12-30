@@ -1164,7 +1164,16 @@ impl Emit {
                 at += 1;
             }
             for x in by_source[at..].iter().take_while(|x| x.0 == b as u32) {
-                if x.2 >= 0.5 && matches!(fin.blocks[b].term, Term::If(_) | Term::IfOeq | Term::Jmp) {
+                // Little to tell which way is taken, and this one leads where many do (the slow path of an interpreter, an error): what follows stays in a row, or
+                // the copies of the other way would be jumped over at each pass. (Two or three ways in are those of an `if` or a loop: the usual one, maybe.)
+                let bl = &fin.blocks[b];
+                let aside = (0.5..0.7).contains(&x.2) && matches!(bl.term, Term::If(_) | Term::IfOeq) && {
+                    let to = fin.blocks[x.1 as usize].to[0] as usize;
+                    let next = (b + 1..first_extra).find(|&n| self.forward[n] == n as u32 && !fin.dead[n]).map(|n| n as u32);
+                    let other = bl.to.iter().find(|&&t| t != x.1).map(|&t| self.forward[t as usize]);
+                    to < first_extra && m.pred_edges(to).len() >= 4 && next == other
+                };
+                if x.2 >= 0.5 && !aside && matches!(fin.blocks[b].term, Term::If(_) | Term::IfOeq | Term::Jmp) {
                     self.order.push(x.1);
                 } else {
                     late.push(x.1);

@@ -16,6 +16,7 @@ All tools build themselves (`bench/runner`, its own workspace), use LLVM 23.1.7 
 | `bench/zeus-hot sqlite zeus` | where a program spends its time: counters, functions, hottest instructions | seconds |
 | `bench/zeus-fuzz --time 60` | random programs here (csmith, yarpgen, our own IR generator, llvm-stress) | |
 | `bench/zeus-fuzz one ir 1234` / `reduce x.ll` | replay a seed / shrink a failing file | |
+| `bench/zeus-small --time 100 --jobs 12` | small functions at random, against answers it works out itself; shrinks what is wrong | 5,000 to 9,000 functions a second |
 | `bench/fuzz/start 600` | the same on the three other machines (8 processes each, 4 when they are busy, lowest priority); failures come back shrunk to `tests/fuzz/`. Sorted in `bugs.md` | |
 
 **How a speed is measured.** All configurations start from the same bitcode. User-mode cycles, on a fast core with its own L2 that no
@@ -152,4 +153,11 @@ some variables dying on the way. The bug of `opt_lifetime_through_unknown_pointe
 
 **Intel's intrinsics** (`bench/fuzz/intrinsics.py`, 2026-12-30, 04:35): the 1,010 functions of `immintrin.h` up to AVX2, SHA and AES included, one by one (`each`), then random chains of 20 to 160 of them
 (`chains N`), against clang -O0; `--sse` without AVX; `reduce` shortens a wrong one. Results that are not numbers are replaced by 7: which bits they have is nobody's promise. State: none refused, none wrong,
-3,000 chains right. The first run had 30 refused (rounding, dot products, string comparisons, half floats, SHA).
+2,997 chains of 3,000 right; three stopped the compiler (`nest_lanes_from_one_insert.ll`). The first run had 30 refused (rounding, dot products, string comparisons, half floats, SHA).
+
+**Small functions** (`bench/zeus-small`, `bench/runner/src/small.rs`, 2026-12-30, 05:10): functions of 1 to 12 operations, 400 in a module: integers of 1 to 128 bits, vectors, floats, extensions, overflow
+tests, loads and stores at random places of two buffers that may be one, tables, branches, short loops. The answers are not asked of clang: the tool executes each function on 24 inputs itself, with what is
+poison and what a NaN may be, so it can put `nsw`, `exact` or `disjoint` where they are true, and compare every byte that is certain. Checked against `clang -O0` and `-O2`: 104,000 functions, no difference.
+A wrong one is made smaller at once (each simpler function has its own answers) and written as a program for `tests/ll`. In its first half hour, on compilers that csmith, yarpgen and `irgen` had been testing
+for days: nine wrong results and two refusals. `--seed K --batches 1` replays a batch, `--seed K --show` prints it, `"clang -O2"` as a configuration tests the tool.
+**Run it before each delivery.** What it does not write yet: calls, structures, exceptions, atomics, `memcpy`.

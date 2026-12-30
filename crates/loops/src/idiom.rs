@@ -160,7 +160,10 @@ impl Idiom {
             if !(apart || ahead) || !self.alone(ctx, f, &[r.store], v, &mems) {
                 continue;
             }
-            // Someone else reading what was loaded keeps the load, not the store.
+            // Someone else reading what was loaded keeps the load, not the store. Not when the copy, made before, has written there.
+            if !apart && read_by_others(f, v, r.store) {
+                continue;
+            }
             let (to, len) = self.span(ctx, f, an, se, count, r.start, r.step, r.size, end);
             let (src, _) = self.span(ctx, f, an, se, count, from, r.step, r.size, end);
             let align = |v: Val| if r.step > 0 { f.inst(v).mem().align as u16 } else { 0 };
@@ -370,4 +373,14 @@ fn count_bits(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, l: u32, tar
 fn other(f: &Func, term: Val, to: Block) -> Block {
     let i = f.inst(term);
     if i.b == to.0 { Block(i.c) } else { Block(i.b) }
+}
+
+fn read_by_others(f: &Func, v: Val, but: Val) -> bool {
+    f.layout.iter().any(|&b| {
+        f.block_insts(b).any(|u| {
+            let mut read = false;
+            f.each_operand(u, |o| read |= o == v);
+            read && u != but
+        })
+    })
 }

@@ -5,6 +5,7 @@ pub mod irgen;
 pub mod json;
 pub mod manifest;
 pub mod proc;
+pub mod small;
 pub mod stats;
 
 use std::path::{Path, PathBuf};

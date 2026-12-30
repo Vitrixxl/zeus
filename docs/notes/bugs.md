@@ -95,6 +95,16 @@ Nothing known on 2026-12-30 at 02:15.
 | nest | `nest_slp_term_read_twice.ll` (coordinator, `-march=x86-64-v2`; plain -O3 too) | a sum whose terms are also read by something else in it, `x + min(x, 0)`: SLP made the minimums a vector, counted the additions of the sum as its own, and removed `x` while it was still a term. Same in the sums of short products (`a*b + a`). What the new code will read is in `Slp::wanted`, and terms are renewed after each tree. nest's fuzzer never wrote such sums, and ran only AVX2: now five levels, one of them the code of AVX2 copies as an old processor runs it |
 | x64 | crash-yarpgen-1543028806.ll (`x64_made_in_its_slot.ll`) | -O0: a value computed in its slot has no instruction that defines it, so it was never given to `color`, and its reload on an edge was dropped without a word. Never published |
 | x64 | `x64_table_of_a_dead_switch.ll` (irgen, `x64-table-without-edge.ll`) | -O0: a `switch` that nothing reaches, in a loop: its block goes away, but the address of its jump table was already out of the loop and still wanted the table: stopped |
+| x64 | csmith 2431890600 (`x64_extended_in_place.ll`) | `*p = sext(low half of *p) | 1` was done in memory, `or qword [p], 1`: the extension was looked through without asking whether it had all the bytes stored. There since the first day |
+| x64 | zeus-small (`x64_sum_and_carry_of_a_carry.ll`) | -O0: `c + 255`, c a carry, is how a carry is put back in the flags: removed, while its sum was read. `carry.rs` now asks that nobody wants the sum nor another flag |
+| x64 | zeus-small (`x64_float_equality_compared_in_memory.ll`) | -O0: `(x == y) < false` stored as a byte: refused |
+| opt | zeus-small (`opt_wide_compare_with_the_last_number.ll`) | `x <= -1` on more than 64 bits was not seen to be always true, and the rules after it take every comparison for a strict one |
+| opt | zeus-small (`opt_automaton_with_another_phi.ll`) | a phi made before the loop was taken for the state of the switch. 2026-12-29 |
+| opt | zeus-small (`opt_phis_with_poison_around_a_loop.ll`) | phis that hold "one value or nothing" became that value even through a phi that holds it as it was one turn before. Now such a phi counts as a value of its own (`copies`). There since the first day |
+| loops | zeus-small (`loops_copy_forward_read_after.ll`) | a loop that copies an array over itself became a memmove placed before it, but what it had read was still used after |
+| loops | zeus-small (`loops_counter_plus_the_smallest_number.ll`) | strength reduction: -2^63 was both a distance and the mark of "the counter after its step" |
+| nest | zeus-small (`nest_address_after_the_loop.ll`, `-march=native`) | an address used after a loop, made of something computed at each turn: given as if it only depended on the counter |
+| nest | intrinsics chain 20906 (`nest_lanes_from_one_insert.ll`) | the lanes of a vector were looked for in a shuffle, whose third field is no constant: stopped |
 
 ## Not bugs
 

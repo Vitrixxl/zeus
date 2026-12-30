@@ -384,7 +384,11 @@ impl Isel<'_> {
         // A condition goes straight to memory.
         let o = self.origin(x);
         if ty.bits() <= 8 && self.single_chain(x) && matches!(self.f.op(o), Op::ICmp | Op::FCmp) && self.f.block_of(o) == self.blk {
-            let i = self.f.inst(o);
+            // (`x == y` between floats takes two flags, compared with false or true as well.)
+            let mut i = self.f.inst(o);
+            while i.op == Op::ICmp && matches!(self.f.op(self.wide_origin(i.va())), Op::ICmp | Op::FCmp) {
+                i = self.f.inst(self.wide_origin(i.va()));
+            }
             if !(i.op == Op::FCmp && matches!(i.fpred(), FPred::Oeq | FPred::Une)) {
                 let a = self.addr(p)?;
                 match self.flags_of(o)? {
@@ -425,6 +429,14 @@ impl Isel<'_> {
         }
     }
 
+    /// What this value is, before it was extended.
+    fn wide_origin(&self, v: Val) -> Val {
+        let mut o = self.origin(v);
+        while matches!(self.f.op(o), Op::ZExt | Op::SExt) {
+            o = self.origin(self.f.inst(o).va());
+        }
+        o
+    }
     /// `*p = *p op x`
     fn read_modify_write(&mut self, st: Val, x: Val, p: Val, sz: Size) -> Res<bool> {
         if !self.single_chain(x) || self.s.off & 2 != 0 {
@@ -449,8 +461,12 @@ impl Isel<'_> {
                 }
             }
             let k = this.f.inst(l);
-            // Extended on the way: the low bytes are the same.
-            let l = if matches!(k.op, Op::ZExt | Op::SExt) && this.single(k.va()) { this.origin(k.va()) } else { l };
+            // Extended on the way: the bytes stored are the same, if what is extended has them all.
+            let l = if matches!(k.op, Op::ZExt | Op::SExt) && this.f.ty(k.va()).bits() >= 8 * sz.bytes() && this.single(k.va()) {
+                this.origin(k.va())
+            } else {
+                l
+            };
             let k = this.f.inst(l);
             k.op == Op::Load
                 && k.ty.store_bytes() == sz.bytes()

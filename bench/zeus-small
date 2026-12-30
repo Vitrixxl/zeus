@@ -1,0 +1,6 @@
+#!/bin/sh
+# Small functions at random, by the hundred thousand, against answers worked out here. `bench/zeus-small --help`
+root="$(cd "$(dirname "$0")/.." && pwd)"
+export ZEUS_ROOT="$root"
+cargo build -q --release --manifest-path "$root/bench/runner/Cargo.toml" --target-dir "$root/target/bench/runner" || exit 1
+exec "$root/target/bench/runner/release/small" "$@"
