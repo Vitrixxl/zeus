@@ -1,4 +1,4 @@
-# Where the work stands (2026-12-30, 03:00)
+# Where the work stands (2026-12-30, 06:00)
 
 Zeus compiles C, C++, Rust and Crystal programs from end to end, as a compiler of LLVM IR (`zeus`), as a compiler driver (`zeus cc`, `zeus c++`), as a linker that takes bitcode (`zeus ld`) and as a
 drop-in `libLLVM.so` (C API, `docs/notes/capi.md`). The details are in `docs/notes/`, one page per crate; `docs/notes/perf.md` tells what made what faster, and `docs/notes/bugs.md` every bug with its test.
@@ -8,28 +8,29 @@ drop-in `libLLVM.so` (C API, `docs/notes/capi.md`). The details are in `docs/not
 | Check | Result |
 |---|---|
 | `bench/zeus-gate` (before each publication): SQLite, Lua, zlib, zstd in five configurations, c-testsuite | all right |
-| `tests/ll`: one small file per bug ever found | 172 of 172, at -O0, -O1, -O3, whole program, `-march=native` (one needs more stack than there is at -O0, with clang too) |
+| `tests/ll` and `tests/fuzz`: one small file per bug ever found | 210 of 210, at -O0, -O1, -O3, whole program, `-march=native` (one needs more stack than there is at -O0, with clang too) |
 | c-testsuite; gcc's torture; LLVM's unit tests | 220 of 220; 1644 of 1647, 1743 of 1744, nothing wrong, the others refused by name |
 | The 341 programs of the bench, -O1, -O3 | right |
-| `tests/driver/run`: what a compiler driver must know (shared libraries, TLS, exceptions across libraries, static, sanitizers...) next to clang | 79 of 83; the others are known and written in their folder |
-| Real projects, built by `zeus cc`, with their own tests | zlib, lz4, libpng, libjpeg-turbo, libsodium, serde_json: all pass. More are being tried |
+| `tests/driver/run`: what a compiler driver must know (shared libraries, TLS, exceptions across libraries, static, sanitizers...) next to clang | 143 of 143 |
+| Real projects, built by `zeus cc` and `zeus c++`, with their own tests: CPython 3.13, Git, Perl, PHP, PostgreSQL 17.5, FFmpeg, OpenSSL, SQLite, Redis, curl, NumPy, abseil, GMP, tokio, ripgrep, serde_json and thirty others | the same results as with clang: table in `docs/notes/real.md` |
+| Intel's intrinsics up to AVX2, SHA and AES (1,010) | none refused, none wrong; 3,000 random chains |
 | Crystal 1.22.3, not modified, on Zeus's library | same output as with LLVM, debug and release |
-| Random programs | see `docs/notes/bugs.md`. Since 02:20 our generator of IR writes what it left out before: in half an hour it found two kinds of wrong results and a crash, all in the compiler since the first day, all fixed |
+| Random programs | csmith, yarpgen, `irgen`: 59,000 programs in the last hour (7,500 of them unusable), one wrong result and one crash, fixed. `bench/zeus-small`, new: 5,000 to 9,000 small functions a second against answers of its own; eight wrong results in its first hour, fixed, then none in 700,000 functions |
 
-## Speed: 341 programs, times `clang -O3`, 02:25, loaded machine
+## Speed: 341 programs, times `clang -O3`, 05:40, two agents at work on the machine
 
 | Family | One file at a time |
 |---|---|
-| Integer code (C) | 1.02 |
-| C++ | 1.03 |
-| Rust | 1.04 |
+| Integer code (C) | 1.04 |
+| C++ | 1.04 |
+| Rust | 1.06 |
 | Floating-point loops | 1.43 |
 | Vectors | 1.22 |
-| All | **1.155** |
+| All | **1.165** |
 
+- 190 programs are faster than clang's by more than 2 %, 43 slower. Worst: ss-st-bubblesort 0.87, ss-sh-sieve 0.87, ss-sh-hash 0.88, ss-himenobmtxpa 0.91, ss-st-oscar 0.92, ss-huffbench 0.92, rs-regex 0.92, ss-shpp-ary2 0.93.
 - Whole program (`--exe`, 324 programs, 01:05): 1.256; clang's LTO 1.055. Rust through the linker with Zeus's allocator (02:50): 1.18; clang's LTO 1.07.
-- 63 programs are still slower than clang by more than 2 %, 182 faster. Worst: ss-dry 0.78, ss-salsa20 0.83, ss-st-bubblesort 0.87, ms-em3d 0.87, ss-sh-sieve 0.87, rs-regex 0.90, ss-sh-hash 0.90,
-  ms-yacr2 0.90, ss-mandel-text 0.91. Ten of them lose in x64: `llc` on Zeus's own IR is level with clang or faster (table in `perf.md`).
+- Real programs (`docs/notes/real.md`): PHP 1.07, CPython 1.06, Lua 1.22, QuickJS 1.11, Redis 1.10, zstd 1.03 to 1.16, SQLite 1.06, OpenSSL without assembly 1.00.
 - One processor (Lion Cove) was measured. On its small cores the mean is lower, 1.05: they remember fewer jumps.
 
 ## Compile time
@@ -39,19 +40,19 @@ say where the time goes: it is flat now, `combine` 13 %.
 
 ## Refused by name, or not done
 
-- `asm goto` (`callbr`): the Linux kernel. No other project tried needs it.
-- Constrained floating point (`-frounding-math`, `FENV_ACCESS`), scalable vectors, AMX, i256 to float.
-- `-fstack-protector` has no effect yet, and that is said nowhere: being done. `stackrealign`, `preserve_none`, `preserve_most`, `ms_abi`: being done.
-- Debug information is dropped. Then AArch64. `-S` (use `objdump -d`).
-- Profiles: `--instrument` and `--profile` exist, a pass through `zeus cc -fprofile-generate` was never tried.
+- `-g`: accepted, gives nothing. Being done: file and line of each instruction, not the variables.
+- Other processors than x86-64: refused by name.
+- AVX-512, also in functions that ask for it and are chosen at run time (simdjson, simdutf, Highway): 53 intrinsics are missing, the list is in `real.md`.
+- `asm goto` (`callbr`): the Linux kernel. No other project tried needs it. Scalable vectors, AMX, i256 to float.
+- `-S` (use `objdump -d`).
 
 ## Next, by value
 
-1. The open rows of `docs/notes/bugs.md`. Wrong code first.
-2. x64: the ten programs above, compare with a spilled value, lz4, salsa20 (registers).
-3. More real projects with their tests, and their own benchmarks.
-4. Teach the generators exceptions, structures by value, several files in whole-program mode.
-5. Debug information (line tables first).
+1. Wrong code first: `bench/fuzz/start small 3600` every night, and teach it exceptions, structures by value, atomics, whole programs.
+2. Debug information: lines, then variables.
+3. The programs still behind clang (list above); most lose a few percent in several places.
+4. Compile time of projects with many executables: whole program is done again for each one (`-fno-lto` avoids it).
+5. AArch64.
 
 ## Traps that cost time
 

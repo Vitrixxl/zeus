@@ -145,6 +145,7 @@ Work stopped on 2026-12-29 at 15:35, by the user's decision (load of the compute
 
 **Tests that did not count** (2026-12-30): `zeus-check --suite ll` skipped without a word the tests on which clang -O0 and -O3 disagree or that it refuses: twelve of ours. It now lists them (`NOT USED`)
 and fails. A test may say what it wants when clang cannot: `; wanted: 40`, `; wanted: exit 42`.
+Worse, found at 05:40: two checks at once ran each other's executables, and wrote for good, in `.no` files, that a dozen good tests were unusable. Names now carry the process.
 Two builds that share one `CARGO_TARGET_DIR` can take each other's binary: one directory each.
 
 

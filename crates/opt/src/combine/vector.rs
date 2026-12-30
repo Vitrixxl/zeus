@@ -178,7 +178,25 @@ impl Cx<'_> {
         if d.op == Op::InsertElt && d.vc() == i.vc() {
             return Some(To::Inst(Inst { a: d.a, ..*i }));
         }
-        None
+        // The last of a chain that puts one value in every lane (`_mm_set1_epi8`): once, then a shuffle.
+        let (x, n) = (i.vb(), i.ty.lanes());
+        if d.op != Op::InsertElt || d.vb() != x || n < 3 || n > 64 || is_const(self.f, x) {
+            return None;
+        }
+        let mut seen = 1u64.checked_shl(self.f.as_iconst(i.vc())? as u32)?;
+        let mut v = i.va();
+        while self.f.op(v) == Op::InsertElt && self.f.inst(v).vb() == x {
+            seen |= 1u64.checked_shl(self.f.as_iconst(self.f.inst(v).vc())? as u32)?;
+            v = self.f.inst(v).va();
+        }
+        if seen.count_ones() != n {
+            return None;
+        }
+        let (p, zero) = (self.f.poison(i.ty), self.int(Ty::I32, 0));
+        let one = self.emit(Inst::new(Op::InsertElt, i.ty, p.0, x.0, zero.0));
+        let c = self.f.extra.len() as u32;
+        self.f.extra.extend(std::iter::repeat_n(0, n as usize));
+        Some(To::Inst(Inst::new(Op::Shuffle, i.ty, one.0, p.0, c)))
     }
 
     fn shuffle(&mut self, i: &Inst) -> R {

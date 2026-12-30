@@ -450,10 +450,20 @@ pub fn read(inputs: &[(&str, &[u8])], options: &Options) -> Result<Vec<Vec<Modul
 
 fn read_one(data: &[u8], threads: usize) -> Result<Vec<Module>, String> {
     if !is_bitcode(data) {
-        return Ok(vec![zeus_ll::read(data)?]);
+        return Ok(vec![for_x86(zeus_ll::read(data)?)?]);
     }
     let file = zeus_bc::File::open(data)?;
-    (0..file.len()).map(|i| file.read(i, threads)).collect()
+    (0..file.len()).map(|i| for_x86(file.read(i, threads)?)).collect()
+}
+
+/// Refuses code for another processor, whose data layout may well be like ours: a cross-compilation would seem to succeed.
+fn for_x86(m: Module) -> Result<Module, String> {
+    let triple = m.ctx.bytes(m.ctx.triple);
+    let arch = triple.split(|&c| c == b'-').next().unwrap_or_default();
+    if matches!(arch, b"" | b"x86_64" | b"x86_64h" | b"amd64") {
+        return Ok(m);
+    }
+    Err(format!("the target {} is not supported: only x86_64", String::from_utf8_lossy(triple)))
 }
 
 fn optimize(

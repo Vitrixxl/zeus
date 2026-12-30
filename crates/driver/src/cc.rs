@@ -80,7 +80,10 @@ fn to_objects(outputs: &[PathBuf], options: &pipeline::Options) -> Result<(), St
         if pipeline::is_bitcode(&data) {
             let seen = pipeline::Seen { visible: &|_| true, native: &|_| false, shared: &|_| false };
             let data = without_coroutines(&data)?.unwrap_or(data);
-            let object = pipeline::whole_program(&[(&name, &data)], options, &seen)?;
+            let object = pipeline::whole_program(&[(&name, &data)], options, &seen).inspect_err(|_| {
+                // Not what was asked for: the next `make` would take it for done.
+                let _ = std::fs::remove_file(path);
+            })?;
             std::fs::write(path, object).map_err(|e| format!("{name}: {e}"))?;
         }
     }

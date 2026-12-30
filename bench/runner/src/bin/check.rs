@@ -229,7 +229,8 @@ fn result(o: &Outcome) -> Vec<u8> {
 
 /// Compiles, links and runs; `base` names the temporary files.
 fn execute(c: &Config, r: &Ready, base: &Path) -> Result<Outcome, Verdict> {
-    let exe = base.with_extension("exe");
+    // (Added, not `with_extension`: that would take the number of this process off the name, and two checks at once would run each other's files.)
+    let exe = PathBuf::from(format!("{}.exe", base.display()));
     let mut objs = Vec::new();
     let first = |t: String| t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect::<String>();
     let whole = matches!(&c.kind, build::Kind::Command(v) if v.iter().any(|x| x == "{ins}"));
