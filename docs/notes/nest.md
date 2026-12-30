@@ -43,7 +43,12 @@ libc). Until it ran, or in freestanding code that runs no constructors, the base
   distance are parts of wide integers (`Every`; only if everything between them can be read: `Slp::readable`).
   A common factor leaves integer sums first (`Slp::factor`). Since the night of 2026-12-30 also from vectors written lane by lane (`Slp::inserts`: clang passes two floats as
   `<2 x float>`), and sums of 16-bit products are made by `pmaddwd` (`Slp::dots`; in 64 bits, the opposite of what it gives is widened: two products can make 2^31).
-- AVX2 copies chosen at run time.
+- AVX2 copies chosen at run time. Each one must save something that can be seen (`version::Weights`: block frequencies, planned costs), and the first version of a loop that has
+  one is on an unlikely path: no jam, no unrolling. On the bench 5 000 copies became 4 500, code 1.088 to 1.053 times clang's (geometric mean of 341 programs; without any
+  copy it would be 0.91). Only 500 copies take more than 0.1 % of the time of their program, but no rule tells them from the others beforehand. Tried and too strict: 2 % of the function
+  (gemm, doitgen lose 5 %: three loops of 1.3 % each), 25 half operations per entry (enc-pc1 loses 15 % for a loop that saves 9), any minimum per call (lodepng loses 17 %: one loop for each
+  kind of pixels, each on a path taken once in twenty). A processor without AVX2 loses 0.5 % on average.
+- A count that goes down to zero in few bits (`c = n - 2; c != 0; c--`), proven by `n != 2` (`Facts::moved`); a guard right in front of a header is known in the loop.
 - Searches (`search.rs`), only when the loop may go on for 512 iterations or more, a number known in the code (`lib.rs`, `LONG_SEARCH`).
 - A loop entered from several places gets the block it lacks (`one_way_in`).
 - Loops whose first iterations alone are in the way (`last = i`, `a[i] = a[0]`): `peel.rs`, kept only if vectors then take the loop.
@@ -100,6 +105,7 @@ searches are short.
   (`SINGLE_GAIN`). A column read lane by lane needs neither: coremark and oourafft lost with that rule on all single loads.
 - A tree changes the operands of what is not in it yet: a list of values made before `finish` is stale after it (`dots` keeps the extensions and reads them again).
   And a root made lane by lane (`Slp::loose`) still wants its scalars.
+- Where a value goes is not only a matter of what it varies with: a load under a condition stays there, and all that reads it (`Gen::level_at`, `Gen::sink`).
 - `MAX_NODES` of slp.rs cuts a tree anywhere: at 96, the order of two loads was worth 4 % on n-body; 192 gave 18 % on awfy-nbody.
 - The scalar cost of a loop with conditions is what *runs*: each instruction counts for how often its block does (`Leaf::share`). The wait for a store that a load straddles
   is per turn, whatever the number of vectors in it: interleaving pays for it (`leaf::waits`, measured: 21, 10, 5, 3 cycles for a store 0, 1, 2, 3 turns before).

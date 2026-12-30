@@ -175,3 +175,21 @@ to a few bytes. `zeus --time-passes --threads=1` gives the time of each pass and
 machine: 2.20 s on one thread, 0.82 s on four, 0.49 s on all; clang -O3 18.2 s. Largest on one thread: `combine` 760 ms in all, `thread` 150, `loops canon` 160, generating code 350.
 Tried: unrolling by two the loops that contain a branch, now that the previous turn's load is kept: ss-st-puzzle +9 %, ss-st-bubblesort -6 %, nothing elsewhere. Still off.
 
+**Whole program** (`zeus-wp`, 01:05, 324 programs, Rust left out; times clang -O3): the mode people get with Zeus as the linker, next to clang's.
+
+| | Zeus, file by file | Zeus, whole program | clang's LTO |
+|---|---|---|---|
+| int | 1.012 | 1.114 | 1.034 |
+| C++ | 1.017 | 1.019 | 1.033 |
+| float | 1.410 | 1.474 | 1.034 |
+| vec | 1.217 | 1.687 | 1.249 |
+| tuned | 1.200 | 1.201 | 1.002 |
+| all | 1.153 | 1.256 | 1.055 |
+
+A small part of int and vec is a few programs that whole-program mode empties (ss-dry, tsvc-symbolics, matmul_f64_4x4 the other way: clang's LTO empties that one). ms-tramp3d was the bad one, 0.51:
+`!tbaa` lost by `ipo/args.rs` when a pointer becomes the value it points to (0.97 now).
+
+**Branches and their addresses** (01:30). ss-st-bubblesort 0.62 to 0.74: the end of a loop's turn, when it is short, is repeated instead of jumped to (`Fin::repeat_latches`). The processor guesses from the last
+jumps *taken*: one less per turn, and it sees further back. ss-sh-sieve 0.87: the same code as clang's but for the place of two instructions; moving it by 1 to 16 bytes changes the mispredictions from
+1.2 to 7.8 M (fast cores) and 1.0 to 9.8 M (small ones), the time by 13 and 33 %. Two different jumps look the same in the processor's memory of the last jumps when their addresses and targets differ
+by the same bits.

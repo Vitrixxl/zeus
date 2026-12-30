@@ -779,8 +779,13 @@ impl Sroa {
                         let align = (i.sub as u32).min((lo - off).trailing_zeros()) as u16;
                         f.insert_before(v, Inst { a: to.0, c: len.0, sub: align, ..i });
                     } else {
-                        let x = splat_byte(ctx, f, i.vb(), hi - lo, v);
-                        self.write(ctx, f, a, lo, x, v);
+                        let mut from = lo;
+                        while from < hi {
+                            let n = step(&[(from, q)], hi - from);
+                            let x = splat_byte(ctx, f, i.vb(), n, v);
+                            self.write(ctx, f, a, from, x, v);
+                            from += n;
+                        }
                     }
                 }
                 f.remove(v);
@@ -873,12 +878,17 @@ impl Sroa {
         cuts.dedup();
         // Part of a wide vector: 16 bytes at a time at most.
         for w in 1..cuts.len() {
-            let (lo, hi) = (cuts[w - 1], cuts[w]);
-            let whole = [to, from].into_iter().flatten().all(|(a, off)| {
-                self.parts[self.parts_in(a, off + lo, off + hi)].iter().all(|q| q.ty.is_void() || (q.lo, q.hi) == (off + lo, off + hi))
-            });
-            if !whole {
-                cuts.extend((lo + 16..hi).step_by(16));
+            let (mut lo, hi) = (cuts[w - 1], cuts[w]);
+            loop {
+                let sides: Vec<(u32, Part)> = ([to, from].into_iter().flatten())
+                    .filter_map(|(a, off)| Some((off + lo, self.parts[self.parts_in(a, off + lo, off + lo + 1).next()?])))
+                    .filter(|x| !x.1.ty.is_void())
+                    .collect();
+                lo += step(&sides, hi - lo);
+                if lo >= hi {
+                    break;
+                }
+                cuts.push(lo);
             }
         }
         cuts.sort_unstable();
@@ -1062,6 +1072,19 @@ pub fn extract(ctx: &Ctx, f: &mut Func, v: Val, have: Ty, off: u32, want: Ty, at
     convert(ctx, f, x, want, at)
 }
 
+/// How many of the `n` bytes to write next, at these places of these pieces: all of them, unless they are a part of one that is too wide for an integer. Then
+/// what falls on its lanes.
+fn step(at: &[(u32, Part)], n: u32) -> u32 {
+    let mut m = n;
+    for &(from, q) in at {
+        if q.hi - q.lo > 16 && (from, m) != (q.lo, q.hi - q.lo) {
+            m = m.min(16);
+            m = (1 << m.ilog2()).min(1 << (from - q.lo).trailing_zeros().min(4));
+        }
+    }
+    m
+}
+
 /// `old` (of type `have`) with the bytes of `x` put at `off`.
 pub fn insert(ctx: &Ctx, f: &mut Func, old: Val, have: Ty, off: u32, x: Val, at: Val) -> Val {
     let ty = f.ty(x);
@@ -1096,6 +1119,13 @@ pub fn insert(ctx: &Ctx, f: &mut Func, old: Val, have: Ty, off: u32, x: Val, at:
             let y = insert(ctx, f, y, e, off % eb, x, at);
             return simplify::emit(ctx, f, at, Inst::new(Op::InsertElt, have, old.0, y.0, k.0));
         }
+    }
+    if n > 16 {
+        // (Masks are 128 bits long at most.)
+        let bytes = Ty::vec(n, Ty::I8).unwrap();
+        let old = convert(ctx, f, old, bytes, at);
+        let r = insert(ctx, f, old, bytes, off, x, at);
+        return convert(ctx, f, r, have, at);
     }
     let whole = Ty::int(8 * n);
     let piece = convert(ctx, f, x, Ty::int(8 * m), at);

@@ -1336,7 +1336,8 @@ impl Lifter<'_> {
         // First value tested.
         let first = start.offset(dist);
         let up = step > 0;
-        let facts = Facts::at(self.f, self.cfg, self.dom, self.polys, h);
+        let mut facts = Facts::at(self.f, self.cfg, self.dom, self.polys, h);
+        facts.moved(self.f, self.polys, init);
         // `i <= n` is `i < n + 1`, but for the largest n of all: it never ends then.
         if wide && matches!(p, IPred::Sle | IPred::Ule) && up && !(signed && flagged) {
             if !self.below_top(bound, signed, h, &facts, 0) {
@@ -1355,6 +1356,12 @@ impl Lifter<'_> {
                     step == 1 || self.range(&n).is_some_and(|r| r.1 + step as i128 <= top && (signed || r.0 >= 0))
                 }
                 IPred::Sgt | IPred::Ugt => step == -1,
+                // Down to a constant that the first number tested is not below. One is reached from anything but zero.
+                IPred::Ne if !up && step == -1 && !signed => n.as_const().is_some_and(|c| {
+                    c == 0
+                        || c > 0 && self.range(&first).is_some_and(|r| r.0 >= c as i128)
+                        || c == 1 && dist == 0 && facts.differ(self.f, self.polys, &first, &Poly::default())
+                }),
                 // A bound already passed is only met after going around zero. (One step short of the first test: see `nonzero`.)
                 IPred::Ne => up && step == 1 && !signed && first.as_const().is_some_and(|c| {
                     let low = c - !top_test as i64;

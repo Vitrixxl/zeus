@@ -88,7 +88,7 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     for_each_func(m, opts.threads, |ctx, f, s: &mut S| timed(p.early, ctx, f, s));
     step("early");
     globals::merge_constants(m, opts);
-    if merge::run(m, opts) {
+    if merge::run(m, opts, false) {
         remove_dead(m);
     }
     step("merge");
@@ -144,6 +144,9 @@ pub fn run<S: Default>(m: &mut Module, opts: &Options, p: &Pipelines<S>) -> Resu
     step("second round");
     for_each_func(m, opts.threads, |ctx, f, s: &mut S| timed(p.late, ctx, f, s));
     step("late");
+    if merge::run(m, opts, true) {
+        remove_dead(m);
+    }
     order::run_with(m, &calls);
     step("order");
     Ok(stats)

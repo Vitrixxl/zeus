@@ -56,7 +56,7 @@ fn main() {
             "constmerge" => _ = globals::merge_constants(&mut m, &opts),
             "args" => _ = args::run(&mut m, &opts),
             "compact" => for_each_func(&mut m, opts.threads, |ctx, f, _: &mut ()| compact(ctx, f)),
-            "merge" => _ = merge::run(&mut m, &opts),
+            "merge" => _ = merge::run(&mut m, &opts, true),
             "spec" => _ = spec::run(&mut m, &opts),
             "split" => _ = split::run(&mut m, &opts),
             "order" => order::run(&mut m, &opts),

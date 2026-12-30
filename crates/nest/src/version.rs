@@ -7,7 +7,7 @@ use crate::mem::{Mem, root};
 use crate::poly::Polys;
 use zeus_ir::util::Map;
 use zeus_ir::{
-    Block, Cfg, ComdatKind, Ctx, Dom, Feat, FnAttr, Func, IPred, Init, Inst, InlineAsm, Intrinsic, Linkage, Loops, Mem as Access,
+    Block, Cfg, ComdatKind, Ctx, Dom, Feat, FnAttr, Freq, Func, IPred, Init, Inst, InlineAsm, Intrinsic, Linkage, Loops, Mem as Access,
     Module, Op, Param, ParamAttr, Sig, Sym, SymKind, Symbol, Target, Ty, Val, Visibility,
 };
 
@@ -27,6 +27,14 @@ pub const EXTRA: Feat = Feat(Feat::V3.0 & !Feat::FMA.0);
 
 /// Work, in half micro-operations, under which a loop is not worth a test and a call.
 const MIN_WORK: i64 = 800;
+
+/// What a second version must save, in half micro-operations: each time the loop is entered; and as a part of all that the function does, unless
+/// its loops are a large part of it. A function often has one loop for each case, all of them seldom seen from its start: what counts is a call
+/// that comes to this one.
+const UNKNOWN_TURNS: f64 = 256.0;
+const LEAST_SAVED: f64 = 5.0;
+const LEAST_PART: f64 = 0.005;
+const LARGE_PART: f64 = 0.3;
 
 /// Loops of a function worth a second version, by header. Only reads: can run in parallel on all functions.
 pub fn candidates(ctx: &Ctx, f: &Func, target: &Target) -> Vec<Block> {
@@ -75,6 +83,9 @@ fn look(ctx: &Ctx, f: &Func, target: &Target, wish: &mut Wish) -> Vec<Block> {
     let n = loops.loops.len();
     // Innermost loops that gain.
     let mut gains = vec![false; n];
+    // Half operations saved, and spent by the second version: at each turn (innermost loops), or each time it is entered (nests).
+    let mut costs = vec![None; n];
+    let mut long = vec![false; n];
     for l in (0..n).rev() {
         let lp = &loops.loops[l];
         if lift::hopeless(f, &lp.blocks) || !f.counts.is_empty() && f.counts[lp.header.ix()] == 0 {
@@ -88,21 +99,29 @@ fn look(ctx: &Ctx, f: &Func, target: &Target, wish: &mut Wish) -> Vec<Block> {
             {
                 let old = plan(feat).map_or(new.alone, |c| c.best.map_or(c.alone, |b| b.1));
                 gains[l] = t < 0.78 * old && old * 10.0 >= MIN_WORK as f64;
+                costs[l] = Some(((old - t) * 10.0, t * 10.0));
             }
             continue;
         }
         let Some(mut nest) = lift::lift(ctx, f, cfg, dom, loops, g.leaving(f), &mut polys, l as u32) else { continue };
         let Some(mut again) = lift::lift(ctx, f, cfg, dom, loops, g.leaving(f), &mut polys, l as u32) else { continue };
-        let turns = nest.loops[0].trip.exact.unwrap_or(256) as i64;
+        let turns = nest.loops[0].trip.exact.unwrap_or(UNKNOWN_TURNS as u64) as i64;
         let mut plan = |feat, nest: &mut lift::Nest| Leaf { ctx, f, polys: &polys, mem: &mut mem, cost: Cost::new(feat), graph: Some(&g) }.plan(nest, 0);
         let Some(new) = plan(feat | EXTRA, &mut nest) else { continue };
         let old = plan(feat, &mut again).map_or(new.scalar as f64, |p| p.each);
         let around = loops.loops[l].depth > 1;
+        // The frequency of a loop of unknown length is that of a short one.
+        costs[l] = Some((old - new.each, new.each));
+        long[l] = nest.loops[0].trip.exact.is_none();
         gains[l] = new.each < 0.78 * old && (around || turns * new.scalar as i64 >= MIN_WORK);
     }
     for (l, gain) in gains.iter_mut().enumerate().filter(|g| *g.1) {
         *gain = !g.seldom(ctx, f, l as u32);
     }
+    if !gains.contains(&true) {
+        return out;
+    }
+    let weights = Weights::new(f, &g, g.freq(ctx, f), &gains, &costs, &long);
     // The largest nests without anything foreign that hold one of them.
     for l in 0..n {
         let holds = gains.iter().enumerate().any(|(i, &g)| g && inside(loops, i as u32, l as u32));
@@ -111,10 +130,97 @@ fn look(ctx: &Ctx, f: &Func, target: &Target, wish: &mut Wish) -> Vec<Block> {
             inside(loops, l as u32, t as u32)
         });
         if holds && !taken && movable(f, cfg, loops, l as u32).is_some() {
+            if !weights.worth(loops, l as u32) {
+                continue;
+            }
             out.push(loops.loops[l].header);
         }
     }
     out
+}
+
+/// In half micro-operations for each call of the function, as far as block frequencies tell.
+struct Weights {
+    /// By loop: what it costs once it is vectors, all that is inside included, and what an AVX2 version of itself saves.
+    time: Vec<f64>,
+    saves: Vec<f64>,
+    entries: Vec<f64>,
+    /// The loop holds others.
+    nest: Vec<bool>,
+    all: f64,
+}
+
+impl Weights {
+    /// `costs`: saved and spent, at each turn for innermost loops, each time they are entered for nests.
+    fn new(f: &Func, g: &crate::Graph, freq: &Freq, gains: &[bool], costs: &[Option<(f64, f64)>], long: &[bool]) -> Weights {
+        let loops = &g.loops.loops;
+        let mut nest = vec![false; loops.len()];
+        loops.iter().filter(|x| x.parent != u32::MAX).for_each(|x| nest[x.parent as usize] = true);
+        let (mut time, mut saves, mut all) = (vec![0f64; loops.len()], vec![0f64; loops.len()], 0f64);
+        for &b in &g.cfg.rpo {
+            let t = freq.of(b) as f64 * 2.0 * f.block_insts(b).count() as f64;
+            match g.loops.of[b.ix()] {
+                u32::MAX => all += t,
+                l => time[l as usize] += t,
+            }
+        }
+        let entries: Vec<f64> = (0..loops.len()).map(|l| entries(g, freq, l as u32, 0)).collect();
+        // Inner loops come after the one that holds them.
+        for l in (0..loops.len()).rev() {
+            if let Some((save, spend)) = costs[l] {
+                let runs = if nest[l] { entries[l] } else { freq.of(loops[l].header) as f64 };
+                if nest[l] || gains[l] {
+                    let into: f64 = if long[l] { entries[l] * UNKNOWN_TURNS } else { runs };
+                    saves[l] = save * into.max(runs);
+                }
+                time[l] = time[l].min(spend * runs);
+            }
+            match loops[l].parent {
+                u32::MAX => all += time[l],
+                p => time[p as usize] += time[l],
+            }
+        }
+        Weights { time, saves, entries, nest, all }
+    }
+    /// Does a second version of `l` save something that can be seen?
+    fn worth(&self, loops: &Loops, l: u32) -> bool {
+        let (mut leaves, mut nests) = (0.0, 0f64);
+        for i in (0..self.nest.len()).filter(|&i| inside(loops, i as u32, l)) {
+            if self.nest[i] {
+                nests = nests.max(self.saves[i]);
+            } else {
+                leaves += self.saves[i];
+            }
+        }
+        let (save, here) = (leaves.max(nests), self.time[l as usize]);
+        if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("  copy of a loop: saves {save:.1} of {here:.1}, entered {:.4} times, function {:.0}", self.entries[l as usize], self.all);
+        }
+let entries = self.entries[l as usize];
+        save >= LEAST_SAVED * entries && (save >= LEAST_PART * self.all * entries.min(1.0) || here >= LARGE_PART * self.all)
+    }
+}
+
+/// How many times loop `l` is entered.
+fn entries(g: &crate::Graph, freq: &Freq, l: u32, depth: u32) -> f64 {
+    let h = g.loops.loops[l as usize].header;
+    let ways = g.cfg.preds(h).iter().filter(|&&p| !g.loops.contains(l, p)).map(|&p| {
+        // Straight from the end of another loop: as many times as that one, whatever its number of turns.
+        let (mut m, mut before) = (g.loops.of[p.ix()], None);
+        while m != u32::MAX && !g.loops.contains(m, h) {
+            before = Some(m);
+            m = g.loops.loops[m as usize].parent;
+        }
+        match before {
+            Some(m) if depth < 16 => entries(g, freq, m, depth + 1),
+            Some(_) => 1.0,
+            None => {
+                let to = g.cfg.succs(p).iter().position(|&s| s == h).unwrap_or(0);
+                freq.of(p) as f64 * freq.prob(&g.cfg, p, to) as f64
+            }
+        }
+    });
+    ways.sum()
 }
 
 fn inside(loops: &Loops, mut l: u32, of: u32) -> bool {
@@ -387,7 +493,8 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize, w
     let v = f.push(test, Inst::load(Ty::I8, p, Access::plain(0)));
     let one = f.iconst(Ty::I8, 1);
     let new = f.push(test, Inst::icmp(IPred::Ugt, v, one));
-    f.push(test, Inst { sub: 58982, ..Inst::cond_br(new, call, header) });
+    // Few processors go the other way: the first version is not unrolled any more.
+    f.push(test, Inst { sub: 65519, ..Inst::cond_br(new, call, header) });
     let mut args = vec![f.sym_addr(sym, 0)];
     args.extend(&ins);
     let entry = f.first(f.entry());

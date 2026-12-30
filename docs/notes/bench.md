@@ -107,17 +107,11 @@ Work stopped on 2026-12-29 at 15:35, by the user's decision (load of the compute
 - `zeus-bisect` names the file, the pass and the crate; `zeus-hot`, `zeus-fuzz`, `bench/fuzz/start` (three other machines) work.
 - `bench/runner` builds without a warning.
 
-## In the middle of (asked by the coordinator, **not started in the code**)
+## In the middle of
 
-1. **Configuration `zeus-ld`**: link with Zeus as the linker, the way people will use it. `zeus-wp` (`--exe`) hides `__rustc::__rust_dealloc` and others
-   that Rust's native std calls, so no Rust program links. Design, from reading `crates/driver/src/link.rs`:
-   - a new `Kind::Linker` in `bench/runner/src/build.rs`. Give each bitcode file a symlink ending in `.o` (clang would compile a `.bc` itself), then
-     `clang[++] -w --ld-path=DIR/zeus-ld a.o b.o … <link args> -o exe`, where `DIR/zeus-ld` is a symlink to the binary: it looks at its name.
-   - options go through `-Wl,-plugin-opt=O3`, `-Wl,-plugin-opt=mcpu=native`, `-Wl,-plugin-opt=zeus=--verify`. Set `ZEUS_LINKER=/usr/bin/ld.lld`, else it takes
-     mold and the final link differs from the other configurations.
-   - compile time = the whole link, as for `lto`.
-   - two things to say next to its numbers: it links Zeus's own allocator in (measure with `zeus=--no-alloc` too, that part is not the compiler), and it
-     compiles Rust's std while our `lto` leaves std native.
+1. **Configuration `zeus-ld`: done** (2026-12-30). Zeus in place of the linker, as people use it: each bitcode file gets a name in `.o`, `clang --ld-path=DIR/zeus-ld` calls the binary, lld
+   finishes. It compiles Rust's std and links Zeus's memory allocator in, which `lto` does not: `zeus-ld-plain` is without the allocator, `zeus-ld-native` for this processor. Its compile time is
+   the whole link. `zeus-wp` (`--exe`) hides `__rustc::__rust_dealloc`, which Rust's native std calls: no Rust program links with it. `zeus-check` does not know `zeus-ld`: it uses plain objects.
 2. **`zeus-bisect PROGRAM --config zeus-wp`** runs `--exe` on one file at a time and stops on undefined symbols. When the command has `{ins}`: give it all the
    files, skip the search of the file, and let `by_clang` compile the single `.ll` of the whole program. For `zeus-ld`, `ZEUS_KEEP=1` keeps `zeus.o`,
    which holds the IR when `zeus=--emit-ll` is given.

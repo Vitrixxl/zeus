@@ -12,7 +12,7 @@ inline_only::<S>(&mut Module, &Options, names: &[&[u8]], |&Ctx, &mut Func, &mut 
 for_each_func::<S> / map_funcs::<S, R>(&mut Module, threads, |&Ctx, &mut Func, &mut S| -> R)   // S: scratch, one per thread
 bottom_up::<S>(&mut Module, &Options, simplify) -> InlineStats  // callees before callers, in parallel, same output for any `threads`
 // Module passes, each usable alone. True if something changed.
-libc::annotate(m, whole, threads)  attrs::infer(m, &opts)  globals::{run, merge_constants}  args::run  merge::run  spec::run  split::run
+libc::annotate(m, whole, threads)  attrs::infer(m, &opts)  globals::{run, merge_constants}  args::run  merge::run(m, &opts, last)  spec::run  split::run
 order::run  remove_dead(m)  refresh(m, threads)  heap::run(&Ctx, &mut Func)  compact(&Ctx, &mut Func)
 // Profile, right after reading or linking the modules, both times at the same point
 profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Profile::read(&bytes)?) -> Applied
@@ -33,6 +33,8 @@ profile::instrument(&mut m, "zeus.prof")   profile::apply(&mut m, &profile::Prof
   limit instead of 2.6. Arguments are followed through addresses and loads, stack slots included when they are written elsewhere.
 - **Loops of a few turns are unrolled in `simplify`** (`loops::Phase::Tiny`, called by the driver), before a function is weighed: its real size is then known,
   and what is copied is smaller. tramp3d compiles in half the time.
+- **What is known of addresses must survive** what this crate does to private functions. `merge::run` runs twice: before inlining, functions that are the same `!tbaa` included; at the very end
+  (`last`), those that only differ there. `args` gives the `!tbaa` of the reads it replaces to the read it makes in the caller. Without the second, whole-program tramp3d was twice slower.
 - **Growth**: a caller copies in at most 3 times its own instructions (3000 if small), then small bodies only; see the constants of `bottom.rs`.
 - **`Stats.times`**: (step, elapsed ms, ms spent in the three function pipelines over all threads).
 - **Order**: `run` leaves `m.funcs` in the order to emit them, cold ones last. `X.rest`, `X.cold` and `X.specN` are pieces and copies of X.

@@ -1,4 +1,5 @@
-//! Keeps one copy of functions that do the same thing (templates, generics).
+//! Keeps one copy of functions that do the same thing (templates, generics). Twice: before inlining, those that are the same to the last detail; at the very end,
+//! those that only differ in what is known of their addresses, which would have been lost for the callers too.
 use crate::calls::CallGraph;
 use crate::{Options, globals, par};
 use zeus_ir::util::{Map, mix};
@@ -160,11 +161,24 @@ fn same(f: &Func, g: &Func, apart: &mut Vec<Val>, s: &mut Scratch) -> bool {
     true
 }
 
-/// True if some function went away.
-pub fn run(m: &mut Module, opts: &Options) -> bool {
-    let cg = CallGraph::new(m, opts.threads);
-    let hashes = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |_, f, s: &mut Scratch| s.hash(f));
+/// True if some function went away. `last`: what is known of addresses has served.
+pub fn run(m: &mut Module, opts: &Options, last: bool) -> bool {
+    // Bodies are only read when their outlines are the same.
+    let outline = |f: &Func| {
+        let ends = [f.layout[0], f.layout[f.layout.len() - 1]].map(|b| f.block_insts(b).count() as u64);
+        mix(mix(f.sig.0 as u64, f.layout.len() as u64), mix(f.attrs.0 as u64, ends[0] << 32 | ends[1]))
+    };
+    let mut alike: Map<u64, u32> = Map::default();
+    m.funcs.iter().for_each(|f| *alike.entry(outline(f)).or_default() += 1);
+    let hashes = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, s: &mut Scratch| {
+        if alike[&outline(f)] > 1 { s.hash(f) } else { mix(k as u64, 1) }
+    });
     let mut known: Map<u64, Vec<u32>> = Map::default();
+    if !hashes.iter().any(|&h| std::mem::replace(known.entry(h).or_default(), vec![0]).len() == 1) {
+        return false;
+    }
+    known.clear();
+    let cg = CallGraph::new(m, opts.threads);
     let mut to: Vec<Sym> = (0..m.ctx.syms.len() as u32).map(Sym).collect();
     let mut scratch = Scratch::default();
     let mut any = false;
@@ -189,7 +203,7 @@ pub fn run(m: &mut Module, opts: &Options) -> bool {
                 continue;
             }
             let mut apart = Vec::new();
-            if same(&m.funcs[o as usize], &m.funcs[k], &mut apart, &mut scratch) {
+            if same(&m.funcs[o as usize], &m.funcs[k], &mut apart, &mut scratch) && (last || apart.is_empty()) {
                 found = Some((o, apart));
                 break;
             }

@@ -160,12 +160,12 @@ impl Nest {
     }
 
     fn nest(&mut self, ctx: &Ctx, f: &mut Func, g: &Graph, mem: &mut Mem, cost: Cost, l: u32) -> bool {
-        let Some((nest, deps, moves, choice)) = plan_nest(ctx, f, g, &mut self.polys, mem, cost, l) else { return false };
-        let Some((s, _)) = choice.best else { return false };
         if g.seldom(ctx, f, l) {
             leaf::why("nest: seldom runs");
             return false;
         }
+        let Some((nest, deps, moves, choice)) = plan_nest(ctx, f, g, &mut self.polys, mem, cost, l) else { return false };
+        let Some((s, _)) = choice.best else { return false };
         let before = f.clone();
         match weave::emit(ctx, f, &nest, &self.polys, &moves, &deps, cost, &s) {
             Ok(()) => true,

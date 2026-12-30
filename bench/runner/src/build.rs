@@ -94,6 +94,8 @@ pub enum Kind {
     Clang { level: String, native: bool, lto: bool, pgo: bool },
     /// Any command; `{in}` = one bitcode file, `{ins}` = all of them, `{out}` = the object file.
     Command(Vec<String>),
+    /// Zeus in place of the linker, as people use it: it gets the bitcode in files called `.o`, and compiles the whole program. The binary, its options.
+    Linker(PathBuf, Vec<String>),
 }
 
 /// The newest `zeus` binary, or $ZEUS.
@@ -113,7 +115,7 @@ pub fn zeus() -> Option<PathBuf> {
     .clone()
 }
 
-pub const KNOWN: &str = "O0 O1 O2 O3 Os native lto lto-native pgo max llc zeus zeus-O0 zeus-O1 zeus-O2 zeus-native zeus-wp zeus-wp-native";
+pub const KNOWN: &str = "O0 O1 O2 O3 Os native lto lto-native pgo max llc zeus zeus-O0 zeus-O1 zeus-O2 zeus-native zeus-wp zeus-wp-native zeus-ld zeus-ld-plain zeus-ld-native";
 
 /// `O3`, `zeus-O2`…, `zeus:OPTIONS`, or `label=command {in} {out}`.
 pub fn config(s: &str) -> Result<Config, String> {
@@ -139,6 +141,16 @@ pub fn config(s: &str) -> Result<Config, String> {
         "zeus-native" => fd("-O3 -march=native", false)?,
         "zeus-wp" => fd("-O3 --exe", true)?,
         "zeus-wp-native" => fd("-O3 --exe -march=native", true)?,
+        // `plain`: without Zeus's memory allocator, to know what comes from the compiler.
+        "zeus-ld" | "zeus-ld-plain" | "zeus-ld-native" => {
+            let mut o = vec!["-plugin-opt=O3"];
+            match &s[7..] {
+                "-plain" => o.push("-plugin-opt=zeus=--no-alloc"),
+                "-native" => o.push("-plugin-opt=mcpu=native"),
+                _ => {}
+            }
+            Kind::Linker(zeus().ok_or("no zeus binary: build it, or set ZEUS=path")?, o.into_iter().map(String::from).collect())
+        }
         _ => {
             if let Some(o) = s.strip_prefix("zeus:") {
                 fd(o, false)?
@@ -224,6 +236,7 @@ pub fn build(p: &Program, bc: &Bitcode, c: &Config, fresh: bool) -> Result<Built
             let f = Path::new(&v[0]);
             if f.is_absolute() { hash_file(f) } else { 0 }
         }
+        Kind::Linker(f, _) => hash_file(f),
     };
     let trained = if let Kind::Clang { pgo: true, .. } = c.kind { format!("{:?}{:?}", train_args(p), p.stdin) } else { String::new() };
     let key = hash(format!("{FORMAT}{:x}{:?}{tool:x}{trained}", bc.key, c.kind).as_bytes()) as u64;
@@ -379,6 +392,20 @@ fn make(p: &Program, bc: &Bitcode, c: &Config, dir: &Path) -> Result<(f64, f64),
                 objs.push(obj_of(i));
             }
         }
+        Kind::Linker(..) => {}
+    }
+    if let Kind::Linker(zeus, opts) = &c.kind {
+        let ld = dir.join("zeus-ld");
+        let mut links = vec![(zeus.clone(), ld.clone())];
+        links.extend(bc.units.iter().enumerate().map(|(i, u)| (u.clone(), obj_of(i))));
+        for (from, to) in links {
+            std::os::unix::fs::symlink(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        objs.extend((0..bc.units.len()).map(obj_of));
+        let mut path = arg("--ld-path=");
+        path.push(&ld);
+        extra.push(path);
+        extra.extend(opts.iter().map(|o| arg(format!("-Wl,{o}"))));
     }
     let exe = dir.join("exe");
     let at_link = link(p, bc, &objs, &exe, &extra)?;
@@ -392,13 +419,18 @@ fn make(p: &Program, bc: &Bitcode, c: &Config, dir: &Path) -> Result<(f64, f64),
 }
 
 fn link(p: &Program, bc: &Bitcode, objs: &[PathBuf], exe: &Path, extra: &[OsString]) -> Result<f64, String> {
-    let mut a = vec![arg(if p.cpp() { "clang++" } else { "clang" }), arg("-w"), arg("-fuse-ld=lld")];
+    let mut a = vec![arg(if p.cpp() { "clang++" } else { "clang" }), arg("-w")];
+    // (The last word belongs to Zeus when it is the linker; it calls the same one for the end of the work.)
+    if !extra.iter().any(|x| x.to_string_lossy().starts_with("--ld-path=")) {
+        a.push(arg("-fuse-ld=lld"));
+    }
     a.extend(extra.iter().cloned());
     a.extend(objs.iter().map(|o| o.into()));
     a.extend(bc.link.iter().map(arg));
     a.extend([arg("-o"), exe.into()]);
     let mut r = Run::new(a).limit(600);
     r.count = true;
+    r.env.push(("ZEUS_LINKER".into(), "/usr/bin/ld.lld".into()));
     let o = r.go();
     if o.code != 0 { Err(fail("link", &o)) } else { Ok(effort(&o)) }
 }
@@ -407,6 +439,7 @@ fn link(p: &Program, bc: &Bitcode, objs: &[PathBuf], exe: &Path, extra: &[OsStri
 pub fn may_fuse(c: &Config) -> bool {
     match &c.kind {
         Kind::Clang { native, .. } => *native,
+        Kind::Linker(..) => true,
         // Above -O1, Zeus also writes versions of loops for processors with FMA, chosen when the program runs.
         Kind::Command(v) => {
             let has = |k: &str| v.iter().any(|x| x.starts_with(k));
@@ -516,6 +549,12 @@ pub fn object(c: &Config, inputs: &[PathBuf], out: &Path, limit: u32) -> Outcome
                     x => a.push(arg(x)),
                 }
             }
+        }
+        // One object is not a program: only the programs of `zeus-bench` and `zeus-check programs` go through the linker.
+        Kind::Linker(zeus, _) => {
+            a.extend([zeus.into(), arg("-c")]);
+            a.extend(inputs.iter().map(|i| i.into()));
+            a.extend([arg("-o"), out.into()]);
         }
     }
     Run::new(a).limit(limit).go()

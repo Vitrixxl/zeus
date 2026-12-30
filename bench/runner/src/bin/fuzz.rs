@@ -248,8 +248,11 @@ fn main() {
     }
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
-    let (mut time, mut configs, mut gens) = (0, "zeus-O0,zeus:-O1 --verify,zeus-O2,zeus:-O3 --verify,zeus-native".to_string(), "csmith,yarpgen,ir,ir,stress".to_string());
-    let mut o = Opts { time: 60, jobs: cpus / 2, gens: vec![], configs: vec![], seed: clock >> 20 & 0xffff_ffff, out: runner::root().join("tests/fuzz"), reduce: true, max: 40 };
+    let (mut time, mut configs, mut gens) = (0, "zeus-O0,zeus:-O1 --verify,zeus-O2,zeus:-O3 --verify,zeus-native,zeus-wp".to_string(), "csmith,yarpgen,ir,ir,stress".to_string());
+    // Machines started together must not test the same programs: until 2026-12-30 they did.
+    let machine = std::fs::read("/etc/machine-id").unwrap_or_default();
+    let seed = runner::hash(format!("{clock} {} {machine:?}", std::process::id()).as_bytes()) as u64 & 0xffff_ffff;
+    let mut o = Opts { time: 60, jobs: cpus / 2, gens: vec![], configs: vec![], seed, out: runner::root().join("tests/fuzz"), reduce: true, max: 40 };
     let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -404,6 +407,11 @@ fn one(t: &Tools, o: &Opts, which: &str, seed: u64, dir: &Path, tally: &Mutex<Ta
                 continue;
             }
             Bad::Crash(m) => ("crash", shape(m)),
+            // More than 2 GB of variables: the order they are in decides, with clang too.
+            Bad::Link(m) if m.contains("out of range") => {
+                *tally.lock().unwrap().done.entry(format!("too large {which}")).or_default() += 1;
+                return;
+            }
             Bad::Link(m) => ("link", shape(m)),
             // Wrong results rarely say why: a few of each generator are kept.
             Bad::Wrong(_) => ("wrong", format!("{which} {}", c.name)),
@@ -530,6 +538,7 @@ fn reduce(file: &Path, c: &Config, bad: &Bad, limit: u64) -> Option<PathBuf> {
     let command = match &c.kind {
         Kind::Command(v) => v.join("\u{1f}"),
         Kind::Clang { level, .. } => ["clang", level, "-w", "-c", "{in}", "-o", "{out}"].join("\u{1f}"),
+        Kind::Linker(..) => return None,
     };
     let me = std::env::current_exe().ok()?;
     let mut env = vec![("FUZZ_KIND".to_string(), kind.to_string()), ("FUZZ_MESSAGE".into(), message), ("FUZZ_COMMAND".into(), command), ("ZEUS_ROOT".into(), runner::root().to_string_lossy().into_owned())];

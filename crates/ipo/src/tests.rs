@@ -332,11 +332,38 @@ fn same_functions() {
          define internal void @k1() {{ call i32 @h(i32 0) ret void }} define internal void @k2() {{ call i32 @h(i32 0) ret void }}
          define i32 @f(i32 %x) {{ %p = call i32 @a(i32 %x) %q = call i32 @b(i32 %p) %r = call i32 @c(i32 %q) call void @k1() ret i32 %r }}"
     ));
-    assert!(merge::run(&mut m, &opts()));
+    assert!(merge::run(&mut m, &opts(), true));
     has(&show(&m, "f"), &["@a(", "@c("]);
     hasnt(&show(&m, "f"), &["@b("]);
     // Constructors follow the function that stays.
     assert!(!m.ctx.sym(m.ctx.ctors[0].1).is_decl());
+}
+
+/// What a type says of an address (`!tbaa`) goes from the read that a function made to the one its caller makes instead, if all agree; and it is not lost for having
+/// a twin with other types, which is only merged at the end.
+#[test]
+fn types_of_addresses_are_kept() {
+    let types = "\n!0 = !{!1, !1, i64 0}\n!1 = !{!\"int\", !3, i64 0}\n!2 = !{!4, !4, i64 0}\n!3 = !{!\"root\"}\n!4 = !{!\"float\", !3, i64 0}";
+    let text = |second: &str| {
+        read(&(format!(
+            "define internal i32 @a(ptr %p) noinline {{ %x = load i32, ptr %p, !tbaa !0\n %y = load i32, ptr %p, !tbaa !{second}\n %z = mul i32 %x, %y ret i32 %z }}
+             define internal i32 @b(ptr %p) noinline {{ %x = load i32, ptr %p, !tbaa !2\n %y = load i32, ptr %p, !tbaa !2\n %z = mul i32 %x, %y ret i32 %z }}
+             define i32 @f(ptr align 4 dereferenceable(4) %p) {{ %q = call i32 @a(ptr %p) ret i32 %q }}
+             define i32 @g(ptr align 4 dereferenceable(4) %p) {{ %q = call i32 @b(ptr %p) ret i32 %q }}"
+        ) + types))
+    };
+    for (second, kept) in [("0", true), ("2", false)] {
+        let mut m = text(second);
+        args::run(&mut m, &opts());
+        let f = show(&m, "f");
+        has(&f, &["load i32", "@a(i32"]);
+        assert_eq!(f.contains("!tbaa"), kept, "{f}");
+    }
+    let mut m = text("0");
+    assert!(!merge::run(&mut m, &opts(), false));
+    assert!(merge::run(&mut m, &opts(), true));
+    has(&show(&m, "g"), &["@a("]);
+    hasnt(&show(&m, "a"), &["!tbaa"]);
 }
 
 #[test]
@@ -386,7 +413,9 @@ fn heap_to_stack() {
     );
     libc::annotate(&mut m, true, 1);
     let done = map_funcs(&mut m, 1, |ctx, f, _: &mut ()| heap::run(ctx, f));
-    assert_eq!(done, [true, true, false, false]);
+    // (`big` is too large for the stack, but nobody reads it.)
+    assert_eq!(done, [true, true, false, true]);
+    hasnt(&show(&m, "big"), &["@malloc"]);
     hasnt(&show(&m, "f"), &["@malloc", "@free"]);
     has(&show(&m, "z"), &["alloca", "llvm.memset"]);
 }

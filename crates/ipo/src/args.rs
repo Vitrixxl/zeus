@@ -68,6 +68,9 @@ struct Field {
     off: i32,
     ty: Ty,
     align: u8,
+    /// What its type says of its address ([`Alias::tbaa`]), if every read agrees. A read that was conditional and is not any more keeps it: nobody looks at
+    /// the value when the condition does not hold.
+    tbaa: u32,
 }
 
 /// The most values a pointer is replaced by.
@@ -652,9 +655,13 @@ fn promotable(f: &Func, sig: &Sig, live: &[bool], pass: &[(u32, u32, u32)]) -> V
                         if always {
                             sure.push((p, off as i64, i.ty.store_bytes()));
                         }
-                        let new = Field { off, ty: i.ty, align: i.mem().align };
+                        let tbaa = if i.c == 0 { 0 } else { f.alias[i.c as usize - 1].tbaa };
+                        let new = Field { off, ty: i.ty, align: i.mem().align, tbaa };
                         match l.iter().position(|x| x.off == off) {
-                            Some(k) if l[k].ty == i.ty => l[k].align = l[k].align.min(new.align),
+                            Some(k) if l[k].ty == i.ty => {
+                                l[k].align = l[k].align.min(new.align);
+                                l[k].tbaa = if l[k].tbaa == tbaa { tbaa } else { 0 };
+                            }
                             None if l.len() < FIELDS && l.iter().all(|x| apart(x, &new)) => l.push(new),
                             _ => *fields = None,
                         }
@@ -734,7 +741,17 @@ impl Rewrite {
                     To::Fields(fields) => {
                         for x in fields {
                             let at = if x.off == 0 { *a } else { f.insert_before(s.call, Inst::offset(*a, x.off)) };
-                            run.push(f.insert_before(s.call, Inst::load(x.ty, at, Mem::plain(x.align))).0);
+                            let v = f.insert_before(s.call, Inst::load(x.ty, at, Mem::plain(x.align)));
+                            if x.tbaa != 0 {
+                                let known = Alias { tbaa: x.tbaa, ..Alias::default() };
+                                let last = f.alias.len();
+                                let n = (last.saturating_sub(32)..last).find(|&n| f.alias[n] == known).unwrap_or(last);
+                                if n == last {
+                                    f.alias.push(known);
+                                }
+                                f.inst_mut(v).c = n as u32 + 1;
+                            }
+                            run.push(v.0);
                         }
                     }
                 }

@@ -86,7 +86,8 @@ const EMPTY: u32 = u32::MAX;
 pub struct Scev {
     pub(crate) nodes: Vec<Node>,
     lists: Vec<(u64, Ex)>,
-    table: Vec<u32>,
+    /// Hash and node.
+    table: Vec<(u32, u32)>,
     casts: Map<(Ek, u8, Ex), Ex>,
     /// Scratch stack for lists being built.
     pub(crate) tmp: Vec<(u64, Ex)>,
@@ -146,7 +147,8 @@ impl Scev {
         self.nodes.clear();
         self.lists.clear();
         self.table.clear();
-        self.table.resize(256, EMPTY);
+        // About as many nodes as instructions, twice that at most: most functions never see it grow.
+        self.table.resize(f.insts.len().next_power_of_two().clamp(256, 1 << 14), (0, EMPTY));
         self.casts.clear();
         self.tmp.clear();
         self.s.reset(f);
@@ -214,23 +216,26 @@ impl Scev {
     /// Finds or adds a node; for lists, the parts are `self.tmp[base..]`, which it pops.
     fn put(&mut self, cx: Cx, mut n: Node, base: usize) -> Ex {
         if self.table.len() < 2 * self.nodes.len() + 8 {
-            self.table = vec![EMPTY; (self.table.len() * 2).max(256)];
-            for i in 0..self.nodes.len() {
-                let o = self.nodes[i];
-                let list = if matches!(o.kind, Ek::Sum | Ek::Prod) { self.terms(Ex(i as u32)) } else { &[] };
-                let mut at = Self::hash(&o, list) as usize & (self.table.len() - 1);
-                while self.table[at] != EMPTY {
-                    at = (at + 1) & (self.table.len() - 1);
+            let old = std::mem::take(&mut self.table);
+            self.table = vec![(0, EMPTY); (old.len() * 2).max(256)];
+            let mask = self.table.len() - 1;
+            for x in old.into_iter().filter(|x| x.1 != EMPTY) {
+                let mut at = x.0 as usize & mask;
+                while self.table[at].1 != EMPTY {
+                    at = (at + 1) & mask;
                 }
-                self.table[at] = i as u32;
+                self.table[at] = x;
             }
         }
         let is_list = matches!(n.kind, Ek::Sum | Ek::Prod);
-        let mut at = Self::hash(&n, &self.tmp[base..]) as usize & (self.table.len() - 1);
-        while self.table[at] != EMPTY {
-            let e = Ex(self.table[at]);
+        let hash = Self::hash(&n, &self.tmp[base..]) as u32;
+        let mut at = hash as usize & (self.table.len() - 1);
+        while self.table[at].1 != EMPTY {
+            let (h, e) = self.table[at];
+            let e = Ex(e);
             let o = self.node(e);
-            if (o.kind, o.bits, o.flags, o.head, o.k) == (n.kind, n.bits, n.flags, n.head, n.k)
+            if h == hash
+                && (o.kind, o.bits, o.flags, o.head, o.k) == (n.kind, n.bits, n.flags, n.head, n.k)
                 && if is_list { self.terms(e) == &self.tmp[base..] } else { (o.a, o.b) == (n.a, n.b) }
             {
                 self.tmp.truncate(base);
@@ -246,7 +251,7 @@ impl Scev {
         }
         let e = Ex(self.nodes.len() as u32);
         n.bare = e;
-        self.table[at] = e.0;
+        self.table[at] = (hash, e.0);
         self.fill(cx, &mut n);
         self.nodes.push(n);
         // The version without flags: made only when it differs.

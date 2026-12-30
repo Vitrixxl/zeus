@@ -909,6 +909,7 @@ impl Emit {
         let wrap = wrap.map(|w| fin.wrap(m, w));
         fin.duplicate_ends(m, &f.addr_taken, |b| wrap.as_ref().is_none_or(|w| w[b]), pushed as usize + (size != 0 && !red_zone) as usize);
         self.place(m, fin);
+        fin.repeat_latches(&self.order, &self.forward);
         fin.edge_to.iter_mut().for_each(|t| *t = self.forward[*t as usize]);
         self.align(m, fin);
         let labels = a.labels(fin.blocks.len() as u32);

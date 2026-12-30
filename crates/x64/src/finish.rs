@@ -845,6 +845,34 @@ impl Fin {
         }
     }
 
+    /// The end of a loop's turn, when it is short, instead of the jump that leads to it: a turn costs one jump less, and the processor, which remembers the last
+    /// jumps taken to guess the next, sees further back. `order`: the blocks as they will be written; `forward`: what stands for each.
+    pub fn repeat_latches(&mut self, order: &[u32], forward: &[u32]) {
+        let mut at = vec![NONE; self.blocks.len()];
+        order.iter().zip(0..).for_each(|(&b, k)| at[b as usize] = k);
+        for (&b, k) in order.iter().zip(0u32..) {
+            let bl = self.blocks[b as usize];
+            if bl.term != Term::Jmp {
+                continue;
+            }
+            let t = forward[bl.to[0] as usize];
+            let x = self.blocks[t as usize];
+            // A block that is written after this one is reached without a jump.
+            if t == b || at[t as usize] == k + 1 || !matches!(x.term, Term::If(_) | Term::IfOeq) || x.pad.is_some() || x.end - x.first > 3 {
+                continue;
+            }
+            let turns = |to: u32, p: f32| p >= 0.5 && at[forward[to as usize] as usize] <= at[t as usize].min(k);
+            if !(turns(x.to[0], x.prob) || turns(x.to[1], 1.0 - x.prob)) || bl.freq < 0.1 * x.freq || x.freq < 2.0 {
+                continue;
+            }
+            let first = self.insts.len() as u32;
+            self.insts.extend_from_within(bl.first as usize..bl.end as usize);
+            self.insts.extend_from_within(x.first as usize..x.end as usize);
+            let y = &mut self.blocks[b as usize];
+            (y.first, y.end, y.term, y.to, y.prob) = (first, self.insts.len() as u32, x.term, x.to, x.prob);
+        }
+    }
+
     /// Adds the prologues and epilogues where the frame starts and ends to be needed. Returns the state of each block, the new ones
     /// included.
     pub fn wrap(&mut self, m: &MFunc, mut on: Vec<bool>) -> Vec<bool> {

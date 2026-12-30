@@ -91,6 +91,9 @@ pub struct Gen<'a> {
     /// By node: wanted as vectors, wanted lane by lane.
     pub need: Vec<u8>,
     cache: Map<Key, Val>,
+    /// By node: the open loop it is made in, for those that stay deeper than what they vary with (a load under a condition, what an inner loop
+    /// ends with), and all that is computed from them.
+    low: Map<u32, usize>,
     /// Forms of vectors made so far.
     forms: Vec<u8>,
     sums: Vec<Map<Poly, Val>>,
@@ -130,6 +133,7 @@ impl<'a> Gen<'a> {
             rows: Map::default(),
             need: vec![0; n],
             cache: Map::default(),
+            low: Map::default(),
             forms: Vec::new(),
             sums: Vec::new(),
             cur: Block::NONE,
@@ -252,6 +256,7 @@ impl<'a> Gen<'a> {
         for k in lv.made {
             self.cache.remove(&k);
         }
+        self.rise();
         let around = self.levels.last_mut().unwrap();
         let gate = std::mem::replace(&mut around.gate, Val::NONE);
         self.f.remove(gate);
@@ -282,6 +287,7 @@ impl<'a> Gen<'a> {
         for k in lv.made {
             self.cache.remove(&k);
         }
+        self.rise();
         let after = self.f.add_block();
         self.f.push(self.cur, Inst::cond_br(more, lv.header, after));
         for (p, next) in lv.phis {
@@ -305,6 +311,40 @@ impl<'a> Gen<'a> {
     fn level_of(&self, vary: u32) -> usize {
         (1..self.levels.len()).rev().find(|&i| vary >> self.levels[i].l & 1 != 0).unwrap_or(0)
     }
+    /// Where the value of a node can be made: with all that it is computed from.
+    fn level_at(&self, r: u32) -> usize {
+        let own = self.level_of(self.nest.nodes[r as usize].vary);
+        self.low.get(&r).map_or(own, |&l| own.max(l.min(self.levels.len() - 1)))
+    }
+    /// Node `r` was made at `level`, deeper than what it varies with: what reads it stays there too.
+    fn sink(&mut self, r: u32, level: usize) {
+        if self.low.get(&r).is_some_and(|&l| l >= level) {
+            return;
+        }
+        self.low.insert(r, level);
+        // Operands mostly come first, but for nodes added later.
+        let mut again = true;
+        while again {
+            again = false;
+            for (i, n) in self.nest.nodes.iter().enumerate() {
+                let i = i as u32;
+                if n.kind == Kind::Rec || self.low.get(&i).is_some_and(|&l| l >= level) {
+                    continue;
+                }
+                let atoms = if n.poly != u32::MAX { crate::leaf::poly_nodes(self.nest, n.poly) } else { &[] };
+                let on = |a: &u32| *a != NOR && *a & OUT == 0 && self.low.get(a).is_some_and(|&l| l >= level);
+                if n.kind != Kind::Out && n.args.iter().any(on) || on(&n.pred) || atoms.iter().any(on) {
+                    self.low.insert(i, level);
+                    again = true;
+                }
+            }
+        }
+    }
+    /// Forgets what was deeper than the loops still open.
+    fn rise(&mut self) {
+        let open = self.levels.len();
+        self.low.retain(|_, l| *l < open);
+    }
     fn keep(&mut self, level: usize, k: Key, v: Val) -> Val {
         self.cache.insert(k, v);
         self.levels[level].made.push(k);
@@ -325,6 +365,9 @@ impl<'a> Gen<'a> {
         let vary = self.nest.nodes[r as usize].vary;
         let c = self.norm(c, vary);
         let level = self.levels.len() - 1;
+        if level > self.level_of(vary) {
+            self.sink(r, level);
+        }
         self.keep(level, (r, c, form), v);
     }
     pub fn known(&mut self, r: u32, c: Copy4, vector: bool) -> Option<Val> {
@@ -391,7 +434,7 @@ impl<'a> Gen<'a> {
                 .position(|l| l.l != u32::MAX && self.nest.loops[l.l as usize].header.0 == h)
                 .unwrap_or(0),
             Atom::Val(v, _) => match self.nest.node_of.get(&v) {
-                Some(&r) if r & OUT == 0 => self.level_of(self.nest.nodes[r as usize].vary),
+                Some(&r) if r & OUT == 0 => self.level_at(r),
                 _ => 0,
             },
         }
@@ -424,7 +467,7 @@ impl<'a> Gen<'a> {
                 let key = Poly::atom(a);
                 let vary = self.nest.node(r).map_or(0, |n| n.vary);
                 let c = self.norm(*c, vary);
-                let level = self.level_of(vary);
+                let level = if r & OUT == 0 { self.level_at(r) } else { 0 };
                 if c == [0; 4]
                     && let Some(&w) = self.sums[level].get(&key)
                 {
@@ -621,7 +664,7 @@ impl<'a> Gen<'a> {
         if let Some(&v) = self.cache.get(&(r, c, 0)) {
             return v;
         }
-        let level = self.level_of(n.vary);
+        let level = self.level_at(r);
         // Take it from a vector if there is one.
         for i in 0..self.forms.len() {
             let form = self.forms[i];
@@ -743,7 +786,7 @@ impl<'a> Gen<'a> {
         if let Some(&v) = self.cache.get(&(r, c, form)) {
             return v;
         }
-        let level = self.level_of(n.vary);
+        let level = self.level_at(r);
         if !self.varies_v(n.vary) {
             let x = self.scalar(r, c);
             let s = self.splat_at(level, x);
@@ -824,7 +867,7 @@ impl<'a> Gen<'a> {
         let ty = self.vty(n.ty);
         let ity = if n.ty.is_ptr() { Ty::I64 } else { n.ty };
         let d = self.dim(self.vloop).unwrap();
-        let level = self.level_of(n.vary);
+        let level = self.level_at(id);
         // Anything else that changes from lane to lane?
         let loose = self.nest.poly_nodes[n.poly as usize].iter().any(|&a| self.varies_v(self.nest.nodes[a as usize].vary));
         let k = p.split(atom).and_then(|(k, _)| k.as_const()).filter(|_| !loose);
@@ -926,7 +969,7 @@ impl<'a> Gen<'a> {
     fn load(&mut self, id: u32, n: &Node, way: Way, c: Copy4, vec: bool) {
         let p = self.nest.poly(n).clone();
         if !vec {
-            let level = self.level_of(n.vary);
+            let level = self.level_at(id);
             let a = self.address_at(level, &p, &c);
             let i = self.mem_inst(n, n.ty, a).with(n.flags);
             let v = self.put(level, i);
@@ -1190,7 +1233,7 @@ impl<'a> Gen<'a> {
             if lanes.iter().all(|&v| self.f.op(v).is_const() && self.f.op(v) != Op::SymAddr) {
                 return const_vector(self.f, ty, &lanes);
             }
-            let level = vals.iter().map(|&v| self.nest.node(v).map_or(0, |n| self.level_of(n.vary))).max().unwrap();
+            let level = vals.iter().map(|&v| self.nest.node(v).map_or(0, |_| self.level_at(v))).max().unwrap();
             let mut v = self.f.poison(ty);
             for (i, x) in lanes.into_iter().enumerate() {
                 let i = self.f.iconst(Ty::I32, i as u64);

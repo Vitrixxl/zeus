@@ -9,6 +9,8 @@ build and moves the row down. Files are in `tests/fuzz/`.
 The crate comes from `--verify` when a pass leaves invalid IR, else from the first bad pass: the IR after it goes through `clang -O0`. Wrong there: that pass. Right there: `x64`, or `legal` when what
 `crates/legal`'s example makes of it is wrong with clang. "?" when clang is already wrong on the IR before the pass.
 
+**The counts of random programs written before 2026-12-30 01:30 are about three times too high**: the first seed came from the clock alone, and the three machines, started together, tested nearly
+the same programs. The seed now depends on the machine. Whole-program mode (`zeus-wp`) is in the default configurations since then.
 Last run (commit ace992b, 22:28 to 23:15 on 2026-12-29): 84 100 programs in 45 minutes on the three machines; 25 failures of nine kinds, and 32 programs
 refused for one same reason. All fixed but the link of `link-yarpgen-1567475081`. Before: c702a34 at 20:26, 13 700 programs, 9 bugs; 15:21, 3 400 programs, 11.
 
@@ -73,6 +75,8 @@ Nothing known on 2026-12-29 at 23:45.
 | legal | `x64_vector_of_addresses.ll` | `ptrtoint`, `freeze` or `ret` of a constant vector of addresses: refused |
 | ipo | `ipo_heap_block_around_a_loop.ll` | found by reading: a small heap block whose address goes to the next turn of a loop was put on the stack, all turns sharing one place. In every version before |
 | nest | `link-yarpgen-1567475081.min.ll` | `__zeus_v3` in `.bss`, out of reach behind arrays of more than 2 GB: now in `.data` |
+| opt | `opt_part_of_a_wide_register.ll` (irgen 2180466443) | `sroa::insert` kept the rest of a 256-bit register with a mask computed on 128 bits: all of the old value was erased when a fill or a copy ends in the middle of the register (at -O3 it could also crash in `fold.rs`). Parts are now 16 bytes at most, on the lanes; and `insert` goes by bytes past 16. In every version before, found the first minute whole-program mode was tested at random |
+| nest | `nest_load_under_a_guard.ll` (yarpgen 1575674016) | a load that no loop changes, under a condition, stays where it stands, but what is computed from it went above both loops (invalid IR). `Gen::sink`: what reads a value made deeper than it varies stays as deep. Also for a load taken out of the inner loop only, and for what an inner loop ends with |
 | x64 | crash-yarpgen-1543028806.ll (`x64_made_in_its_slot.ll`) | -O0: a value computed in its slot has no instruction that defines it, so it was never given to `color`, and its reload on an edge was dropped without a word. Never published |
 
 ## Not bugs

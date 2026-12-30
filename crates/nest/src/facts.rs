@@ -33,7 +33,8 @@ impl Facts {
                 break;
             }
             let t = *f.inst(f.term(d));
-            if t.op == Op::CondBr && t.b != t.c && cfg.preds(x).len() == 1 {
+            // The ways back of a loop come from what `x` dominates: the condition held on the way in, and what it compares does not change.
+            if t.op == Op::CondBr && t.b != t.c && cfg.preds(x).iter().all(|&p| p == d || dom.dominates(x, p)) {
                 facts.learn(f, polys, t.va(), t.b == x.0, 0);
             }
             x = d;
@@ -93,6 +94,22 @@ impl Facts {
                 let strict = matches!(p, IPred::Slt | IPred::Ult | IPred::Sgt | IPred::Ugt);
                 self.less.push(Fact { signed, lo, hi, strict });
             }
+        }
+    }
+
+    /// What is known of `x` said of `v`, when it is `x + k` in few bits: `n != 2` makes `n - 2` something else than zero, even if it wraps.
+    pub fn moved(&mut self, f: &Func, polys: &mut Polys, v: Val) {
+        let i = *f.inst(v);
+        let bits = f.ty(v).bits();
+        if i.op != Op::Add || !f.ty(v).is_int() || bits >= 64 {
+            return;
+        }
+        let Some(k) = f.as_iconst(i.vb()) else { return };
+        let zero = k.wrapping_neg() & ((1 << bits) - 1);
+        let x = side(polys, f, i.va(), false).offset(-(zero as i64));
+        if self.differ.contains(&x) || self.differ.contains(&x.scale(-1)) {
+            let y = side(polys, f, v, false);
+            self.differ.push(y);
         }
     }
 
