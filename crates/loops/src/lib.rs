@@ -210,7 +210,7 @@ impl LoopOpt {
             self.timed("dce", |s| zeus_opt::dce::dce(ctx, f, &mut s.uses, &mut s.stack));
             self.timed("offsets", |s| lsr::fold_offsets(f, an, &s.uses, &mut s.fwd));
         }
-        c |= self.go() && self.timed("steps", |_| lsr::after_step(f, an));
+        c |= self.go() && self.timed("steps", |_| lsr::after_step(ctx, f, an));
         c | (self.go() && self.timed("ahead", |s| ahead::run(f, an, &mut s.fwd)))
     }
     fn unroll(&mut self, ctx: &Ctx, f: &mut Func, an: &mut Analyses) -> bool {

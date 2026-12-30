@@ -128,9 +128,12 @@ pub fn fold_offsets(f: &mut Func, an: &Analyses, uses: &[u32], fwd: &mut Fwd) ->
 }
 
 /// `while ((x >>= 1) != 0)` was read as `x > 1`: with what `x` becomes, the old value need not live past its last step. Digits (`n /= 10`), bits.
-pub fn after_step(f: &mut Func, an: &Analyses) -> bool {
+pub fn after_step(ctx: &Ctx, f: &mut Func, an: &Analyses) -> bool {
     let mut changed = false;
     for lp in &an.loops.loops {
+        if let [b] = lp.latches[..] {
+            changed |= next_in_test(ctx, f, &lp.blocks, lp.header, b);
+        }
         for &b in &lp.blocks {
             let t = *f.inst(f.term(b));
             if t.op != Op::CondBr || f.block_of(t.va()) != b {
@@ -184,6 +187,68 @@ pub fn after_step(f: &mut Func, an: &Analyses) -> bool {
         }
     }
     changed
+}
+/// `i < 8192` at the end of a loop, before `i + 1`: with `i + 1 < 8193`, one register does, and the comparison goes with its branch.
+fn next_in_test(ctx: &Ctx, f: &mut Func, blocks: &[Block], h: Block, b: Block) -> bool {
+    let t = *f.inst(f.term(b));
+    if t.op != Op::CondBr || f.block_of(t.va()) != b || t.b == t.c {
+        return false;
+    }
+    let (test, i) = (t.va(), *f.inst(t.va()));
+    let v = i.va();
+    if i.op != Op::ICmp || f.op(v) != Op::Phi || f.block_of(v) != h || !f.ty(v).is_int() || f.ty(v).bits() > 64 {
+        return false;
+    }
+    let (Some(c), Some(n)) = (f.as_sconst(i.vb()), f.phi_from(v, b)) else { return false };
+    let next = *f.inst(n);
+    if next.op != Op::Add || next.va() != v || f.block_of(n) != b {
+        return false;
+    }
+    let Some(k) = f.as_sconst(next.vb()).filter(|&k| k != 0) else { return false };
+    let w = f.ty(v).bits();
+    // Never further than where the test lets it go on, plus a step: the next one must not wrap, or it would say the contrary.
+    let stay = if t.b == h.0 { i.ipred() } else { i.ipred().inverse() };
+    let (c, k) = (c as i128, k as i128);
+    let (low, high) = if stay.is_signed() { (-(1i128 << (w - 1)), (1i128 << (w - 1)) - 1) } else { (0, (1i128 << w) - 1) };
+    let c = if stay.is_signed() { c } else { c & high };
+    let up = matches!(stay, IPred::Ult | IPred::Ule | IPred::Slt | IPred::Sle);
+    if !matches!(stay, IPred::Eq | IPred::Ne) {
+        if up != (k > 0) {
+            return false;
+        }
+        let mut far = c + k;
+        for (x, p) in f.phi_pairs(v) {
+            if p != b {
+                let s = zeus_opt::bits::known(ctx, f, x);
+                let e = match (stay.is_signed(), up) {
+                    (true, true) => s.shi as i128,
+                    (true, false) => s.slo as i128,
+                    (false, true) => s.hi as i128,
+                    (false, false) => s.lo as i128,
+                };
+                far = if up { far.max(e) } else { far.min(e) };
+            }
+        }
+        if far + k < low || far + k > high {
+            return false;
+        }
+    }
+    // Nobody wants the old value later. (The other blocks of the loop come before this one.)
+    let last = |f: &Func, u: Val| {
+        let at = f.block_of(u);
+        u == test || u == n || if f.op(u) == Op::Phi { f.phi_pairs(u).all(|(x, p)| x != v || p != b && blocks.contains(&p)) } else if at == b { before(f, u, test) } else { blocks.contains(&at) }
+    };
+    if f.layout.iter().any(|&c| f.block_insts(c).any(|u| uses(f, u, v) && !last(f, u))) {
+        return false;
+    }
+    // Others may read the comparison: it says the same.
+    if !before(f, n, test) {
+        f.move_before(test, n);
+    }
+    f.inst_mut(n).flags = Fl::NONE;
+    let c = f.iconst(f.ty(v), (c + k) as u64 & zeus_ir::trunc(u64::MAX, w));
+    *f.inst_mut(test) = Inst::icmp(i.ipred(), n, c);
+    true
 }
 fn uses(f: &Func, u: Val, v: Val) -> bool {
     let mut x = false;

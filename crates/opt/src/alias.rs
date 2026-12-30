@@ -19,6 +19,24 @@ pub struct Addr {
     pub off: i64,
 }
 
+/// The bytes an access may touch, counted from its base: first and end. None when the index may be anything.
+fn reach(ctx: &Ctx, f: &Func, l: &Loc) -> Option<(i128, i128)> {
+    let a = &l.addr;
+    let (mut lo, mut hi) = (a.off as i128, a.off as i128 + l.size as i128);
+    if a.idx != NONE {
+        let i = Val(a.idx);
+        if f.ty(i) != Ty::I64 {
+            return None;
+        }
+        let k = crate::bits::known_to(ctx, f, i, 3);
+        lo += k.slo as i128 * a.scale as i128;
+        hi += k.shi as i128 * a.scale as i128;
+    }
+    // (Far from where addresses wrap.)
+    const FAR: i128 = 1 << 62;
+    (lo > -FAR && hi < FAR).then_some((lo, hi))
+}
+
 impl Addr {
     const UNSET: Addr = Addr { root: NONE, base: NONE, idx: NONE, scale: 0, off: 0 };
     fn own(v: Val) -> Addr {
@@ -488,6 +506,13 @@ impl Alias {
                 if d >= x.size && m as u64 - d >= y.size {
                     return Rel::No;
                 }
+            }
+            // `s.n` and `s.items[i]`, i an unsigned number of 32 bits: the items are past n, whatever i is.
+            if a.idx != b.idx
+                && let (Some(p), Some(q)) = (reach(ctx, f, x), reach(ctx, f, y))
+                && (p.1 <= q.0 || q.1 <= p.0)
+            {
+                return Rel::No;
             }
         }
         if !tags_overlap(ctx, f, x.tag, y.tag) {

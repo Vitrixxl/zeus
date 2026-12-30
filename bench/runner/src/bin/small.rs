@@ -163,7 +163,7 @@ fn main() {
     if !harness.exists() {
         die(&format!("cc: {}", r.text()));
     }
-    let first = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() << 20);
+    let first = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64);
     let (next, done, wrong, stop) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
     let kinds: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
     let start = Instant::now();
