@@ -296,7 +296,14 @@ impl Isel<'_> {
                         && this.s.vmap[o.ix()].is_none()
                         && (matches!(k.op, Op::ICmp | Op::FCmp) || matches!(k.op, Op::And | Op::Or | Op::Select | Op::Trunc | Op::Xor) && k.ty == Ty::I1)
                 };
-                if cheap(self, a) && cheap(self, b) {
+                // One that is the same at each turn of the loop is no jump to guess: after the other, when that one is there to be tested alone.
+                let steady = |this: &Self, v: Val| {
+                    let (o, l) = (this.origin(v), this.loops.of[this.blk.ix()]);
+                    !this.f.op(o).is_const() && l != NONE && (this.f.op(o) == Op::Param || !this.within(this.f.block_of(o), l))
+                };
+                let tested = |this: &Self, v: Val| cheap(this, v) && matches!(this.f.op(this.origin(v)), Op::ICmp | Op::FCmp);
+                let (a, b) = if steady(self, a) && tested(self, b) { (b, a) } else { (a, b) };
+                if cheap(self, a) && cheap(self, b) || tested(self, a) && steady(self, b) {
                     // The second test sits in a block of its own.
                     let total = self.s.blocks[self.cur as usize].freq;
                     let (py, pn) = (yes.1.max(1e-6), no.1.max(1e-6));

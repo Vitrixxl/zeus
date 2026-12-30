@@ -668,6 +668,7 @@ impl Isel<'_> {
     /// The register of a shift count for a value of type `ty`: masks that the processor applies itself are skipped.
     pub(super) fn shift_count(&mut self, n: Val, ty: Ty) -> Res<R> {
         let mut n = self.origin(n);
+        let whole = n;
         let mask = if ty.bits() > 32 { 63 } else { 31 };
         loop {
             let i = self.f.inst(n);
@@ -683,8 +684,12 @@ impl Isel<'_> {
                 break;
             }
         }
-        // bits - n is -n for the processor.
+        // bits - n is -n for the processor. Not again at each turn of a loop, nor for many shifts.
         let i = *self.f.inst(n);
+        let once = self.s.uses[whole.ix()] <= 2 && (i.op.is_global() || self.f.block_of(n) == self.blk || self.loops.of[self.f.block_of(n).ix()] == self.loops.of[self.blk.ix()]);
+        if !once {
+            return self.reg(whole);
+        }
         if ty.bits() >= 32 && i.op == Op::Sub && self.f.as_iconst(i.va()).is_some_and(|c| c & mask == 0) && self.single(n) {
             let a = self.reg(i.vb())?;
             let d = self.gpr(Size::D);
@@ -1155,9 +1160,26 @@ impl Isel<'_> {
         }
         let to = wide(i.ty);
         if bits == 1 {
-            let t = self.gpr(Size::D);
             let o = self.origin(i.va());
-            let a = if matches!(self.f.op(o), Op::ICmp | Op::FCmp) && self.redo(o) && self.s.vmap[o.ix()].is_none() {
+            let is_cmp = matches!(self.f.op(o), Op::ICmp | Op::FCmp) && self.redo(o) && self.s.vmap[o.ix()].is_none();
+            // x < y or x >= y, unsigned, neither a constant: the borrow is already the sign extension wanted, no need for zero, setcc and neg.
+            if is_cmp && self.f.op(o) == Op::ICmp {
+                let k = *self.f.inst(o);
+                let p = k.ipred();
+                if matches!(p, IPred::Ult | IPred::Uge) && self.f.as_iconst(k.va()).is_none() && self.f.as_iconst(k.vb()).is_none() {
+                    let c = self.icmp_flags(o)?;
+                    debug_assert_eq!(c, Cond::Cc(if p == IPred::Ult { Cc::B } else { Cc::Ae }));
+                    // Any register will do, read twice: the borrow alone decides. One already there, so nothing new is defined by reading it.
+                    let r = self.reg(k.va())?;
+                    self.emit(MInst::new(O::SBB, to).d(d).a(r).b(r));
+                    if p == IPred::Uge {
+                        self.emit(MInst::new(O::NOT, to).d(d).a(d));
+                    }
+                    return Ok(());
+                }
+            }
+            let t = self.gpr(Size::D);
+            let a = if is_cmp {
                 self.set_bool(o, t)?;
                 t
             } else {

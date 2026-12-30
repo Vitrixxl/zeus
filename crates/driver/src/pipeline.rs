@@ -1,5 +1,5 @@
 //! From bitcode to an object: which passes run, in what order.
-use crate::jobs;
+use crate::{jobs, words};
 use zeus_ir::util::Set;
 use zeus_ir::{Ctx, Feat, Func, Linkage, Module, Op, Sym, SymKind, Target, Val, Visibility};
 use zeus_loops::{self as loops, LoopOpt};
@@ -110,6 +110,13 @@ impl Options {
         }
         Ok(())
     }
+    /// Threads to run now.
+    fn threads(&self) -> usize {
+        match self.threads {
+            0 => jobs::threads(std::thread::available_parallelism().map_or(1, |n| n.get())),
+            n => n,
+        }
+    }
     pub fn target(&self) -> Result<Target, String> {
         let feat = match self.cpu.as_deref().unwrap_or("x86-64") {
             "x86-64" | "generic" | "x86-64-v1" => Feat::NONE,
@@ -153,6 +160,13 @@ struct Clock {
 }
 
 impl Clock {
+    /// How much there is to do from here on.
+    fn size(&self, m: &Module, what: &str) {
+        if self.on {
+            let n: usize = m.funcs.iter().map(|f| f.insts.len()).sum();
+            eprintln!("{:>9} functions, {n} instructions {what}", m.funcs.len());
+        }
+    }
     fn step(&mut self, name: &str) {
         if self.on {
             let now = Instant::now();
@@ -342,18 +356,22 @@ fn wrap(modules: &mut [Module], names: &[String]) {
 
 /// Compiles modules as one program.
 pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -> Result<Vec<u8>, String> {
+    let now = Instant::now();
+    let modules = read(inputs, options)?.into_iter().flatten().collect();
+    compile(modules, now, options, seen)
+}
+
+/// The same once they are read, which began at `start`.
+pub fn compile(mut modules: Vec<Module>, start: Instant, options: &Options, seen: &Seen) -> Result<Vec<u8>, String> {
     let mut o = options.clone();
     for e in &options.extra {
         o.option(e)?;
     }
     let target = o.target()?;
     let _loan = jobs::Loan;
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads = || if o.threads == 0 { jobs::threads(cores) } else { o.threads };
-    let now = Instant::now();
-    let mut clock = Clock { on: o.time, start: now, last: now };
-
-    let mut modules = read(inputs, threads())?;
+    let threads = || o.threads();
+    let mut clock = Clock { on: o.time, start, last: start };
+    words::rename_locals(&mut modules);
     if !o.wrap.is_empty() {
         wrap(&mut modules, &o.wrap);
         // Two names of one module may have become the same: only the merge puts them together.
@@ -362,6 +380,16 @@ pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -
     clock.step("read");
     let mut m = if modules.len() == 1 { modules.pop().unwrap() } else { zeus_ipo::link(modules, threads(), seen.native)? };
     clock.step("link modules");
+    clock.size(&m, "read");
+    let mut spoken = Set::default();
+    words::of(&m, &mut spoken);
+    if !spoken.is_empty() {
+        for i in 0..m.ctx.syms.len() {
+            let s = &m.ctx.syms[i];
+            let used = s.used || !s.is_decl() && spoken.contains(m.ctx.bytes(s.name));
+            m.ctx.syms[i].used = used;
+        }
+    }
     if o.instrument {
         zeus_ipo::profile::instrument(&mut m, &o.profile_to);
     } else if let Some(p) = &o.profile {
@@ -373,8 +401,13 @@ pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -
 
     let guard = Guard { o: &o, runs: AtomicU64::new(0), failure: Mutex::new(None), times: Mutex::default() };
     if o.level > 0 {
+        if zeus_ipo::remove_dead(&mut m) {
+            clock.step("remove what nothing reaches");
+        }
+        clock.size(&m, "reached");
         optimize(&mut m, &o, &target, &threads, &guard, &mut clock)?;
     } else {
+        zeus_ipo::inline_always(&mut m, &zeus_ipo::Options { level: 0, threads: threads(), ..Default::default() });
         zeus_ipo::drop_copies(&mut m);
     }
     if o.emit == Emit::Ll {
@@ -383,7 +416,13 @@ pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -
     emit(&mut m, &o, &target, threads(), &mut clock)
 }
 
-fn read(inputs: &[(&str, &[u8])], threads: usize) -> Result<Vec<Module>, String> {
+/// The modules of each file.
+pub fn read(inputs: &[(&str, &[u8])], options: &Options) -> Result<Vec<Vec<Module>>, String> {
+    let mut o = options.clone();
+    for e in &options.extra {
+        o.option(e)?;
+    }
+    let threads = o.threads();
     let next = AtomicU64::new(0);
     let results: Vec<Mutex<Result<Vec<Module>, String>>> = inputs.iter().map(|_| Mutex::new(Ok(vec![]))).collect();
     // Many small files: one thread each. A few big ones: threads inside.
@@ -400,11 +439,7 @@ fn read(inputs: &[(&str, &[u8])], threads: usize) -> Result<Vec<Module>, String>
             });
         }
     });
-    let mut out = Vec::new();
-    for r in results {
-        out.extend(r.into_inner().unwrap()?);
-    }
-    Ok(out)
+    results.into_iter().map(|r| r.into_inner().unwrap()).collect()
 }
 
 fn read_one(data: &[u8], threads: usize) -> Result<Vec<Module>, String> {
@@ -456,6 +491,7 @@ fn optimize(
     // Nothing is inlined after this.
     zeus_ipo::drop_copies(m);
     clock.step("optimize");
+    clock.size(m, "left to compile");
 
     if o.level > 1 {
         if guard.on_module("copies for AVX2") {

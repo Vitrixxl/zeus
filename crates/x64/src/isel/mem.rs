@@ -549,9 +549,18 @@ impl Isel<'_> {
         None
     }
     pub(super) fn gep(&mut self, v: Val) -> Res {
-        let i = *self.f.inst(v);
+        let mut i = *self.f.inst(v);
         let d = self.vreg_of(v);
-        let disp = i.disp();
+        let mut disp = i.disp();
+        if i.vb().is_none() {
+            // (p + n) + c, in one.
+            let b = self.origin(i.va());
+            let bi = *self.f.inst(b);
+            if bi.op == Op::Gep && bi.vb().is_some() && self.s.vmap[b.ix()].is_none() && self.single(b) && self.f.block_of(b) == self.blk && disp.checked_add(bi.disp()).is_some() {
+                disp += bi.disp();
+                i = bi;
+            }
+        }
         if i.vb().is_none() {
             // A place in the frame: made again wherever it is needed, never kept in memory.
             if let Some(at) = self.in_frame(v) {
@@ -562,6 +571,18 @@ impl Isel<'_> {
             }
             let a = self.reg(i.va())?;
             self.emit(if disp == 0 { MInst::copy(d, a) } else { MInst::new(O::ADD, Size::Q).d(d).a(a).i(disp) });
+            return Ok(());
+        }
+        // p + (0 - n): one operation on the way from n, not two.
+        let n = self.origin(i.vb());
+        let ni = *self.f.inst(n);
+        if i.sub == 1 && ni.op == Op::Sub && ni.ty.bits() == 64 && self.f.as_iconst(ni.va()) == Some(0) && self.s.vmap[n.ix()].is_none() && self.single(n) {
+            let (a, x) = (self.reg(i.va())?, self.reg(ni.vb())?);
+            let t = if disp == 0 { d } else { self.gpr(Size::Q) };
+            self.emit(MInst::new(O::SUB, Size::Q).d(t).a(a).b(x));
+            if disp != 0 {
+                self.emit(MInst::new(O::ADD, Size::Q).d(d).a(t).i(disp));
+            }
             return Ok(());
         }
         let k = i.sub.trailing_zeros() as u8;

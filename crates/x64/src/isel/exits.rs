@@ -3,7 +3,7 @@
 use super::*;
 
 impl Isel<'_> {
-    fn within(&self, b: Block, l: u32) -> bool {
+    pub(super) fn within(&self, b: Block, l: u32) -> bool {
         let mut k = self.loops.of[b.ix()];
         while k != NONE && k != l {
             k = self.loops.loops[k as usize].parent;
@@ -61,13 +61,15 @@ impl Isel<'_> {
         Ok(Some(d))
     }
 
-    /// Going from `from` to `to`, out of the loop: if a phi there takes something that only it reads, or a counter as it was before its step, a block of its own
-    /// for this edge, where that is computed.
+    /// Going from `from` to `to`, out of the loop: if a phi there takes something that only it reads, or a counter as it was before its step, a block of
+    /// its own for this edge, where that is computed.
     pub(super) fn way_out(&mut self, from: Block, to: Block, p: f32) -> Res<Option<u32>> {
         let l = self.loops.of[from.ix()];
+        // Out of the loop, always: a rare back edge would otherwise try to compute the next turn's value from the phi it is still being given.
         if l == NONE || self.within(to, l) || self.has_x87_phi(to) || self.s.off & 32768 != 0 {
             return Ok(None);
         }
+        let rare = p < 0.1;
         let (p0, p1) = self.s.phi_at[to.ix()];
         let mut args = Vec::new();
         for k in p0..p1 {
@@ -78,7 +80,7 @@ impl Isel<'_> {
             args.push(self.f.phi_from(q, from).ok_or("x64: phi without an entry for a predecessor")?);
         }
         self.edge = true;
-        let late: Vec<bool> = args.iter().map(|&v| self.only_after(v, from)).collect();
+        let late: Vec<bool> = args.iter().map(|&v| self.only_after(v, from, rare)).collect();
         let old: Vec<bool> = args.iter().map(|&v| self.past(v).is_some()).collect();
         self.edge = false;
         if !late.iter().chain(&old).any(|&x| x) {
@@ -106,9 +108,15 @@ impl Isel<'_> {
         self.end(b, Term::Jmp, &[(self.s.mb[to.ix()], 1.0, start)]);
         Ok(Some(b))
     }
-    /// Is `v` computed in `from` for one phi after the loop and nothing else, in one instruction, from what the loop still has at the end?
-    fn only_after(&self, v: Val, from: Block) -> bool {
-        self.f.block_of(v) == from && self.once_after(v, |x| self.past(x).is_some() || self.not_yet(x, from))
+    /// Is `v` computed in `from` for one phi after the loop and nothing else, in one instruction, from what the loop still has at the end? If the way there is
+    /// `rare`, its operand may also be kept until then: one register or the other.
+    fn only_after(&self, v: Val, from: Block, rare: bool) -> bool {
+        self.f.block_of(v) == from && self.once_after(v, |x| self.past(x).is_some() || self.not_yet(x, from) || rare && self.plain(x))
+    }
+    /// An integer or a pointer in a register, and no counter.
+    fn plain(&self, x: Val) -> bool {
+        let i = self.f.inst(x);
+        (i.ty.is_ptr() || matches!(i.ty, Ty::I32 | Ty::I64)) && (i.op == Op::Param || !i.op.is_const() && !matches!(i.op, Op::Alloca | Op::Phi)) && !self.s.done[self.origin(x).ix()]
     }
     /// The same, from a block after the loop that leads to the phi.
     pub(super) fn left_behind(&self, v: Val) -> bool {
@@ -163,8 +171,11 @@ impl Isel<'_> {
         let c = if i.op == Op::Gep { i.disp() as i64 } else { self.f.as_sconst(i.vb()).unwrap() };
         let sz = wide(i.ty);
         let x = self.low_of(i.va());
-        let (next, by) = self.past(x).unwrap_or((x, 0));
-        let a = self.vreg_of(next);
+        let (a, by) = match self.past(x) {
+            Some((next, by)) => (self.vreg_of(next), by),
+            None if self.f.op(x) == Op::Phi => (self.vreg_of(x), 0),
+            None => (self.reg(x)?, 0),
+        };
         let c = c.wrapping_add(by);
         let c = if sz == Size::D { c as i32 as i64 } else { c };
         match i32::try_from(c) {

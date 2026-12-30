@@ -393,7 +393,9 @@ impl Alias {
     #[inline]
     pub fn captured_before(&self, f: &Func, root: u32, at: Val) -> bool {
         let Some(&c) = self.captured.get(root as usize) else { return true };
-        c != NONE && (c < self.ord[at.ix()] || c <= self.back[f.block_of(at).ix()])
+        // An instruction made since has no place in that order: maybe.
+        let (Some(&ord), Some(&back)) = (self.ord.get(at.ix()), self.back.get(f.block_of(at).ix())) else { return c != NONE };
+        c != NONE && (c < ord || c <= back)
     }
     /// Does it ever escape, other than by being returned?
     pub fn is_captured(&self, root: u32) -> bool {

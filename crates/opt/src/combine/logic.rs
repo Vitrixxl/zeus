@@ -320,6 +320,9 @@ impl Cx<'_> {
         if let Some(r) = self.gather(a, b, ty) {
             return Some(r);
         }
+        if let Some(r) = self.merge_by_mask(a, b, ty) {
+            return Some(r);
+        }
         if let Some(r) = self.common(Op::Or, a, b, ty) {
             return Some(r);
         }
@@ -804,7 +807,37 @@ impl Cx<'_> {
                 return Some(To::Inst(Inst::bin(Op::Or, ty, a, b).with(Fl::DISJOINT)));
             }
         }
-        self.common(Op::Xor, a, b, ty)
+        self.merge_by_mask(a, b, ty).or_else(|| self.common(Op::Xor, a, b, ty))
+    }
+
+    /// `(x & y) | (~x & z)`, the bits of `y` where `x` has ones and those of `z` elsewhere, is `((y ^ z) & x) ^ z`: three operations, not four.
+    fn merge_by_mask(&mut self, a: Val, b: Val, ty: Ty) -> R {
+        if !self.opt.last || !ty.is_int() || ty == Ty::I1 {
+            return None;
+        }
+        let (p, q) = (is_op(self.f, a, Op::And)?, is_op(self.f, b, Op::And)?);
+        if !self.once(a) || !self.once(b) {
+            return None;
+        }
+        for (p, q) in [(p, q), (q, p)] {
+            for (n, z) in [(q.va(), q.vb()), (q.vb(), q.va())] {
+                let Some(x) = as_not(self.f, n) else { continue };
+                if is_const(self.f, x) || !self.once(n) {
+                    continue;
+                }
+                let y = if p.va() == x {
+                    p.vb()
+                } else if p.vb() == x {
+                    p.va()
+                } else {
+                    continue;
+                };
+                let d = self.bin(Op::Xor, y, z);
+                let d = self.bin(Op::And, d, x);
+                return Some(To::Inst(Inst::bin(Op::Xor, ty, d, z)));
+            }
+        }
+        None
     }
 
     /// The instruction `v`; `!(x == y)`, there when `x == y` is used elsewhere, is a comparison too.

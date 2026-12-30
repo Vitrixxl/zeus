@@ -15,7 +15,9 @@ static double sq(double x) { __asm__("sqrtsd %1,%0" : "=x"(x) : "xm"(x)); return
 static long double ld(long double x) { __asm__("fsqrt" : "+t"(x)); return x; }
 static int loop(int n) { int r; __asm__("xor %0,%0\n1: add %1,%0\n dec %1\n jnz 1b" : "=&r"(r), "+r"(n) : : "cc"); return r; }
 register unsigned long rsp_ __asm__("rsp");
-int main(void) { uint32_t a, b, c, d; char v[13] = {0}; cpuid(0, &a, &b, &c, &d); memcpy(v, &b, 4); memcpy(v + 4, &d, 4); memcpy(v + 8, &c, 4); printf("%d\n", (int)strlen(v));
+int main(void);
+static int here(void) { char *p; __asm__("lea 0(%%rip), %0" : "=r"(p)); return p > (char *)main - 100000 && p < (char *)main + 100000; }
+int main(void) { printf("%d ", here()); uint32_t a, b, c, d; char v[13] = {0}; cpuid(0, &a, &b, &c, &d); memcpy(v, &b, 4); memcpy(v + 4, &d, 4); memcpy(v + 8, &c, 4); printf("%d\n", (int)strlen(v));
  uint64_t hi, lo = mul128(1ull << 63, 6, &hi); char buf[8]; cpy(buf, "abcdefg", 8); int z = 5;
  printf("%ld %d %d %u %llu %llu %d %d %s %d %d\n", asm_add(3, 4), asm_var, tramp(6), rol(0x80000001, 4), (unsigned long long)lo, (unsigned long long)hi, flag(1, 2), flag(2, 1), buf, xadd(&z, 3), z);
  printf("%.3f %.3Lf %d %d\n", sq(2), ld(3), loop(10), rsp_ != 0);

@@ -1215,13 +1215,11 @@ impl<'a> Asmr<'a> {
         let mut m = Mem::new(base, index, scale, 0).seg(seg);
         m.disp = i32::try_from(e.off).or_else(|_| if e.off as u32 as i64 == e.off { Ok(e.off as i32) } else { Err("assembly: displacement too large") })?;
         let Some(r) = e.plus else {
-            if e.minus.is_some() || rip && e.constant() != Some(0) {
+            if e.minus.is_some() {
                 return Err("assembly: address not understood".into());
             }
             if rip {
-                let l = self.new_lab(b"");
-                self.place(l)?;
-                return Err("assembly: rip-relative address without a symbol".into());
+                m.kind = MemKind::Rip;
             }
             return Ok(m);
         };

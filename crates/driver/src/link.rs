@@ -2,7 +2,7 @@
 //!
 //! That is how a language uses Zeus without knowing it: whatever emits bitcode objects (`clang -flto`, `rustc
 //! -Clinker-plugin-lto`, `ldc2 -flto=full`...) only needs its linker replaced.
-use crate::{ar, cc, elf, pipeline};
+use crate::{ar, cc, elf, jobs, pipeline, words};
 use zeus_ir::util::{Map, Set};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -521,19 +521,41 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     let mut work: Vec<usize> = (0..objects.len()).filter(|&i| live[i]).collect();
     let mut wanted: Vec<&[u8]> = line.keep.iter().map(Vec::as_slice).collect();
     wanted.sort_unstable();
+    let extra: Vec<String> = line.own.iter().filter(|o| *o != "--no-embedded").cloned().collect();
+    let reading = pipeline::Options { extra: extra.clone(), ..Default::default() };
+    let start = std::time::Instant::now();
+    let _loan = jobs::Loan;
+    // The modules of each object, read as soon as it is known to be linked: the text of their assembly may want others.
+    let mut read: Vec<Option<Vec<zeus_ir::Module>>> = objects.iter().map(|_| None).collect();
     loop {
-        for w in wanted.drain(..) {
-            if !defined.contains(w)
-                && let Some(&p) = provider.get(w)
-                && !live[p]
-            {
-                live[p] = true;
-                defined.extend(objects[p].defined.iter().map(|d| &*d.0));
-                work.push(p);
+        loop {
+            for w in wanted.drain(..) {
+                if !defined.contains(w)
+                    && let Some(&p) = provider.get(w)
+                    && !live[p]
+                {
+                    live[p] = true;
+                    defined.extend(objects[p].defined.iter().map(|d| &*d.0));
+                    work.push(p);
+                }
             }
+            let Some(i) = work.pop() else { break };
+            wanted.extend(objects[i].undefined.iter().map(|u| &**u));
         }
-        let Some(i) = work.pop() else { break };
-        wanted.extend(objects[i].undefined.iter().map(|u| &**u));
+        let new: Vec<(usize, &[u8])> = (0..objects.len()).filter(|&i| live[i] && read[i].is_none()).filter_map(|i| Some((i, objects[i].bitcode?))).collect();
+        if new.is_empty() {
+            break;
+        }
+        let files: Vec<_> = new.iter().map(|&(i, b)| (objects[i].name.as_str(), b)).collect();
+        let mut spoken = Set::default();
+        for (&(i, _), modules) in new.iter().zip(pipeline::read(&files, &reading)?) {
+            modules.iter().for_each(|m| words::of(m, &mut spoken));
+            read[i] = Some(modules);
+        }
+        // Names of the archives themselves, in a fixed order.
+        let mut more: Vec<&[u8]> = spoken.iter().filter_map(|w| Some(*provider.get_key_value(&w[..])?.0)).collect();
+        more.sort_unstable();
+        wanted.extend(more);
     }
 
     // Names something outside of the bitcode can use, and those a native object defines for good.
@@ -543,10 +565,9 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     for w in &line.wrap {
         keep.extend(["", "__wrap_", "__real_"].map(|p| format!("{p}{w}").into_bytes()));
     }
-    let mut modules = Vec::new();
     for (o, _) in objects.iter().zip(&live).filter(|x| *x.1) {
         match o.bitcode {
-            Some(b) => modules.push((o.name.as_str(), b)),
+            Some(_) => {}
             None => {
                 keep.extend(o.undefined.iter().map(|u| u.to_vec()));
                 native.extend(o.defined.iter().filter(|d| !d.1).map(|d| d.0.to_vec()));
@@ -581,7 +602,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
                 o.bitcode.is_some() || !o.in_archive && file.starts_with("crt") || file.starts_with("libgcc")
             }),
         wrap: line.wrap.clone(),
-        extra: line.own.iter().filter(|o| *o != "--no-embedded").cloned().collect(),
+        extra,
         ..Default::default()
     };
     let exported = |name: &[u8]| match &line.globals {
@@ -590,7 +611,8 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     };
     let visible = |name: &[u8]| line.relocatable || keep.contains(name) || exported(name);
     let seen = pipeline::Seen { visible: &visible, native: &|name| native.contains(name), shared: &|name| in_shared.contains(name) };
-    let object = pipeline::whole_program(&modules, &options, &seen)?;
+    let modules = read.into_iter().flatten().flatten().collect();
+    let object = pipeline::compile(modules, start, &options, &seen)?;
 
     // Same command line, with our object in place of the first bitcode and archives rid of theirs.
     let dir = Temp::new(&line.output)?;
@@ -631,14 +653,19 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     status(linker)
 }
 
-/// A directory next to the output, removed at the end.
+/// A directory next to the output, or where temporary files go, removed at the end.
 struct Temp(PathBuf);
 
 impl Temp {
     fn new(output: &Path) -> Result<Temp, String> {
         let mut name = output.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".zeus-{}", std::process::id()));
-        let dir = output.with_file_name(name);
+        let dir = output.with_file_name(&name);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return Ok(Temp(dir));
+        }
+        // `-o /dev/null`, as configure scripts do.
+        let dir = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Temp(dir))
     }

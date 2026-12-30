@@ -4,6 +4,7 @@ pub mod automaton;
 pub mod bits;
 mod borrow;
 mod lanes;
+mod chains;
 mod leaves;
 pub mod clean;
 pub mod combine;
@@ -63,6 +64,7 @@ pub struct Opt {
     sink: sink::Sink,
     merge: merge::Merge,
     linear: linear::Linear,
+    chains: chains::Chains,
     automaton: automaton::Automaton,
     uses: Vec<u32>,
     stack: Vec<Val>,
@@ -169,6 +171,7 @@ impl Opt {
         }
         if last {
             self.step("lanes", ctx, f, |_, f| lanes::run(f));
+            self.step("chains", ctx, f, |o, f| o.chains.run(f));
         }
         self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
         self.step("clean", ctx, f, |o, f| o.clean.run(f));

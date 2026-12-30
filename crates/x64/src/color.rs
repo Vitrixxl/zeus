@@ -123,6 +123,20 @@ impl Color {
                         link(p, 2 * to.first, a, 2 * bl.end - 1, bl.freq * e.prob);
                     }
                 }
+                // before = now; now = next: with `next` where `before` goes, that would be a swap.
+                let phis = &m.phis[to.phis.0 as usize..to.phis.1 as usize];
+                for (&before, &now) in phis.iter().zip(edge_args(m, e)) {
+                    if before != now
+                        && now.is_v()
+                        && l.def_block[now.v()] == e.to
+                        && let Some(k) = phis.iter().position(|&p| p == now)
+                        && let next = edge_args(m, e)[k]
+                        && next != now
+                        && next != before
+                    {
+                        link(before, 2 * to.first, next, 2 * bl.end - 1, -bl.freq * e.prob);
+                    }
+                }
             }
             for n in bl.first..bl.end {
                 let i = &m.insts[n as usize];

@@ -308,3 +308,9 @@ into the loop itself. `Shared::cg.again` (a call between a block and a jump back
 **Lanes of a vector just loaded** (`opt/lanes.rs`): integers and pointers taken from it in the same block are loads of their own. CPython's `sor`: two pointers pushed one by one, read together, 13 cycles
 of waiting each time: -4 %. `ld_blocks.store_forward` counts these.
 **Who loses, optimizer or x64?** `target/loops/who.sh` in the working folder: `llc` behind our IR next to clang and Zeus. CPython's interpreter loop: 7 to 12 % lost in x64 in some benchmarks.
+
+**Hashes: what is ready is added first** (`opt/chains.rs`, 2026-12-30, 04:10). A sum of four terms or more, or of exclusive ors, is redone when its last term arrives late: `((k + x) + h) + rot(e)`. The
+number of operations is the same, what the next round waits for is not. OpenSSL's MD5, cycles per byte: 6.28 to 5.04 (clang 6.04); ms-security-sha 1.17 to 1.45 times clang, ms-enc-md5 1.15 to 1.25,
+rijndael 0.97 to 1.03. rs-sha2 lost 3 %, not explained (`llvm-mca` promises a gain). `(x & y) ^ (~x & z)` is `((y ^ z) & x) ^ z` (`logic.rs::merge_by_mask`): SHA-512 5.25 to 4.94 (clang 5.02).
+Tried: `Maj(a, b, c) = ((a ^ b) & (b ^ c)) ^ b`, which has an operation less per round: nothing gained, too many values alive. Left out.
+OpenSSL without assembly, clang / `llc` on our IR / Zeus, cycles per byte: chacha20 4.81 / 5.01 / 5.89, SHA-3 6.57 / 6.54 / 7.07: registers, in x64.

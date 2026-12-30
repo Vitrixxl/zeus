@@ -7,6 +7,7 @@ mod jobs;
 mod link;
 mod pipeline;
 mod profdata;
+mod words;
 
 use pipeline::{Emit, Options, Seen};
 use std::path::PathBuf;

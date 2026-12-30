@@ -95,6 +95,9 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     let l = &mut s.live;
     l.compute_rpo(m);
     l.compute_sets(m);
+    if s.isel.off & 1 << 17 == 0 {
+        s.steps.rebase(m, l);
+    }
     s.steps.run(m, l);
     let mut reserved: Mask = 1 << 4;
     if m.frame_pointer || m.dynamic {

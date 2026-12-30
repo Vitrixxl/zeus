@@ -117,6 +117,8 @@ pub enum MemKind {
     Name,
     NameGot,
     NameAbs,
+    /// `disp(%rip)`: so many bytes after this instruction. Only from assembly.
+    Rip,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
@@ -596,6 +598,10 @@ impl Asm {
                     _ => RelKind::GotPcRel,
                 };
                 (kind, if m.kind == Got { sym } else { RelTarget::Name(m.sym) })
+            }
+            Rip => {
+                self.u8(reg | 5);
+                return self.u32(m.disp as u32);
             }
             Label => {
                 self.u8(reg | 5);

@@ -62,16 +62,21 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, cg: &CallGraph) -> bool {
         let small = s.size <= opts.inline_limit && !noinline;
         (!small && s.size < LARGEST && (s.never.is_none() || s.never == Some(NOINLINE)) && s.useful.constant != 0).then_some(s)
     });
+    let sigs: Vec<SigId> = m.funcs.iter().map(|f| f.sig).collect();
     let sites: Vec<Vec<(u32, Val, Key, f32)>> = par::map(&mut m.funcs, opts.threads, |f| f.insts.len(), |k, f, _: &mut ()| {
         let mut out = Vec::new();
         let mut freq: Option<Freq> = None;
         for s in cg.sites[k].iter().filter(|s| summaries[s.callee as usize].is_some()) {
             let mut key: Key = Vec::new();
+            let callee = ctx.get_sig(sigs[s.callee as usize]);
             for (n, &a) in f.args(s.call).iter().enumerate().take(64) {
                 let i = f.inst(a);
                 match i.op {
                     Op::IConst => key.push((n as u32, KnownKey::Int(i.imm()))),
-                    Op::SymAddr => key.push((n as u32, KnownKey::Addr(i.a, i.sym_off()))),
+                    // (A structure given by value is a copy: the parameter is not that address.)
+                    Op::SymAddr if ![ctx.get_sig(SigId(f.inst(s.call).c)), callee].iter().any(|g| g.attr(n).attrs.has(ParamAttr::BYVAL)) => {
+                        key.push((n as u32, KnownKey::Addr(i.a, i.sym_off())))
+                    }
                     _ => {}
                 }
             }

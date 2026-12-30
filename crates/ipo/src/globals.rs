@@ -274,8 +274,8 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, touched: &mut [bool]) -> 
             any = true;
             continue;
         }
-        if let Some(parts) = pieces(uses, size) {
-            let new = split(ctx, sym, size, &parts);
+        if let Some(parts) = pieces(uses, size, s.align, ctx.init_relocs(sym)) {
+            let new = split(ctx, sym, &parts);
             actions[i] = Some(Action::Split(new));
             any = true;
             continue;
@@ -390,49 +390,51 @@ fn initial(ctx: &Ctx, s: Sym, (from, to): (u64, u64)) -> Option<Stored> {
     Some(Stored::Bits(u64::from_le_bytes(w)))
 }
 
-/// Groups of bytes that no access has in common with another group, when there are several.
-fn pieces(uses: &[Use], size: u64) -> Option<Vec<(u64, u64)>> {
+/// Groups of bytes that no access has in common with another group, when there are several. Each starts where what its accesses count on, an address
+/// that is a multiple of 16, still holds once it is a variable of its own.
+fn pieces(uses: &[Use], size: u64, align: u8, relocs: &[DataReloc]) -> Option<Vec<(u64, u64)>> {
     if size > 4096 || uses.len() > 4096 {
         return None;
     }
-    let mut r: Vec<(u64, u64)> = Vec::with_capacity(uses.len());
+    // Start, end, alignment, does something look at it?
+    let mut r: Vec<(u64, u64, u8, bool)> = Vec::with_capacity(uses.len());
     for u in uses {
         if u.how == How::Address || !u.direct {
             return None;
         }
         let x = u.range.filter(|x| x.0 < x.1 && x.1 <= size)?;
-        r.push(x);
+        // What a function does with an address given to it is not known here.
+        r.push((x.0, x.1, if matches!(u.how, How::Read | How::Write) { u.align.min(align) } else { align }, true));
     }
+    // A relocation cannot be cut.
+    r.extend(relocs.iter().map(|r| (r.at, (r.at + 8).min(size), 0, false)));
     r.sort_unstable();
-    let mut out: Vec<(u64, u64)> = Vec::new();
-    for x in r {
-        match out.last_mut() {
-            Some(l) if x.0 < l.1 => l.1 = l.1.max(x.1),
-            _ => out.push(x),
+    let mut out: Vec<(u64, u64, u8, bool)> = Vec::new();
+    for mut x in r {
+        // The piece it falls in may have to start earlier, and meet the one before.
+        loop {
+            x.0 &= !((1 << x.2) - 1);
+            match out.last() {
+                Some(l) if x.0 < l.1 => {
+                    let l = out.pop().unwrap();
+                    x = (l.0.min(x.0), l.1.max(x.1), l.2.max(x.2), l.3 | x.3);
+                }
+                _ => break,
+            }
         }
+        out.push(x);
     }
-    (out.len() > 1 || out[0].1 - out[0].0 < size).then_some(out)
+    out.retain(|x| x.3);
+    (out.len() > 1 || out[0].1 - out[0].0 < size).then(|| out.iter().map(|x| (x.0, x.1)).collect())
 }
 
 /// Makes a variable for each piece.
-fn split(ctx: &mut Ctx, s: Sym, size: u64, parts: &[(u64, u64)]) -> Vec<(u64, u64, Sym)> {
+fn split(ctx: &mut Ctx, s: Sym, parts: &[(u64, u64)]) -> Vec<(u64, u64, Sym)> {
     let old = ctx.sym(s).clone();
     let SymKind::Data { init, .. } = old.kind else { unreachable!() };
-    // A relocation cannot be cut: the pieces that share one stay together.
     let relocs: Vec<DataReloc> = ctx.init_relocs(s).to_vec();
-    let mut merged: Vec<(u64, u64)> = Vec::new();
-    for &p in parts {
-        let cut = |at: u64| relocs.iter().any(|r| r.at < at && at < r.at + 8);
-        match merged.last_mut() {
-            Some(l) if cut(p.0) && relocs.iter().any(|r| r.at < l.1 && p.0 < r.at + 8) => l.1 = p.1,
-            _ => merged.push(p),
-        }
-    }
     let mut out = Vec::new();
-    for (k, &(a, b)) in merged.iter().enumerate() {
-        // A relocation that sticks out of its piece needs its whole field.
-        let b = relocs.iter().filter(|r| r.at < b && b < r.at + 8).fold(b, |b, r| b.max(r.at + 8)).min(size);
-        let a = relocs.iter().filter(|r| r.at < a && a < r.at + 8).fold(a, |a, r| a.min(r.at));
+    for (k, &(a, b)) in parts.iter().enumerate() {
         let mut name = ctx.bytes(old.name).to_vec();
         name.extend_from_slice(format!(".{k}").as_bytes());
         let init = match init {

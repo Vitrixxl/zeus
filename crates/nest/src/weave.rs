@@ -674,6 +674,11 @@ impl Weave<'_> {
                         let v = self.read(id, own, vector, (l, width));
                         self.g.define(id, own, vector, v);
                     }
+                } else if vf > 1 && !vector && n.vary >> self.g.vloop & 1 != 0 {
+                    // One place for all the lanes: what the last one writes stays.
+                    for i in if n.pred == NOR { vf - 1 } else { 0 }..vf {
+                        self.write(id, self.g.lane(c, i), false);
+                    }
                 } else {
                     self.write(id, c, vector);
                 }

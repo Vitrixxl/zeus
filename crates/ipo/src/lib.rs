@@ -1,4 +1,5 @@
 //! Everything that looks at more than one function. See `docs/notes/ipo.md`.
+mod always;
 pub mod args;
 pub mod attrs;
 mod bottom;
@@ -21,6 +22,7 @@ mod summary;
 #[cfg(test)]
 mod tests;
 
+pub use always::inline_always;
 pub use bottom::{InlineStats, bottom_up, inline_only};
 pub use calls::{CallGraph, Site, refresh};
 pub use copy::compact;
