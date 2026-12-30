@@ -1,17 +1,18 @@
 //! Flags that are there already: before registers are chosen, drops the comparisons whose answer an instruction above has left in
 //! the flags, then does in memory the `load; operation; store` that only the comparison kept apart (`if (--p->count <= 0)`).
 //! Virtual registers have one definition: two instructions that read the same ones read the same values.
+use crate::carry::is_lea;
 use crate::live::{each_def, each_use};
 use crate::mir::*;
 use zeus_obj::{Cc, Size};
 
-const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 #[derive(Default)]
 pub struct Reuse {
     /// Readers of each vreg not met yet, and the instruction of the current block that defines it.
-    left: Vec<u32>,
-    def: Vec<u32>,
+    pub(crate) left: Vec<u32>,
+    pub(crate) def: Vec<u32>,
 }
 
 /// What a comparison asks, in terms of the flags left by an instruction above.
@@ -66,7 +67,7 @@ impl Same {
 }
 
 /// Reads memory, writes it, or may do anything.
-fn touches(i: &MInst) -> bool {
+pub(crate) fn touches(i: &MInst) -> bool {
     let f = i.op.flags();
     f.any(OFl::STORES | OFl::IMPL | OFl::END) || i.has(MFl::MEM) && !f.has(OFl::LEA) || matches!(i.op, O::RELOAD | O::X87LD | O::X87OP)
 }
@@ -124,6 +125,7 @@ impl Reuse {
     pub fn run(&mut self, m: &mut MFunc) {
         // Most functions have nothing here: the counts are only made when they are needed.
         let mut counted = false;
+        self.carries(m, &mut counted);
         for b in 0..m.blocks.len() {
             let bl = m.blocks[b];
             // The last instruction that set the flags.
@@ -133,15 +135,34 @@ impl Reuse {
                 if !i.op.flags().has(OFl::SETS) {
                     continue;
                 }
-                if last != NONE
-                    && let Some(how) = answers(&m.insts[last as usize], &i)
-                {
-                    if !counted {
-                        self.count(m);
-                        counted = true;
+                if last != NONE && matches!(i.op, O::CMP | O::TEST) || last != NONE && answers(&m.insts[last as usize], &i).is_some() {
+                    // The closest one that answers, past the additions that can do without flags; farther if it saves a register too.
+                    let far = if self.wants_carry(m, bl.end, n) { 24 } else { 0 };
+                    let mut met = 0;
+                    let mut found = None;
+                    for p in (bl.first..=last).rev() {
+                        let q = &m.insts[p as usize];
+                        if !q.op.flags().has(OFl::SETS) {
+                            continue;
+                        }
+                        if let Some(how) = answers(q, &i) {
+                            found = Some((p, how));
+                            break;
+                        }
+                        met += !is_lea(q) as u32;
+                        if met > 0 && n - p > far || n - p > 40 {
+                            break;
+                        }
                     }
-                    if self.drop(m, b, last, n, how) {
-                        continue;
+                    if let Some((p, how)) = found {
+                        if !counted {
+                            self.count(m);
+                            counted = true;
+                        }
+                        if let Some(p) = self.drop(m, b, p, n, how) {
+                            last = p;
+                            continue;
+                        }
                     }
                 }
                 last = n;
@@ -149,7 +170,7 @@ impl Reuse {
         }
     }
 
-    fn count(&mut self, m: &MFunc) {
+    pub(crate) fn count(&mut self, m: &MFunc) {
         self.left.clear();
         self.left.resize(m.vregs.len(), 0);
         self.def.clear();
@@ -168,6 +189,45 @@ impl Reuse {
             }
         }
     }
+    /// Exchanges the operands of the comparison `p`, whose readers are all before `n` and only ask a question of it.
+    fn turn_around(&mut self, m: &mut MFunc, p: u32, n: u32) -> bool {
+        let i = m.insts[p as usize];
+        if i.op != O::CMP || i.has(MFl::MEM) || i.has(MFl::IMM) {
+            return false;
+        }
+        let mut readers = Vec::new();
+        for k in p + 1..n {
+            let q = &m.insts[k as usize];
+            if q.op.flags().has(OFl::READS) {
+                if !matches!(q.op, O::CMOV | O::SETCC | O::SETCCM) || Same::Swapped.cond(q.cond()).is_none() {
+                    return false;
+                }
+                readers.push(k);
+            }
+            if q.op.flags().has(OFl::SETS) && !is_lea(q) {
+                return false;
+            }
+        }
+        for k in readers {
+            let q = &mut m.insts[k as usize];
+            *q = q.cc(Same::Swapped.cond(q.cond()).unwrap());
+        }
+        let x = &mut m.insts[p as usize];
+        (x.a, x.b) = (i.b, i.a);
+        true
+    }
+    /// Is the carry of the comparison `n` added to something?
+    fn wants_carry(&self, m: &MFunc, end: u32, n: u32) -> bool {
+        for i in &m.insts[n as usize + 1..end as usize] {
+            if matches!(i.op, O::ADC | O::SBB) {
+                return true;
+            }
+            if i.op.flags().has(OFl::SETS) {
+                return false;
+            }
+        }
+        false
+    }
     /// Readers of `r` from `from` to the instruction before `to`.
     fn readers(&self, m: &MFunc, r: R, from: u32, to: u32) -> u32 {
         let mut n = 0;
@@ -177,18 +237,32 @@ impl Reuse {
         n
     }
 
-    /// Removes the comparison `n`, whose answer is in the flags of `last`. False if someone wants something else from it, or if
-    /// nothing would be gained.
-    fn drop(&mut self, m: &mut MFunc, b: usize, last: u32, n: u32, how: Same) -> bool {
+    /// Removes the comparison `n`, whose answer is in the flags of `last`; returns where `last` is now. None if someone wants something
+    /// else from it, or if nothing would be gained.
+    fn drop(&mut self, m: &mut MFunc, b: usize, last: u32, n: u32, how: Same) -> Option<u32> {
         let bl = m.blocks[b];
+        let mut how = how;
+        if how == Same::Swapped && self.wants_carry(m, bl.end, n) && self.turn_around(m, last, n) {
+            how = Same::All;
+        }
         // Who reads the flags of the comparison?
         let mut end = n + 1;
         let mut sets = false;
         while end < bl.end && !sets {
             let i = &m.insts[end as usize];
             let f = i.op.flags();
-            if f.has(OFl::READS) && (!matches!(i.op, O::CMOV | O::SETCC | O::SETCCM) || how.cond(i.cond()).is_none()) {
-                return false;
+            let kept = match i.op {
+                O::CMOV | O::SETCC | O::SETCCM => how.cond(i.cond()).is_some(),
+                // The carry as it is, or its opposite if a constant can make up for it.
+                O::ADC | O::SBB => match how.cond(Cc::B) {
+                    Some(Cc::B) => true,
+                    Some(Cc::Ae) => i.has(MFl::IMM) && !i.has(MFl::FLAGS),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if f.has(OFl::READS) && !kept {
+                return None;
             }
             sets = f.has(OFl::SETS);
             end += 1;
@@ -196,9 +270,9 @@ impl Reuse {
         let term = match bl.term {
             Term::If(c) if !sets => match how.cond(c) {
                 Some(c) => Term::If(c),
-                None => return false,
+                None => return None,
             },
-            Term::IfOeq if !sets && how != Same::All => return false,
+            Term::IfOeq if !sets && how != Same::All => return None,
             t => t,
         };
         let cmp = m.insts[n as usize];
@@ -214,14 +288,22 @@ impl Reuse {
             };
             let dies = dies(i.a) || i.op == O::ADD && dies(i.b);
             if !dies {
-                return false;
+                return None;
             }
         }
+        // (Nothing to move when `last` really is the last.)
+        let last = self.clear(m, bl.first, last, n)?;
         each_use(m, &cmp, |r| self.left[r.v()] -= 1);
         m.insts[n as usize] = MInst::new(O::NOP, Size::D);
         for k in n + 1..end {
             let i = &mut m.insts[k as usize];
-            if i.op.flags().has(OFl::READS) {
+            if matches!(i.op, O::ADC | O::SBB) {
+                if how.cond(Cc::B) == Some(Cc::Ae) {
+                    // a + k + !c = a - !k - c, and the reverse.
+                    i.op = if i.op == O::ADC { O::SBB } else { O::ADC };
+                    i.imm = !i.imm;
+                }
+            } else if i.op.flags().has(OFl::READS) {
                 *i = i.cc(how.cond(i.cond()).unwrap());
             }
         }
@@ -234,14 +316,14 @@ impl Reuse {
                 let op = match i.op {
                     O::AND => O::TEST,
                     O::SUB => O::CMP,
-                    _ => return true,
+                    _ => return Some(last),
                 };
                 let x = &mut m.insts[last as usize];
                 (x.op, x.d) = (op, R::NONE);
                 x.fl = MFl(x.fl.0 & !MFl::FLAGS.0);
             }
         }
-        true
+        Some(last)
     }
 
     /// `x = load p; y = x op z; store p, y`, the operation being at `at` and the store before `end`, in one instruction if nobody else

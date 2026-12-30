@@ -39,8 +39,17 @@ impl Isel<'_> {
                     return Ok(());
                 }
                 let p = self.freq.prob(&self.s.cfg, b, 0);
-                let (ya, na) = (self.phi_args(b, yes)?, self.phi_args(b, no)?);
-                self.cond_br(i.va(), (self.s.mb[yes.ix()], p, ya), (self.s.mb[no.ix()], 1.0 - p, na), 0)?;
+                let mut way = |this: &mut Self, to: Block, p: f32| -> Res<(u32, f32, u32)> {
+                    Ok(match this.way_out(b, to, p)? {
+                        Some(x) => (x, p, 0),
+                        None => {
+                            let args = this.phi_args(b, to)?;
+                            (this.s.mb[to.ix()], p, args)
+                        }
+                    })
+                };
+                let (y, n) = (way(self, yes, p)?, way(self, no, 1.0 - p)?);
+                self.cond_br(i.va(), y, n, 0)?;
             }
             Op::Switch => self.switch(t)?,
             Op::IndirectBr => self.indirect_br(&i)?,
@@ -610,8 +619,19 @@ impl Isel<'_> {
                 }
                 let id = self.m.tables.len() as u32;
                 let n = self.symref(MemKind::Table, id);
-                let (t, u, v) = (self.gpr(Size::Q), self.gpr(Size::Q), self.gpr(Size::Q));
-                self.emit(MInst::new(O::LEA, Size::Q).d(t).mem(Addr::sym(n, 0)));
+                let place = |this: &mut Self| {
+                    let t = this.gpr(Size::Q);
+                    let i = MInst::new(O::LEA, Size::Q).d(t).mem(Addr::sym(n, 0));
+                    this.remat(t, i);
+                    this.emit(i);
+                    Ok(t)
+                };
+                // The dispatch of an interpreter, once a turn: the address of the table stays in a register if one is free. (Not that of a table that few turns
+                // read: it would be in the way of the others.)
+                let l = self.loops.of[self.blk.ix()];
+                let always = l != NONE && self.freq.of(self.blk) >= 0.5 * self.freq.of(self.loops.loops[l as usize].header);
+                let t = if always { self.hoist((n, NONE - 2), place)? } else { place(self)? };
+                let (u, v) = (self.gpr(Size::Q), self.gpr(Size::Q));
                 self.emit(MInst::new(O::MOVSX, Size::D).d(u).mem(Addr { base: t, idx: d, scale: 2, disp: 0 }).sz2(Size::Q));
                 self.emit(MInst::new(O::ADD, Size::Q).d(v).a(u).b(t));
                 self.emit(MInst::new(O::JMPR, Size::Q).a(v));

@@ -43,6 +43,7 @@ libc). Until it ran, or in freestanding code that runs no constructors, the base
   distance are parts of wide integers (`Every`; only if everything between them can be read: `Slp::readable`).
   A common factor leaves integer sums first (`Slp::factor`). Since the night of 2026-12-30 also from vectors written lane by lane (`Slp::inserts`: clang passes two floats as
   `<2 x float>`), and sums of 16-bit products are made by `pmaddwd` (`Slp::dots`; in 64 bits, the opposite of what it gives is widened: two products can make 2^31).
+  The vectors of one sum are added together, the widest folded in two until they meet the others, and across once at the end.
 - AVX2 copies chosen at run time. Each one must save something that can be seen (`version::Weights`: block frequencies, planned costs), and the first version of a loop that has
   one is on an unlikely path: no jam, no unrolling. On the bench 5 000 copies became 4 500, code 1.088 to 1.053 times clang's (geometric mean of 341 programs; without any
   copy it would be 0.91). Only 500 copies take more than 0.1 % of the time of their program, but no rule tells them from the others beforehand. Tried and too strict: 2 % of the function

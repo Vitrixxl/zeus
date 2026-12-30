@@ -384,10 +384,11 @@ class Straight:
                 # A sum of products of 16-bit numbers, in 32 or 64 bits, in some order.
                 (x, _), (y, _), m = r.choice(shorts), r.choice(shorts), r.choice([8, 8, 9, 16, 12])
                 i, j, d, w = r.randint(0, 7), r.randint(0, 7), r.choice([1, 1, -1, 2]), r.choice(["i64", "i64", "u32"])
+                again = [f"({w}){r.choice([f'{x}[{i + l}]', f'{y}[{(j + l * d) % 24}]'])}" for l in range(m) if r.random() < 0.15]
                 part = [f"({w})({' * '.join(r.sample([f'{x}[{i + l}]', f'{y}[{(j + l * d) % 24}]'], 2))})" for l in range(m)]
                 if r.random() < 0.3:
                     r.shuffle(part)
-                body.append(f"{w} t{n} = " + " + ".join(part + [f"({w})n"] * r.randint(0, 1)) + ";")
+                body.append(f"{w} t{n} = " + " + ".join(part + again + [f"({w})n"] * r.randint(0, 1)) + ";")
                 self.shared.append(f"(i32)t{n}")
                 body.append(f"mix(&t{n}, sizeof t{n});")
                 n += 1
@@ -415,6 +416,12 @@ class Straight:
                 n += lanes
                 body += [f"{ty} {names[l]} = {self.write(t, ty, l)};" for l in range(lanes)]
                 self.groups.append((names, ty))
+                if r.random() < 0.15:
+                    # Each number, and what is made of it, in one sum.
+                    total, low = f"t{n}", r.choice(["0", "0", "3", "p"])
+                    n += 1
+                    body.append(f"{ty} {total} = " + " + ".join(f"{v} + ({v} {r.choice('<><<')} ({ty}){low} ? {v} : ({ty}){low})" for v in names) + ";")
+                    self.shared.append(total)
                 if r.random() < 0.3:
                     # A sum in order; it stays so without -ffast-math.
                     total = f"t{n}"
@@ -608,13 +615,21 @@ def one(seed, keep=False):
             skipped.append(seed)
             return seed, None if not keep else "undefined behaviour: depends on where arrays are"
         sh("clang", *flags, "-O2", "-Xclang", "-disable-llvm-passes", "-emit-llvm", "-c", src, "-o", path(".bc"))
-        for opt, cpu in (("-v3", "x86-64-v3"), ("-mv", "x86-64")):
+        # The last one is the code with AVX2 copies as an old processor runs it: without the constructor nothing sets the flag, no copy is called.
+        for opt, cpu in (("-v3", "x86-64-v3"), ("-v2", "x86-64-v2"), ("-v1", "x86-64"), ("-mv", "x86-64"), ("-mv", "")):
             p = sh(NEST, opt, base + ".bc", path(".ll"))
             if p.returncode:
                 e = p.stderr.decode(errors="replace")
                 i = e.find("panicked")
                 bad = f"{opt}: {e[i:i + 300]}"
                 return seed, bad
+            if not cpu:
+                opt, cpu = "-mv, old processor", "x86-64"
+                text = open(base + ".ll").read()
+                rest = "".join(x for x in text.splitlines(True) if not x.startswith("@llvm.global_ctors"))
+                if rest == text:
+                    continue
+                open(base + ".ll", "w").write(rest)
             p = sh("llc", "-O2", "-relocation-model=pic", "-mcpu=" + cpu, "-filetype=obj", base + ".ll", "-o", path(".o"))
             if p.returncode:
                 bad = f"{opt}: llc: {p.stderr.decode()[:300]}"
@@ -630,7 +645,7 @@ def one(seed, keep=False):
                 k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
                 bad = f"{opt}: wrong from call {k} (exit {got.returncode})"
                 # Without this crate?
-                sh(NEST, "-none", opt, base + ".bc", base + ".ll")
+                sh(NEST, "-none", opt.split(",")[0], base + ".bc", base + ".ll")
                 sh("llc", "-O2", "-relocation-model=pic", "-mcpu=" + cpu, "-filetype=obj", base + ".ll", "-o", base + ".o")
                 sh("clang", base + ".o", "-o", base + ".exe", "-lm")
                 if sh(base + ".exe").stdout != want.stdout:

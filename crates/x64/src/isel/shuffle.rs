@@ -274,8 +274,10 @@ impl Isel<'_> {
                 }
                 return true;
             }
-            if bits == 32 && ty.bits() == 128 && (sel == 1 || sel == 14) {
-                if sel == 1 { self.v3(V::Movss, d, a, b) } else { self.v3(V::Movss, d, b, a) }
+            // The first from one, the others (those that matter) from the other.
+            let all = |r: std::ops::Range<usize>, second: bool| m[r].iter().all(|&l| l == ANY || (l >= n) == second);
+            if bits == 32 && ty.bits() == 128 && (all(0..1, true) && all(1..4, false) || all(0..1, false) && all(1..4, true)) {
+                if all(0..1, true) && all(1..4, false) { self.v3(V::Movss, d, a, b) } else { self.v3(V::Movss, d, b, a) }
                 return true;
             }
         }
@@ -402,7 +404,7 @@ impl Isel<'_> {
             self.v3(V::Por, d, t, u);
             return Ok(());
         }
-        if bits == 16 && !two && self.words(ty, d, a, m) {
+        if bits == 16 && !two && self.words(ty, d, a, m) || two && bits <= 16 && self.narrow_two(ty, d, a, b, m) {
             return Ok(());
         }
         // Baseline: lane by lane through words.
@@ -457,36 +459,123 @@ impl Isel<'_> {
         self.emit(MInst::copy(d, r));
         Ok(())
     }
-    /// 16-bit lanes of one register with pshufd, pshuflw and pshufhw. False when that takes more than three.
+    /// 16-bit lanes of one register, with SSE2: pshuflw and pshufhw put words side by side that go together, pshufd moves the pairs, pshuflw and pshufhw put them
+    /// in order. Any of the five may be nothing. False when that is not enough.
     fn words(&mut self, ty: Ty, d: R, a: R, m: &[u32]) -> bool {
-        // Each half of the result must come from at most two of the four pairs.
-        let pairs = |half: &[u32]| {
-            let mut p: Vec<u32> = Vec::new();
-            for &l in half {
-                if l != ANY && !p.contains(&(l / 2)) {
-                    p.push(l / 2);
+        const SAME: [u32; 4] = [0, 1, 2, 3];
+        /// Pairs of words for one half of the result, and their order, if two are enough.
+        fn half(m: &[u32], place: &[u32; 8]) -> Option<([u32; 2], [u32; 4])> {
+            let mut p = [ANY; 2];
+            let mut o = [ANY; 4];
+            for (k, &l) in m.iter().enumerate() {
+                if l == ANY {
+                    continue;
+                }
+                let at = place[l as usize];
+                // In its place if it can be.
+                let q = [k / 2, 1 - k / 2].into_iter().find(|&q| p[q] == at / 2).or_else(|| [k / 2, 1 - k / 2].into_iter().find(|&q| p[q] == ANY))?;
+                p[q] = at / 2;
+                o[k] = 2 * q as u32 + at % 2;
+            }
+            Some((p, o))
+        }
+        let still = |o: &[u32], from: u32| o.iter().enumerate().all(|(k, &l)| l == ANY || l == from + k as u32);
+        let used = |lo: u32| m.iter().any(|&l| l != ANY && l / 4 == lo);
+        type Way = (u32, [u32; 4], [u32; 4], [u32; 4], [u32; 4], [u32; 4]);
+        let mut best: Option<Way> = None;
+        for x in 0..24u32 {
+            for y in 0..24u32 {
+                if x > 0 && !used(0) || y > 0 && !used(1) {
+                    continue;
+                }
+                let order = |mut n: u32| {
+                    let mut left = vec![0, 1, 2, 3];
+                    [6, 2, 1, 1].map(|by| {
+                        let k = n / by;
+                        n %= by;
+                        left.remove(k as usize % left.len())
+                    })
+                };
+                let (s, t) = (order(x), order(y));
+                let mut place = [0; 8];
+                for k in 0..4 {
+                    place[s[k] as usize] = k as u32;
+                    place[4 + t[k] as usize] = 4 + k as u32;
+                }
+                let (Some((p, lo)), Some((q, hi))) = (half(&m[..4], &place), half(&m[4..], &place)) else { continue };
+                let four = [p[0], p[1], q[0], q[1]];
+                let cost = [&s, &t, &four, &lo, &hi].iter().map(|o| !still(*o, 0) as u32).sum::<u32>();
+                if best.is_none_or(|b| cost < b.0) {
+                    best = Some((cost, s, t, four, lo, hi));
                 }
             }
-            p
-        };
-        let (mut p, mut q) = (pairs(&m[..4]), pairs(&m[4..]));
-        if p.len() > 2 || q.len() > 2 {
+        }
+        let Some((_, s, t, four, lo, hi)) = best else { return false };
+        let steps: Vec<(V, i32)> = [(V::Pshuflw, s), (V::Pshufhw, t), (V::Pshufd, four), (V::Pshuflw, lo), (V::Pshufhw, hi)]
+            .iter()
+            .filter(|x| x.1.iter().enumerate().any(|(k, &l)| l != ANY && l != SAME[k]))
+            .map(|x| (x.0, imm4(&x.1)))
+            .collect();
+        if steps.is_empty() {
+            self.emit(MInst::copy(d, a));
+        }
+        let mut from = a;
+        for (k, &(op, imm)) in steps.iter().enumerate() {
+            let to = if k + 1 == steps.len() { d } else { self.xmm() };
+            self.vop_imm(Shape::V2I, op, ty, to, R::NONE, from, imm);
+            from = to;
+        }
+        true
+    }
+    /// Lanes of two registers without pshufb: every other one, or each register put in order and the two merged.
+    fn narrow_two(&mut self, ty: Ty, d: R, a: R, b: R, m: &[u32]) -> bool {
+        let bits = ty.scalar().bits();
+        let (even, odd) = (fits(m, |k| 2 * k), fits(m, |k| 2 * k + 1));
+        if even || odd {
+            let wide = vt(64 / bits, Ty::int(2 * bits));
+            let t = [a, b].map(|x| {
+                let r = self.xmm();
+                if bits == 8 && even {
+                    let c = self.pool(&[0xff, 0].repeat(8));
+                    self.v3(V::Pand, r, x, Src::M(c));
+                } else if bits == 8 {
+                    self.vop_imm(Shape::ShiftI, V::PsrlwI, wide, r, x, R::NONE, 8);
+                } else {
+                    let mut x = x;
+                    if even {
+                        let l = self.xmm();
+                        self.vop_imm(Shape::ShiftI, V::PslldI, wide, l, x, R::NONE, 16);
+                        x = l;
+                    }
+                    self.vop_imm(Shape::ShiftI, V::PsradI, wide, r, x, R::NONE, 16);
+                }
+                r
+            });
+            self.v3(if bits == 8 { V::Packuswb } else { V::Packssdw }, d, t[0], t[1]);
+            return true;
+        }
+        if bits != 16 {
             return false;
         }
-        for x in [&mut p, &mut q] {
-            while x.len() < 2 {
-                let free = (0..4).find(|k| !x.contains(k)).unwrap();
-                x.push(free);
+        let (t, u) = (self.xmm(), self.xmm());
+        let n = self.s.seq.len();
+        for (r, x, from) in [(t, a, 0), (u, b, 8)] {
+            let one: Vec<u32> = m.iter().map(|&l| if l != ANY && l / 8 == from / 8 { l - from } else { ANY }).collect();
+            if fits(&one, |k| k) {
+                self.emit(MInst::copy(r, x));
+            } else if !self.one_step(ty, r, x, x, false, &one) && !self.words(ty, r, x, &one) {
+                self.s.seq.truncate(n);
+                return false;
             }
         }
-        let place = |p: &[u32], l: u32| if l == ANY { ANY } else { 2 * p.iter().position(|&x| x == l / 2).unwrap() as u32 + l % 2 };
-        let (t, u) = (self.xmm(), self.xmm());
-        let four = [p[0], p[1], q[0], q[1]];
-        self.vop_imm(Shape::V2I, V::Pshufd, ty, t, R::NONE, a, imm4(&four));
-        let lo: Vec<u32> = m[..4].iter().map(|&l| place(&p, l)).collect();
-        let hi: Vec<u32> = m[4..].iter().map(|&l| place(&q, l)).collect();
-        self.vop_imm(Shape::V2I, V::Pshuflw, ty, u, R::NONE, t, imm4(&lo));
-        self.vop_imm(Shape::V2I, V::Pshufhw, ty, d, R::NONE, u, imm4(&hi));
+        let keep: Vec<u8> = m.iter().flat_map(|&l| if l != ANY && l < 8 { [0xff; 2] } else { [0; 2] }).collect();
+        let c = self.pool(&keep);
+        let (k, x, y) = (self.xmm(), self.xmm(), self.xmm());
+        let l = self.load_xmm(vt(2, Ty::F64), c);
+        self.emit(MInst::copy(k, l));
+        self.v3(V::Pand, x, t, k);
+        self.v3(V::Pandn, y, k, u);
+        self.v3(V::Por, d, x, y);
         true
     }
     /// The control of a pshufb, in memory or (in a loop) in a register.

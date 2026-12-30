@@ -104,3 +104,7 @@ cargo test -p zeus-opt             # ZEUS_CHECK=25 ZEUS_SEED=n for more random e
 count.py -g 2 lz4 zlib sqlite      # instructions against LLVM; by_function.py lz4 F2 Z2 then says where
 bench/zeus-gate target/opt/fast/zeus ; bench/zeus-check --suite c-testsuite,torture,ll
 ```
+
+**Switches that choose a field** (`flow.rs`, 2026-12-30): three ways or more that each only read a field of the same object, then meet (`share_load`): the offset is chosen, and read once. The blocks are
+then empty, and the switch becomes a table, or a number that holds all the answers when they are small (`bitmap(.., packed)`, at the last run only: earlier it would hide constants from jump threading).
+Other switches may lead to the same blocks. A switch on `undef` goes to its first case. ms-perimeter 0.87 to 0.94: 2.0 M mispredictions to 0.5.

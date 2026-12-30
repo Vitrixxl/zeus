@@ -3,6 +3,7 @@
 //! `isel` turns SSA into machine IR (`mir`) on virtual registers, `layout` orders the blocks, `reuse` drops comparisons whose answer is
 //! in the flags already, `chain` orders sums, `live` computes live ranges, `spill` brings the register pressure under what the processor has, `color` chooses registers, `finish` adds the copies that are left and
 //! `emit` lays out the frame and encodes.
+mod carry;
 mod chain;
 mod check;
 mod color;
@@ -16,6 +17,7 @@ mod mir;
 mod peep;
 mod reuse;
 mod spill;
+mod steps;
 mod wrap;
 
 use mir::Mask;
@@ -30,6 +32,7 @@ pub struct Scratch {
     layout: layout::Layout,
     reuse: reuse::Reuse,
     chain: chain::Chain,
+    steps: steps::Steps,
     live: live::Live,
     spill: spill::Spill,
     color: color::Color,
@@ -92,6 +95,7 @@ fn go(ctx: &Ctx, f: &Func, target: &Target, s: &mut Scratch) -> Result<Code, Str
     let l = &mut s.live;
     l.compute_rpo(m);
     l.compute_sets(m);
+    s.steps.run(m, l);
     let mut reserved: Mask = 1 << 4;
     if m.frame_pointer || m.dynamic {
         reserved |= 1 << 5;

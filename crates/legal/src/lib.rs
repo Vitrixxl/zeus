@@ -3,9 +3,13 @@
 //! A value of an illegal type becomes a list of pieces of legal types. Blocks are visited in reverse postorder, so that the
 //! pieces of an operand are there before its uses; phis get their inputs at the end.
 mod call;
+mod carry;
+mod copies;
 mod emit;
 mod float;
+mod halves;
 mod int;
+mod jumps;
 mod mask;
 mod math;
 mod mem;
@@ -13,6 +17,7 @@ pub mod needs;
 mod newer;
 mod rt;
 mod shape;
+mod shorts;
 mod vec;
 mod vops;
 
@@ -31,6 +36,7 @@ pub fn libcalls(ctx: &mut Ctx) {
 pub fn prepare(m: &mut Module, target: &Target) {
     rt::libcalls(&mut m.ctx);
     newer::prepare(m, target);
+    copies::prepare(m);
     rt::libcalls(&mut m.ctx);
 }
 
@@ -38,8 +44,9 @@ pub fn prepare(m: &mut Module, target: &Target) {
 pub fn run(ctx: &Ctx, f: &mut Func, target: &Target) -> Res<bool> {
     let caps = Caps::new(target.feat | ctx.sym(f.sym).feat);
     let sig = legal_sig(ctx, f.sig, caps)?;
-    if sig == f.sig && !needs::any(ctx, f, caps) && !newer::any(ctx, f, caps) {
-        return Ok(false);
+    let halved = halves::run(f);
+    if sig == f.sig && !needs::any(ctx, f, caps) && !newer::any(ctx, f, caps) && !carry::any(f) && !jumps::any(f) && !shorts::any(f, caps) {
+        return Ok(halved);
     }
     let mut l = Lg {
         ctx,
@@ -50,6 +57,8 @@ pub fn run(ctx: &Ctx, f: &mut Func, target: &Target) -> Res<bool> {
         fwd: Vec::new(),
         forwarded: false,
         phis: Vec::new(),
+        stale: Vec::new(),
+        clamps: Vec::new(),
         splats: Map::default(),
         halved: (Block::NONE, Vec::new()),
         sret: Val::NONE,
@@ -83,6 +92,9 @@ pub(crate) struct Lg<'a> {
     forwarded: bool,
     /// Phis cut into pieces: the original one, still there, and the new ones.
     phis: Vec<(Val, Vec<Val>)>,
+    /// What may have no reader left.
+    stale: Vec<Val>,
+    clamps: Vec<shorts::Clamp>,
     splats: Map<(Ty, u64), Val>,
     /// Halves of 256-bit vectors taken in this block: vector, which one, the half.
     halved: (Block, Vec<(Val, u32, Val)>),
@@ -96,6 +108,10 @@ impl Lg<'_> {
     fn function(&mut self, sig: SigId) -> Res {
         // Fresh values are appended while blocks change: number the original ones first.
         let params = self.params(sig);
+        self.gather_jumps();
+        self.by_hand();
+        self.find_clamps();
+        self.long_products();
         self.parts = vec![UNSET; self.f.insts.len()];
         self.fwd = vec![Val::NONE; self.f.insts.len()];
         let count = self.f.insts.len() as u32;
@@ -127,6 +143,7 @@ impl Lg<'_> {
                 self.f.map_operands(v, |o| resolve(fwd, o));
             }
         }
+        self.sweep();
         if !self.f.counts.is_empty() {
             self.f.counts.resize(self.f.blocks.len(), 0);
         }
@@ -326,7 +343,7 @@ impl Lg<'_> {
             let fwd = &self.fwd;
             self.f.map_operands(v, |o| resolve(fwd, o));
         }
-        if self.count_bits(v) || !needs::inst(self.ctx, self.f, self.c, v, Some(&self.parts)) {
+        if self.count_bits(v) || self.short_product(v) || !needs::inst(self.ctx, self.f, self.c, v, Some(&self.parts)) {
             return Ok(());
         }
         let i = *self.f.inst(v);

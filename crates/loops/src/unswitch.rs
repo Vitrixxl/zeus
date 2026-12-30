@@ -36,23 +36,31 @@ pub(crate) fn escaping(f: &Func, an: &Analyses) -> BitSet {
     out
 }
 
-/// The same for what was made since there were `from` instructions, to replace loop `l` or in front of it. An operation made simpler may read
-/// a value of an earlier loop that nothing read out of it before: so the last loop is copied first, and the earlier ones know.
-pub(crate) fn escaping_too(f: &Func, an: &Analyses, l: u32, from: usize, out: &mut BitSet) {
+/// The same for what was made since there were `from` instructions, to replace loop `l` (of these blocks, just copied) or in front of it. An operation made
+/// simpler may read a value of an earlier loop that nothing read out of it before, or be that value: so the last loop is copied first, and the earlier ones know.
+pub(crate) fn escaping_too(f: &Func, an: &Analyses, l: u32, blocks: &[Block], copier: &Copier, from: usize, out: &mut BitSet) {
     let known = |b: Block| an.loops.of.get(b.ix()).copied().unwrap_or(NO_LOOP);
-    for v in (from..f.insts.len()).map(|n| Val(n as u32)) {
-        if f.block_of(v).is_none() {
-            continue;
-        }
-        f.each_operand(v, |o| {
-            let home = f.block_of(o);
-            if !home.is_none() && o.ix() / 64 < out.words.len() {
-                let m = known(home);
-                if m != NO_LOOP && (m == l || !an.loops.contains(m, an.header(l))) {
-                    out.add(o.ix());
-                }
+    let mut see = |o: Val| {
+        let home = f.block_of(o);
+        if !home.is_none() && o.ix() / 64 < out.words.len() {
+            let m = known(home);
+            if m != NO_LOOP && (m == l || !an.loops.contains(m, an.header(l))) {
+                out.add(o.ix());
             }
-        });
+        }
+    };
+    for v in (from..f.insts.len()).map(|n| Val(n as u32)) {
+        if !f.block_of(v).is_none() {
+            f.each_operand(v, &mut see);
+        }
+    }
+    for &b in blocks {
+        for v in f.block_insts(b) {
+            let o = copier.get(v);
+            if o != v && o.ix() < from {
+                see(o);
+            }
+        }
     }
 }
 

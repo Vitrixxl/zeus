@@ -48,6 +48,7 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
   (`Scev::share`). An index scaled by more than 8 costs what it costs, a shift or a multiplication.
 - `after_step`, last of all: `x > 1` where `x >> 1` is at hand is `(x >> 1) != 0`, the same for divisions and with signs, if the old value ends there.
 - `widen_tests` also when the counter was already wide and only the test reads its low part; a bound too long to compute again is extended as it is.
+- `unroll::cost`: a chain of products and sums with constants, low bits kept (`leaps`: congruential generators), is shared by the copies, as `opt` makes one step of several.
 - `unroll::callers`, in `Phase::Tiny`: a loop of up to 16 turns that calls what a constant table says is unrolled whole, with the loop it holds. The inliner sees direct calls.
 
 **New at 23:00** (with the agent of nest; each has its `.ll` in `tests/perf/`)

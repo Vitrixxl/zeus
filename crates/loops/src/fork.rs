@@ -139,7 +139,7 @@ impl Fork {
                 }
             }
             let new = if k == 0 { copier.blocks(f, &blocks) } else { copy_simplified(ctx, f, copier, &blocks) };
-            escaping_too(f, an, l, from, out);
+            escaping_too(f, an, l, &blocks, copier, from, out);
             let head = copier.block(h);
             if k == 0 {
                 first_header = head;

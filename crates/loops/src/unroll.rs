@@ -408,7 +408,7 @@ fn one_copy(
         copier.set(p, v);
     }
     let new = copy_simplified(ctx, f, copier, blocks);
-    escaping_too(f, an, l, from, w.out.as_mut().unwrap());
+    escaping_too(f, an, l, blocks, copier, from, w.out.as_mut().unwrap());
     join_exits(f, an, l, copier);
     w.note(f, blocks, copier);
     vals.clear();
@@ -608,6 +608,8 @@ fn peel(ctx: &Ctx, f: &mut Func, an: &Analyses, l: u32, pre: Block, k: u32, copi
 struct Cost {
     ops: u32,
     chain: u32,
+    /// The same for chains that several copies make in one step: `x * 3125 % 65536` done twice is `x * 9765625 % 65536`.
+    leap: u32,
     /// Branches that do not leave.
     inner: u32,
 }
@@ -624,6 +626,25 @@ fn latency(op: Op, ty: Ty) -> u32 {
         _ if ty.is_float() => 1,
         _ => 1,
     }
+}
+
+/// Is `next` made of `p` by products and sums with constants, keeping low bits at most? Random numbers are often made so.
+fn leaps(f: &Func, next: Val, p: Val) -> bool {
+    let mut v = next;
+    for _ in 0..6 {
+        if v == p {
+            return true;
+        }
+        let i = f.inst(v);
+        let Some(k) = i.vb().is_some().then(|| f.as_iconst(i.vb())).flatten() else { return false };
+        match i.op {
+            Op::Mul | Op::Add if i.ty.is_int() => {}
+            Op::And if k & k.wrapping_add(1) == 0 => {}
+            _ => return false,
+        }
+        v = i.va();
+    }
+    v == p
 }
 
 fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
@@ -685,7 +706,7 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
         };
     }
     // For each phi, how long after it its next value is ready. Copies share the counters: those do not count.
-    let mut chain = 0;
+    let (mut chain, mut leap) = (0, 0);
     for &p in all.iter().take_while(|&&v| f.op(v) == Op::Phi) {
         if f.block_of(p) != h {
             break;
@@ -710,9 +731,10 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
             });
             when[k] = t.map(|t| t + latency(i.op, i.ty));
         }
-        chain = chain.max(when[n].unwrap_or(0));
+        let long = when[n].unwrap_or(0);
+        if leaps(f, all[n], p) { leap = leap.max(long) } else { chain = chain.max(long) }
     }
-    Some(Cost { ops, chain, inner })
+    Some(Cost { ops, chain, leap, inner })
 }
 
 /// Is it a pointer or an index read by an address?
@@ -736,7 +758,7 @@ fn factor(c: &Cost, tests: u32, long: bool) -> u32 {
     // The jump back costs more behind another branch, even when both are predicted. Measured on Lion Cove, `if (b[i] > 0) a[n++] = b[i]` takes
     // 1.72 cycles alone, 1.22 by two and 1.03 by four; the same when the test is a coin toss, whatever the number of copies.
     let jump = if c.inner > 0 { 70 } else { 0 };
-    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 17 + (2 + tests) * 17 / u).max(c.chain * 100).max(100 / u) + jump / u;
+    let time = |u: u32| ((c.ops - tests.min(c.ops)) * 17 + (2 + tests) * 17 / u).max(c.chain * 100).max(c.leap * 100 / u).max(100 / u) + jump / u;
     let mut best = (1, time(1));
     for u in [2, 4, 8] {
         if c.ops * u > 40 {
@@ -790,15 +812,15 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         // Two turns of the copies at least, or it is the way in and the iterations left over that count.
         let turns = expected_turns(f, an, l);
         let long = max.is_some_and(|m| (64..1 << 20).contains(&m)) || turns.is_some_and(|n| n >= 64.0);
-        // Copies of a branch are learnt one by one: bubblesort was mispredicted five times more. Only where the gain is sure.
-        if c.inner > 0 && !se.trip(cx, l).exact.and_then(|e| se.as_const(e)).is_some_and(|n| n >= 64) {
-            continue;
-        }
         // A search (it only looks, and stops where the data says) often ends after a few turns, and each copy of its test is learnt apart: two
         // of them at most. The search in a B-tree node is faster with one, one that seldom finds (em3d) loses a third without the second.
         let open = an.exits(l).any(|e| !counted.iter().any(|&(b, ..)| b == e.0));
         let mut by = factor(&c, counted.len() as u32 - 1, long);
         if open && !long && by > 2 && !crate::indvars::has_effects(cx, l) {
+            by = 2;
+        }
+        // Copies of a branch are learnt one by one; but the processor guesses from the last jumps taken, and sees further back with one less every two turns.
+        if c.inner > 0 && by > 2 && !se.trip(cx, l).exact.and_then(|e| se.as_const(e)).is_some_and(|n| n >= 64) {
             by = 2;
         }
         // How many turns there are must be known before the first one: when that takes as long as a few turns, only for those that last.

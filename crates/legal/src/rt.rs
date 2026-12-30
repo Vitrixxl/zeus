@@ -195,6 +195,7 @@ fn runtime(ctx: &mut Ctx) {
     // Result types of the intrinsics that legal makes.
     ctx.types.strukt(&[Ty::I64, Ty::I64], false);
     ctx.types.strukt(&[Ty::I8, Ty::I64], false);
+    ctx.types.strukt(&[Ty::I8, Ty::I32], false);
 }
 
 fn legal_sigs(ctx: &mut Ctx) {

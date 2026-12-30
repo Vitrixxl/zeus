@@ -17,6 +17,15 @@ fn int_cc(p: IPred) -> Cc {
     }
 }
 
+/// An operation that leaves in the carry: x < n, a < b, whether a + b overflows, or a carry made above in the block.
+#[derive(Copy, Clone)]
+pub(super) enum Carry {
+    Below(Val, i32),
+    Less(Val, Val),
+    Sum(Val, Val),
+    Bit(Val),
+}
+
 impl Isel<'_> {
     /// Can the comparison `v` be done again here rather than reading its result?
     pub(super) fn redo(&self, v: Val) -> bool {
@@ -75,6 +84,10 @@ impl Isel<'_> {
     /// Flags telling whether bit `k` of `x` is set.
     pub(super) fn bit_flags(&mut self, x: Val, k: u32) -> Res<Cond> {
         let (mut x, mut k) = (self.origin(x), k);
+        if k == 0 && self.made_here(x) {
+            self.carry_in(x)?;
+            return Ok(Cond::Cc(Cc::B));
+        }
         // Where that bit comes from, through what only moves it.
         for _ in 0..8 {
             let i = *self.f.inst(x);
@@ -260,6 +273,93 @@ impl Isel<'_> {
         Ok(Cond::Cc(int_cc(p)))
     }
 
+    /// Is it the carry of an operation of this block?
+    pub(super) fn made_here(&self, c: Val) -> bool {
+        let i = self.f.inst(c);
+        i.op == Op::ExtractValue && i.b == 0 && self.f.op(i.va()) == Op::Intrin && self.is_carry_op(i.va()) && self.f.block_of(i.va()) == self.blk
+    }
+    /// How to have the carry say `c`, a comparison, or its opposite (false).
+    pub(super) fn carry_plan(&self, c: Val) -> Option<(Carry, bool)> {
+        if self.made_here(c) {
+            return Some((Carry::Bit(c), true));
+        }
+        let i = self.f.inst(c);
+        if i.op != Op::ICmp {
+            return None;
+        }
+        let (mut p, mut x, mut y) = (i.ipred(), i.va(), i.vb());
+        if self.f.op(x).is_const() && !self.f.op(y).is_const() {
+            (p, x, y) = (p.swapped(), y, x);
+        }
+        let ty = self.f.ty(x);
+        if !(ty.is_ptr() || ty.is_int() && matches!(ty.bits(), 8 | 16 | 32 | 64)) || self.f.op(x).is_const() {
+            return None;
+        }
+        if self.f.op(y) == Op::IConst || self.f.as_iconst(y).is_some() {
+            let k = self.f.as_iconst(y)?;
+            // x < n, or not.
+            let (n, is_c) = match p {
+                IPred::Ult => (k, true),
+                IPred::Uge => (k, false),
+                IPred::Ule => (k.wrapping_add(1), true),
+                IPred::Ugt => (k.wrapping_add(1), false),
+                IPred::Eq if k == 0 => (1, true),
+                IPred::Ne if k == 0 => (1, false),
+                _ => return None,
+            };
+            let n = trunc(n, ty.bits());
+            let short = sext(n, ty.bits());
+            let fits = short as i32 as i64 == short && (ty.bits() != 16 || short as i8 as i64 == short);
+            return (n != 0 && fits).then_some((Carry::Below(x, short as i32), is_c));
+        }
+        if self.f.op(y).is_const() {
+            return None;
+        }
+        // x > !y: x + y does not fit.
+        let not = |v: Val| {
+            let k = self.f.inst(v);
+            (k.op == Op::Xor && ty.is_int() && ty.bits() >= 32 && self.single(v) && self.s.vmap[v.ix()].is_none() && self.f.as_sconst(k.vb()) == Some(-1)).then(|| k.va())
+        };
+        let (a, b, is_c) = match p {
+            IPred::Ult => (x, y, true),
+            IPred::Uge => (x, y, false),
+            IPred::Ugt => (y, x, true),
+            IPred::Ule => (y, x, false),
+            _ => return None,
+        };
+        // a < b
+        Some((not(a).map_or(Carry::Less(a, b), |a| Carry::Sum(a, b)), is_c))
+    }
+    pub(super) fn carry_flags(&mut self, c: Carry) -> Res {
+        match c {
+            Carry::Below(x, n) => {
+                let sz = exact(self.f.ty(x));
+                self.cmp_imm(x, n, sz, IPred::Ult, true)?;
+            }
+            Carry::Less(a, b) => {
+                let sz = exact(self.f.ty(a));
+                if let Some(m) = self.foldable_load(b, sz.bytes()) {
+                    let a = self.reg(a)?;
+                    self.emit(MInst::new(O::CMP, sz).a(a).mem(m));
+                } else if let Some(m) = self.foldable_load(a, sz.bytes()) {
+                    let b = self.reg(b)?;
+                    self.emit(MInst::new(O::CMPM, sz).a(b).mem(m));
+                } else {
+                    let (a, b) = (self.reg(a)?, self.reg(b)?);
+                    self.emit(MInst::new(O::CMP, sz).a(a).b(b));
+                }
+            }
+            Carry::Bit(c) => self.carry_in(c)?,
+            Carry::Sum(a, b) => {
+                let sz = exact(self.f.ty(a));
+                let t = self.gpr(sz);
+                let (a, b) = (self.reg(a)?, self.src(b, sz)?);
+                self.emit(MInst::new(O::ADD, sz).d(t).a(a).src(b).fl(MFl::FLAGS));
+            }
+        }
+        Ok(())
+    }
+
     /// If `x` is made of the low 8, 16 or 32 bits of another value, by an instruction that only this needs: that value and the bits.
     fn narrow(&self, x: Val) -> Option<(Val, u32)> {
         let i = self.f.inst(x);
@@ -305,6 +405,10 @@ impl Isel<'_> {
         let ty = self.f.ty(x);
         let sz = exact(ty);
         let eq = matches!(cc, Cc::E | Cc::Ne);
+        if eq && self.made_here(o) {
+            self.carry_in(o)?;
+            return Ok(Cond::Cc(if cc == Cc::Ne { Cc::B } else { Cc::Ae }));
+        }
         // The origin may have more bits than x: only the low ones count.
         let same_width = self.f.ty(o).bits() == ty.bits();
         if i.op == Op::And && self.s.uses[o.ix()] == 1 && self.f.block_of(o) == self.blk {

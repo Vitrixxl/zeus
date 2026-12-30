@@ -58,6 +58,13 @@ impl Isel<'_> {
                         let n = self.symref(MemKind::Sym, s.0);
                         return Ok(Addr::sym(n, whole as i32));
                     }
+                    // One register for all the places of the symbol.
+                    if whole as i32 as i64 == whole {
+                        a.base = self.sym_base(s)?;
+                        a.disp = whole as i32;
+                        self.index(&mut a, index)?;
+                        return Ok(a);
+                    }
                     break;
                 }
                 Op::SymAddr => {
@@ -496,11 +503,33 @@ impl Isel<'_> {
         (b, Val::NONE, 0, off)
     }
 
+    /// Offset in the frame of an address that is an alloca, or a constant away from one.
+    pub(super) fn in_frame(&self, mut v: Val) -> Option<i32> {
+        let mut at = 0i32;
+        for _ in 0..8 {
+            v = self.origin(v);
+            let i = self.f.inst(v);
+            match i.op {
+                Op::Gep if i.vb().is_none() => at = at.checked_add(i.disp())?,
+                Op::Alloca if !i.flags.has(Fl::DYNAMIC) && i.sub <= 4 => return at.checked_add(self.s.alloca[v.ix()]),
+                _ => return None,
+            }
+            v = i.va();
+        }
+        None
+    }
     pub(super) fn gep(&mut self, v: Val) -> Res {
         let i = *self.f.inst(v);
         let d = self.vreg_of(v);
         let disp = i.disp();
         if i.vb().is_none() {
+            // A place in the frame: made again wherever it is needed, never kept in memory.
+            if let Some(at) = self.in_frame(v) {
+                let i = MInst::new(O::LEA, Size::Q).d(d).mem(Addr::base(R::FRAME, at));
+                self.remat(d, i);
+                self.emit(i);
+                return Ok(());
+            }
             let a = self.reg(i.va())?;
             self.emit(if disp == 0 { MInst::copy(d, a) } else { MInst::new(O::ADD, Size::Q).d(d).a(a).i(disp) });
             return Ok(());
@@ -922,6 +951,14 @@ impl Isel<'_> {
         }
         let name: &[u8] = if i.op == Op::MemCpy { b"memcpy" } else { b"memmove" };
         let args = [self.reg(to)?, self.reg(from)?, self.reg(len)?];
+        // Ours, when legal has added it: it changes rax and vector registers only. (A constant size that comes here is a long one.)
+        if self.f.as_iconst(len).is_none() && self.ctx.runtime.last().is_some_and(|r| r.0.0 != u32::MAX && self.ctx.name(r.0) == b"__zeus_copy")
+            && !self.f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE)
+        {
+            self.runtime(b"__zeus_copy", &args, None);
+            self.m.calls.last_mut().unwrap().clobbers = 1 | XMMS;
+            return Ok(());
+        }
         self.runtime(name, &args, None);
         Ok(())
     }

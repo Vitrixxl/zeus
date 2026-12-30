@@ -227,32 +227,37 @@ impl Lg<'_> {
             let x = self.bitcast(p[0], t);
             return vec![self.shuffle1(x, &(0..t.lanes()).map(|i| if i < n { i * ratio } else { NO }).collect::<Vec<_>>())];
         }
-        let half = Ty::int(w / 2);
-        let p = if self.c.avx2 && p.len() > 1 && self.ty(p[p.len() - 1]).bits() == 256 && p.len() % 2 == 0 {
-            p.chunks(2).map(|c| self.pack(c[0], c[1])).collect()
-        } else {
-            let p = self.halves(p);
-            let packed = p.chunks(2).map(|c| self.pack(c[0], *c.last().unwrap())).collect();
-            // Halves beyond the last lane may have come along.
-            let mut packed: Vec<Val> = packed;
-            packed.truncate((n * w / 2).div_ceil(128) as usize);
-            self.regroup(packed, half, n)
-        };
+        let p = self.narrow_with(p, n, &mut |l, a, b| l.pack(a, b));
         self.truncate(&p, n, to)
+    }
+    /// Lanes half as wide, made by `pack` from two pieces at a time.
+    pub fn narrow_with(&mut self, p: &[Val], n: u32, pack: &mut dyn FnMut(&mut Self, Val, Val) -> Val) -> Vec<Val> {
+        let w = self.ty(p[0]).scalar().bits();
+        if self.c.avx2 && p.len() > 1 && self.ty(p[p.len() - 1]).bits() == 256 && p.len() % 2 == 0 {
+            return p.chunks(2).map(|c| pack(self, c[0], c[1])).collect();
+        }
+        let p = self.halves(p);
+        let mut packed: Vec<Val> = p.chunks(2).map(|c| pack(self, c[0], *c.last().unwrap())).collect();
+        // Halves beyond the last lane may have come along.
+        packed.truncate((n * w / 2).div_ceil(128) as usize);
+        self.regroup(packed, Ty::int(w / 2), n)
     }
     /// The low halves of the lanes of `a`, then of `b`.
     fn pack(&mut self, a: Val, b: Val) -> Val {
         use Intrinsic::*;
         let t = self.ty(a);
         let w = t.scalar().bits();
-        let wide = t.bits() == 256;
         let half = Ty::vec(t.lanes() * 2, Ty::int(w / 2)).unwrap();
         if w == 64 {
             let (x, y) = (self.bitcast(a, half), self.bitcast(b, half));
             let n = half.lanes();
             return self.shuffle(x, y, half, &(0..n).map(|i| 2 * i).collect::<Vec<_>>());
         }
-        let ((za, sa), (zb, sb)) = (self.high_half(a), self.high_half(b));
+        let top = 1i64 << (w / 2);
+        let (ra, rb) = (self.lane_range(a, 5), self.lane_range(b, 5));
+        let zeros = |l: &Self, v: Val, r: (i64, i64)| r.0 >= 0 && r.1 < top || l.high_half(v).0;
+        let signs = |l: &Self, v: Val, r: (i64, i64)| r.0 >= -top / 2 && r.1 < top / 2 || l.high_half(v).1;
+        let ((za, sa), (zb, sb)) = ((zeros(self, a, ra), signs(self, a, ra)), (zeros(self, b, rb), signs(self, b, rb)));
         let unsigned = w == 16 || self.c.sse41;
         let (i, x, y) = if sa && sb {
             (if w == 16 { [X86Packsswb128, X86Packsswb256] } else { [X86Packssdw128, X86Packssdw256] }, a, b)
@@ -262,14 +267,17 @@ impl Lg<'_> {
             let y = if a == b { x } else if zb { b } else { self.and_imm(b, m) };
             (if w == 16 { [X86Packuswb128, X86Packuswb256] } else { [X86Packusdw128, X86Packusdw256] }, x, y)
         } else {
-            let signed = |l: &mut Self, v: Val| {
-                let v = l.shift(Op::Shl, v, 16);
-                l.shift(Op::AShr, v, 16)
-            };
-            let x = signed(self, a);
-            (([X86Packssdw128, X86Packssdw256]), x, if a == b { x } else { signed(self, b) })
+            let x = if sa { a } else { self.sign_from_16(a) };
+            (([X86Packssdw128, X86Packssdw256]), x, if a == b { x } else if sb { b } else { self.sign_from_16(b) })
         };
-        let r = self.intrin(i[wide as usize], half, &[x, y]);
+        self.pack_with(i, x, y)
+    }
+    /// By an instruction that packs: the lanes of `a`, then of `b`.
+    pub fn pack_with(&mut self, i: [Intrinsic; 2], a: Val, b: Val) -> Val {
+        let t = self.ty(a);
+        let half = Ty::vec(t.lanes() * 2, Ty::int(t.scalar().bits() / 2)).unwrap();
+        let wide = t.bits() == 256;
+        let r = self.intrin(i[wide as usize], half, &[a, b]);
         if !wide {
             return r;
         }
@@ -840,6 +848,9 @@ impl Lg<'_> {
         let p = if a == Ty::I1 {
             let p = self.mask_lanes(i.va(), to)?;
             if i.op == Op::ZExt { p.into_iter().map(|x| self.vshift(Op::LShr, x, to.bits() - 1)).collect() } else { p }
+        } else if let Some(&(_, x, lo, hi)) = self.clamps.iter().find(|c| c.0 == v) {
+            let p = self.get(x);
+            self.clamp_to(&p, n, to, lo, hi)
         } else if i.op == Op::Trunc {
             let p = self.get(i.va());
             self.truncate(&p, n, to)

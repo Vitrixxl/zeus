@@ -95,8 +95,9 @@ struct Slp<'a> {
     /// Nodes that are wanted for themselves before an instruction, and their vectors once the tree is written.
     roots: Option<(Vec<u32>, Val)>,
     vecs: Vec<Val>,
-    /// Values these nodes take one by one.
+    /// Values that something new will read one by one, before `wanted_at`: they stay, even when a bundle makes them.
     wanted: Set<Val>,
+    wanted_at: Val,
     /// What the lanes of an `Every` are the low bits of.
     raw: Map<u32, Val>,
     /// Operations of a reduction, replaced as a whole.
@@ -178,6 +179,7 @@ pub fn run(ctx: &Ctx, f: &mut Func, feat: Feat) -> bool {
         roots: None,
         vecs: Vec::new(),
         wanted: Set::default(),
+        wanted_at: Val::NONE,
         inner: Set::default(),
         scalars: Map::default(),
         f,
@@ -444,6 +446,7 @@ impl Slp<'_> {
             self.loose(r, &mut loose);
         }
         self.wanted = loose;
+        self.wanted_at = at;
         self.roots = Some((roots, at));
     }
 
@@ -822,7 +825,7 @@ impl Slp<'_> {
                     for &k in &group {
                         let m = *self.f.inst(*found[k].2.last().unwrap());
                         scalar += 4 + found[k].2.len() as i32 - 1;
-                        wide.extend([m.va(), m.vb()].into_iter().filter(|&w| self.users(w).all(|u| self.inner.contains(&u))));
+                        wide.extend([m.va(), m.vb()].into_iter().filter(|&w| !leaves.contains(&w) && self.users(w).all(|u| self.inner.contains(&u))));
                     }
                     self.inner.extend(wide.iter().copied());
                     let side = |j: usize| -> Vec<Val> { group.iter().map(|&k| self.f.inst(found[k].1[j]).va()).collect() };
@@ -832,8 +835,10 @@ impl Slp<'_> {
                     let widen = Shape { op: Op::SExt, sub: 0, ty: Ty::I64, from: Ty::I32, n: n as u32 / 2, arg: Arg::Any };
                     let extra = 4 * regs + if ty == Ty::I64 { 2 * regs + self.cost.op(widen) + 2 * self.cost.regs(Ty::I64, n as u32 / 2) } else { 0 } - scalar;
                     self.wants(vec![x, y], root);
+                    self.wanted.extend(leaves.iter().enumerate().filter(|l| !done[l.0]).map(|l| *l.1));
                     if self.finish(extra) {
                         ok = true;
+                        self.renew(&mut leaves);
                         let (x, y) = (self.vecs[0], self.vecs[1]);
                         let madd = if n == 8 { Intrinsic::X86Pmaddwd128 } else { Intrinsic::X86Pmaddwd256 };
                         let args = self.f.add_extra_vals(&[x, y]);
@@ -897,6 +902,11 @@ impl Slp<'_> {
         }
         self.stale[b.ix()] = true;
         true
+    }
+
+    /// Terms that the last tree made as lanes of a vector are now taken from it.
+    fn renew(&self, terms: &mut [Val]) {
+        terms.iter_mut().for_each(|v| *v = self.scalar(*v));
     }
 
     fn reduction(&mut self, root: Val) -> bool {
@@ -966,12 +976,22 @@ impl Slp<'_> {
                 self.inner.extend(chain.iter().copied());
                 let lanes: Vec<Val> = keyed[i..i + n].iter().map(|k| k.2).collect();
                 let tree = self.build(&lanes, 0);
+                // The other terms are still to be read, even if this tree holds them too (a number and its minimum with zero).
+                let times = |v: &[Val], l: Val| v.iter().filter(|&&x| x == l).count();
+                self.wanted = leaves.iter().copied().filter(|&l| times(&leaves, l) > times(&lanes, l)).collect();
+                self.wanted_at = root;
                 let op = Shape { op: proto.op, sub: proto.sub, ty: proto.ty, from: proto.ty, n: n as u32, arg: Arg::Any };
                 let one = self.cost.op(Shape { n: 1, ..op });
-                let extra = self.cost.reduce(self.cost.op(op).min(NEVER), proto.ty, n as u32) - (n as i32 - 1) * one;
+                // The first vector is added across, the next ones to it.
+                let extra = if sums.is_empty() {
+                    self.cost.reduce(self.cost.op(op).min(NEVER), proto.ty, n as u32) - (n as i32 - 1) * one
+                } else {
+                    self.cost.op(op).min(NEVER) - n as i32 * one
+                };
                 if self.nodes[tree as usize].kind.is_bundle() && self.finish(extra) {
                     sums.push(self.nodes[tree as usize].vec);
                     done.extend(lanes);
+                    self.renew(&mut leaves);
                     ok = true;
                     break;
                 }
@@ -985,6 +1005,33 @@ impl Slp<'_> {
         // What is left, and the sums across.
         let keep = Fl(if proto.op.is_float_bin() { flags.0 } else { 0 });
         let mut terms: Vec<Val> = Vec::new();
+        // Vectors together first, the widest ones folded in two until they meet the others: one sum across for all.
+        let mut join = |s: &mut Self, a: Val, b: Val| {
+            let ty = s.f.ty(a);
+            let i = if proto.op == Op::Intrin {
+                let args = s.f.add_extra_vals(&[a, b]);
+                Inst { a: args, ty, ..proto }
+            } else {
+                Inst::bin(proto.op, ty, a, b).with(keep)
+            };
+            s.insert(root, i)
+        };
+        sums.sort_by_key(|&v| self.f.ty(v).lanes());
+        while sums.len() > 1 {
+            let (a, b) = (sums.pop().unwrap(), *sums.last().unwrap());
+            let (ty, n) = (self.f.ty(a), self.f.ty(a).lanes());
+            let next = if ty == self.f.ty(b) {
+                sums.pop();
+                join(self, a, b)
+            } else {
+                let half = Ty::vec(n / 2, ty.scalar()).unwrap();
+                let (lo, hi): (Vec<u32>, Vec<u32>) = ((0..n / 2).collect(), (n / 2..n).collect());
+                let (lo, hi) = (self.shuffle(half, a, a, &lo, root), self.shuffle(half, a, a, &hi, root));
+                join(self, lo, hi)
+            };
+            let at = sums.partition_point(|&v| self.f.ty(v).lanes() <= self.f.ty(next).lanes());
+            sums.insert(at, next);
+        }
         for v in sums {
             let ty = self.f.ty(v);
             let args = if proto.op.is_float_bin() {
@@ -1633,7 +1680,7 @@ impl Slp<'_> {
     }
     /// Is `v`, of a bundle, used by something that stays scalar? Gives the smallest loop depth of such users.
     fn outside(&self, v: Val) -> Option<u32> {
-        let mut best = self.roots.as_ref().filter(|_| self.wanted.contains(&v)).map(|r| self.depth[self.f.block_of(r.1).ix()]);
+        let mut best = self.wanted.contains(&v).then(|| self.depth[self.f.block_of(self.wanted_at).ix()]);
         for u in self.users(v) {
             if self.inner.contains(&u) {
                 continue;

@@ -28,7 +28,7 @@ pub fn any(ctx: &Ctx, f: &Func, c: Caps) -> bool {
     has_flag(ctx) && f.layout.iter().any(|&b| f.block_insts(b).any(|v| f.op(v) == Op::Intrin && wants(f, c, v)))
 }
 fn has_flag(ctx: &Ctx) -> bool {
-    ctx.runtime.len() > rt::V2_FLAG
+    ctx.runtime.get(rt::V2_FLAG).is_some_and(|r| ctx.name(r.0) == FLAG)
 }
 
 /// Adds the flag to a program that needs it. After [`rt::libcalls`].

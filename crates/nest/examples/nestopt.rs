@@ -31,6 +31,8 @@ fn main() {
             "-none" => none = true,
             "-before" => only_before = true,
             "-after" => only_after = true,
+            "-v1" => target.feat = Feat::NONE,
+            "-v2" => target.feat = Feat::V2,
             "-v3" => target.feat = Feat::V3,
             _ if a.starts_with("-mattr=") => target.feat = Feat::NONE.parse(&a[7..]),
             _ if a.starts_with("-only=") => only = Some(a[6..].to_string()),

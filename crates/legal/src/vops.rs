@@ -51,6 +51,12 @@ pub fn has_intrin(c: Caps, i: Intrinsic, ty: Ty) -> bool {
 impl Lg<'_> {
     pub fn vbin(&mut self, op: Op, a: Val, b: Val, _: Fl) -> Val {
         let ty = self.ty(a);
+        if op == Op::Mul
+            && ty.scalar() == Ty::I32
+            && let Some(r) = self.mul_shorts(a, b)
+        {
+            return r;
+        }
         if has(self.c, self.f, op, ty, b) {
             return self.bin(op, a, b);
         }
@@ -63,7 +69,7 @@ impl Lg<'_> {
 
     // ---- multiplication ----
 
-    fn lanes_as(&self, ty: Ty, w: u32) -> Ty {
+    pub fn lanes_as(&self, ty: Ty, w: u32) -> Ty {
         Ty::vec(ty.bits() / w, Ty::int(w)).unwrap()
     }
     /// 64-bit products of the even 32-bit lanes.

@@ -3,6 +3,7 @@
 mod asm;
 mod call;
 mod cmp;
+mod exits;
 mod fp;
 mod guess;
 mod int;
@@ -91,7 +92,9 @@ pub struct Scratch {
     /// Optimizations turned off, to find a bug: 1 loads read in place, 2 read-modify-write, 4 indices in addresses, 8 late steps,
     /// 16 offsets in addresses, 32 constants before loops, 64 known bits, 128 tail calls, 256 split conditions,
     /// 512 flags left by an instruction above (`reuse.rs`), 1024 order of sums (`chain.rs`),
-    /// 2048 float choices without a jump, 4096 choices that are better guessed (`guess.rs`), 8192 counters that start a step lower.
+    /// 2048 float choices without a jump, 4096 choices that are better guessed (`guess.rs`), 8192 counters that start a step lower,
+    /// 16384 comparisons added through the carry, 32768 values computed on the way out of loops,
+    /// 65536 one register for several uses of a constant.
     pub off: u32,
     pub cfg: Cfg,
 }
@@ -126,6 +129,11 @@ pub(crate) struct Isel<'a> {
     steps: Vec<Step>,
     /// One of them is being computed: the others may not be yet.
     stepping: bool,
+    /// On the way from the current block to the next one: see `exits.rs`.
+    edge: bool,
+    /// Counters read after their loop, by the current block: their registers, and what makes them at its top.
+    gone: Vec<(Val, R, MInst)>,
+    shared: Vec<Shared>,
 }
 
 /// `next = phi + by`, computed in the block that jumps back to the phi.
@@ -137,6 +145,15 @@ struct Step {
     by: Option<i64>,
     /// The instruction right before which it is computed: its first use, so that the old value dies as early as possible.
     at: Val,
+}
+
+/// A constant that several instructions read: see [`Isel::share`].
+struct Shared {
+    key: (u32, u32),
+    /// The block it is in, what makes it, and where that is at the soonest in `rev`.
+    cur: u32,
+    made: MInst,
+    at: usize,
 }
 
 #[derive(Copy, Clone)]
@@ -247,6 +264,9 @@ pub fn run(
         hub: None,
         steps: Vec::new(),
         stepping: false,
+        edge: false,
+        gone: Vec::new(),
+        shared: Vec::new(),
     };
     i.prepare()?;
     i.find_guesses();
@@ -358,6 +378,7 @@ impl<'a> Isel<'a> {
             return Err("x64: block without terminator".into());
         }
         self.at = t;
+        self.shared.clear();
         self.find_steps(t);
         self.terminator(t)?;
         self.steps_after_compare(t);
@@ -383,11 +404,18 @@ impl<'a> Isel<'a> {
                 self.at = v;
                 self.inst(v)?;
                 self.flush();
+                // What crosses a call needs a register that is saved, or is made again.
+                if matches!(i.op, Op::Call | Op::Asm | Op::Intrin | Op::MemCpy | Op::MemMove | Op::MemSet) {
+                    self.shared.clear();
+                }
             }
             if !self.steps.is_empty() {
                 self.sunk_steps(v)?;
             }
             v = self.f.prev(v);
+        }
+        for (_, _, i) in std::mem::take(&mut self.gone) {
+            self.s.rev.push(i);
         }
         if b == self.f.entry() {
             self.at = t;
@@ -538,6 +566,9 @@ impl<'a> Isel<'a> {
         if self.stepping {
             return None;
         }
+        if let Some(x) = self.past(v) {
+            return Some(x);
+        }
         let s = self.steps.iter().find(|s| s.phi == v)?;
         let by = s.by?;
         (self.s.pos[self.at.ix()] >= self.s.pos[s.at.ix()] && self.at != s.next).then_some((s.next, -by))
@@ -646,6 +677,12 @@ impl<'a> Isel<'a> {
                 self.m.remat.push(i);
                 R::remat(self.m.remat.len() as u32 - 1)
             }
+            Op::Gep if i.vb().is_none() && self.in_frame(v).is_some() => {
+                let i = MInst::new(O::LEA, Size::Q).mem(Addr::base(R::FRAME, self.in_frame(v).unwrap()));
+                self.m.remat.push(i);
+                R::remat(self.m.remat.len() as u32 - 1)
+            }
+            Op::Add | Op::Or | Op::Gep if self.left_behind(v) => self.here(v)?,
             _ => self.reg(v)?,
         })
     }
@@ -735,6 +772,11 @@ impl<'a> Isel<'a> {
         if i.ty == Ty::F80 {
             return Err("x64: x86_fp80 value in a register".into());
         }
+        if i.op == Op::Phi
+            && let Some(r) = self.past_reg(v)?
+        {
+            return Ok(r);
+        }
         if i.op == Op::Alloca && !i.flags.has(Fl::DYNAMIC) && i.sub <= 4 {
             let d = self.m.vreg(false, 3);
             let i = MInst::new(O::LEA, Size::Q).d(d).mem(Addr::base(R::FRAME, self.s.alloca[v.ix()]));
@@ -768,6 +810,10 @@ impl<'a> Isel<'a> {
                 let base = self.hoist((s.0, NONE), |this| this.symbol(s, 0))?;
                 return self.add_offset(base, off);
             }
+            if self.ctx.sym(s).tls == Tls::No && off == 0 {
+                // (The same key as the base of an address in it.)
+                return self.hoist((s.0, NONE), |this| this.symbol(s, 0));
+            }
         }
         self.hoist((v.0, 0), |this| this.materialize(v))
     }
@@ -775,7 +821,7 @@ impl<'a> Isel<'a> {
     fn hoist(&mut self, key: (u32, u32), make: impl FnOnce(&mut Self) -> Res<R>) -> Res<R> {
         let home = self.home();
         if home.is_none() {
-            return make(self);
+            return self.share(key, make);
         }
         let key = (key.0, key.1, home.0);
         if let Some(&r) = self.s.consts.get(&key) {
@@ -789,6 +835,39 @@ impl<'a> Isel<'a> {
             self.s.hoisted.push((self.s.hoist_at[home.ix()], i));
             self.s.hoist_at[home.ix()] = self.s.hoisted.len() as u32 - 1;
             self.s.consts.insert(key, r);
+        }
+        Ok(r)
+    }
+    /// Out of loops: one register for all the uses of a constant between two calls, made right above the first of them. (Blocks are selected from the end: each new
+    /// use takes the instruction with it.)
+    fn share(&mut self, key: (u32, u32), make: impl FnOnce(&mut Self) -> Res<R>) -> Res<R> {
+        /// Farther than this, a register is worth more than an instruction.
+        const FAR: usize = 48;
+        let op = self.f.op(self.at);
+        let plain = op.is_int_bin() || matches!(op, Op::Load | Op::Store | Op::Gep | Op::FAdd | Op::FSub | Op::FMul | Op::FDiv | Op::FNeg | Op::ZExt | Op::SExt | Op::Trunc);
+        if !plain || self.edge || self.s.off & 65536 != 0 {
+            return make(self);
+        }
+        if let Some(k) = self.shared.iter().position(|s| s.key == key && s.cur == self.cur) {
+            let Shared { made: i, at, .. } = self.shared[k];
+            if self.s.seq.iter().any(|x| x.d == i.d) {
+                return Ok(i.d);
+            }
+            let end = self.s.rev.len();
+            if end - at.min(end) <= FAR
+                && let Some(n) = (at..end).find(|&n| self.s.rev[n].d == i.d)
+            {
+                self.s.rev[n] = MInst::new(O::NOP, Size::D);
+                self.shared[k].at = end;
+                self.emit(i);
+                return Ok(i.d);
+            }
+            self.shared.swap_remove(k);
+        }
+        let n = self.s.seq.len();
+        let r = make(self)?;
+        if self.s.seq.len() == n + 1 && self.s.seq[n].d == r {
+            self.shared.push(Shared { key, cur: self.cur, made: self.s.seq[n], at: self.s.rev.len() });
         }
         Ok(r)
     }
@@ -1044,11 +1123,18 @@ impl<'a> Isel<'a> {
             },
             Op::Call | Op::Invoke | Op::ExtractValue | Op::Asm | Op::CmpXchg | Op::AtomicRmw if n == 1 => 1,
             Op::ExtractValue if self.f.op(i.va()) == Op::Intrin && n == 32 => 32,
+            // (A carry: set in a register that was cleared.)
+            Op::ExtractValue if n == 8 && i.b == 0 && self.f.op(i.va()) == Op::Intrin && self.is_carry_op(i.va()) => 1,
             Op::ExtractElt if n < 32 => n,
             // Between two integers it is only another name: see `same`.
             Op::BitCast if self.f.ty(i.va()).is_int() => go(i.va()),
             _ => if self.clears(i) { whole } else { 64 },
         }
+    }
+    /// `_addcarry_u64` and the like, which legal also makes of wide sums.
+    pub(super) fn is_carry_op(&self, v: Val) -> bool {
+        use Intrinsic::*;
+        matches!(Intrinsic::from(self.f.inst(v).sub), X86Addcarry32 | X86Addcarry64 | X86Subborrow32 | X86Subborrow64)
     }
     /// Is this a choice between two narrow constants that `select` makes with an addition that carries out of the type
     /// (`c ? 3 : 255` on 8 bits is 255 + 4 * c)?

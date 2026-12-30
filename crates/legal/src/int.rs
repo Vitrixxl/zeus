@@ -1,7 +1,7 @@
 //! Integers of odd widths, in the next register size, and wide ones, in 64-bit limbs. Bits above the width are garbage in
 //! the last piece until `normalize` says otherwise.
 use crate::rt::Rt;
-use crate::{Lg, Res, shape};
+use crate::{Lg, Res, UNSET, shape};
 use zeus_ir::*;
 
 impl Lg<'_> {
@@ -94,6 +94,15 @@ impl Lg<'_> {
 
     pub fn int_bin(&mut self, v: Val, op: Op, bits: u32, a: &[Val], b: &[Val]) -> Res<Vec<Val>> {
         if a.len() > 1 {
+            // One of the two is a carry.
+            if op == Op::Add && v.is_some() {
+                let i = *self.f.inst(v);
+                for (x, y, o) in [(a, b, i.vb()), (b, a, i.va())] {
+                    if i.op == Op::Add && self.most(o, &mut Vec::new(), 8) <= 1 && let Some(r) = self.add_bit(x, y[0]) {
+                        return Ok(r);
+                    }
+                }
+            }
             return match op {
                 Op::UDiv | Op::SDiv | Op::URem | Op::SRem => self.wide_div(v, op, bits, a, b),
                 _ => self.wide_bin(op, bits, a, b),
@@ -112,8 +121,15 @@ impl Lg<'_> {
         Ok(vec![self.bin(op, a, b)])
     }
 
-    /// `a + b + carry` or `a - b - borrow`, 64 bits, with the carry out. `carry`: NONE for zero.
+    /// `a + b + carry` or `a - b - borrow`, 64 bits, with the carry out, NONE when it cannot be set. `carry`: NONE for zero.
     fn carry(&mut self, sub: bool, a: Val, b: Val, carry: Val) -> (Val, Val) {
+        let none = |v: Val| self.f.as_iconst(v) == Some(0);
+        match (none(a), none(b)) {
+            (true, true) if !sub && carry.is_some() => return (self.cast(Op::ZExt, carry, Ty::I64), Val::NONE),
+            (_, true) if carry.is_none() => return (a, Val::NONE),
+            (true, _) if carry.is_none() && !sub => return (b, Val::NONE),
+            _ => {}
+        }
         let zero = self.int(Ty::I8, 0);
         let i = if sub { Intrinsic::X86Subborrow64 } else { Intrinsic::X86Addcarry64 };
         let ty = self.ctx.types.find(&TypeDef::Struct { fields: [Ty::I8, Ty::I64].into(), packed: false }).unwrap();
@@ -125,18 +141,111 @@ impl Lg<'_> {
         let mut c = Val::NONE;
         let mut out = Vec::with_capacity(a.len());
         for (&a, &b) in a.iter().zip(b) {
-            if c.is_none() && self.f.as_iconst(b) == Some(0) {
-                out.push(a);
-            } else if c.is_none() && !sub && self.f.as_iconst(a) == Some(0) {
-                out.push(b);
-            } else {
-                let (r, next) = self.carry(sub, a, b, c);
-                out.push(r);
-                c = next;
-            }
+            let (r, next) = self.carry(sub, a, b, c);
+            out.push(r);
+            c = next;
         }
         (out, c)
     }
+    /// The two sides of each limb of a sum that `add_limbs` made, without a carry in.
+    fn terms(&self, a: &[Val]) -> Option<Vec<(Val, Val)>> {
+        let from = |v: Val, n: u32| {
+            let i = self.f.inst(v);
+            let r = i.va();
+            (i.op == Op::ExtractValue && i.b == n && self.f.op(r) == Op::Intrin && Intrinsic::from(self.f.inst(r).sub) == Intrinsic::X86Addcarry64).then_some(r)
+        };
+        let mut terms = Vec::with_capacity(a.len());
+        let mut last = Val::NONE;
+        for (k, &v) in a.iter().enumerate() {
+            let i = self.f.inst(v);
+            // The carry of the one below.
+            let follows = |c: Val| if k == 0 { self.f.as_iconst(c) == Some(0) } else { last.is_some() && from(c, 0) == Some(last) };
+            if let Some(r) = from(v, 1) {
+                let args = self.f.args(r);
+                if !follows(args[0]) {
+                    return None;
+                }
+                terms.push((args[1], args[2]));
+                last = r;
+            } else if k > 0 && (i.op == Op::ZExt && follows(i.va()) || last.is_none() && self.f.as_iconst(v) == Some(0)) {
+                terms.push((Val::NONE, Val::NONE));
+                last = Val::NONE;
+            } else {
+                return None;
+            }
+        }
+        Some(terms)
+    }
+    /// `a + bit`, where a is a sum already: the same one with a carry in. (`a[i] + b[i] + carry`, in any order.)
+    fn add_bit(&mut self, a: &[Val], bit: Val) -> Option<Vec<Val>> {
+        let terms = self.terms(a)?;
+        self.stale.extend(a);
+        let zero = self.int(Ty::I64, 0);
+        let mut c = self.cast(Op::Trunc, bit, Ty::I8);
+        let mut out = Vec::with_capacity(a.len());
+        for (x, y) in terms {
+            let (x, y) = if x.is_none() { (zero, zero) } else { (x, y) };
+            let (r, next) = self.carry(false, x, y, c);
+            out.push(r);
+            c = next;
+        }
+        Some(out)
+    }
+    /// The largest number that `v`, of the original function or not, can be. `open`: phis being looked at, taken for 0 or 1 until something says otherwise.
+    pub fn most(&self, v: Val, open: &mut Vec<Val>, depth: u32) -> u128 {
+        let ty = self.f.ty(v);
+        if !ty.is_int() || ty.bits() > 128 {
+            return u128::MAX;
+        }
+        let all = u128::MAX >> (128 - ty.bits());
+        if ty.bits() == 1 || depth == 0 {
+            return all;
+        }
+        let i = *self.f.inst(v);
+        let number = |v: Val| -> Option<u128> {
+            let b = self.f.const_bytes(v).filter(|b| b.len() <= 16)?;
+            Some(b.iter().enumerate().fold(0u128, |n, (k, &b)| n | (b as u128) << (8 * k)))
+        };
+        let t = match i.op {
+            Op::IConst | Op::WConst | Op::Zero => number(v).unwrap_or(all),
+            Op::ZExt | Op::Trunc | Op::Freeze => self.most(i.va(), open, depth - 1),
+            Op::Add => self.most(i.va(), open, depth - 1).checked_add(self.most(i.vb(), open, depth - 1)).unwrap_or(all),
+            Op::And => self.most(i.va(), open, depth - 1).min(self.most(i.vb(), open, depth - 1)),
+            Op::LShr => match number(i.vb()) {
+                Some(n) if n < 128 => self.most(i.va(), open, depth - 1) >> n,
+                _ => all,
+            },
+            Op::Select => self.most(i.vb(), open, depth - 1).max(self.most(i.vc(), open, depth - 1)),
+            // Done already: its pieces.
+            Op::Nop if v.ix() < self.parts.len() && self.parts[v.ix()] != UNSET => {
+                let (at, n) = self.parts[v.ix()];
+                let p = &self.pool[at as usize..(at + n) as usize];
+                let sum = |t: u128, k: usize, x: u128| if k == 0 { t.checked_add(x) } else if x >> 64 == 0 { t.checked_add(x << 64) } else { None };
+                match self.terms(p) {
+                    Some(terms) => terms.iter().enumerate().filter(|t| t.1.0.is_some()).try_fold(0, |t, (k, &(x, y))| {
+                        sum(t, k, self.most(x, open, depth - 1) + self.most(y, open, depth - 1))
+                    }),
+                    None => p.iter().enumerate().try_fold(0, |t, (k, &x)| sum(t, k, self.most(x, open, depth - 1))),
+                }
+                .unwrap_or(all)
+            }
+            Op::ExtractValue if ty == Ty::I8 && i.b == 0 && self.f.op(i.va()) == Op::Intrin => match Intrinsic::from(self.f.inst(i.va()).sub) {
+                Intrinsic::X86Addcarry64 | Intrinsic::X86Addcarry32 | Intrinsic::X86Subborrow64 | Intrinsic::X86Subborrow32 => 1,
+                _ => all,
+            },
+            Op::Phi if open.contains(&v) => 1,
+            Op::Phi if open.len() < 4 => {
+                open.push(v);
+                let t = self.f.phi_pairs(v).map(|p| self.most(p.0, open, depth - 1)).max().unwrap_or(all);
+                open.pop();
+                // (True of the first turn, and of the next one if it was of this one.)
+                if t <= 1 { t } else { all }
+            }
+            _ => all,
+        };
+        if t > all { all } else { t }
+    }
+
     /// Full product of two limbs.
     pub fn mul_wide(&mut self, a: Val, b: Val, signed: bool) -> (Val, Val) {
         let zero = self.int(Ty::I64, 0);

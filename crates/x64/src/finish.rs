@@ -549,7 +549,9 @@ impl Fin {
     fn hoist(&mut self, cx: &Cx, b: usize, e: u32, moves: &mut Vec<Mv>) -> bool {
         let m = cx.m;
         let bl = &m.blocks[b];
-        if !matches!(bl.term, Term::If(_) | Term::IfOeq) || m.edges[e as usize].prob < 0.4 {
+        // A lone constant costs one instruction there, and a block, a jump and a longer way for nothing here.
+        let worth = if moves.len() == 1 && moves[0].from.as_remat().is_some_and(|n| m.remat[n].op == O::MOVI) { 0.2 } else { 0.4 };
+        if !matches!(bl.term, Term::If(_) | Term::IfOeq) || m.edges[e as usize].prob < worth {
             return false;
         }
         let other = if e == bl.succs.0 { e + 1 } else { e };

@@ -220,6 +220,9 @@ impl Isel<'_> {
         }
         match i.op {
             Op::Add => {
+                if self.add_compare(v, d, sz)? {
+                    return Ok(());
+                }
                 if !self.want_flags && bits >= 32 && self.add_lea(v, d, sz)? {
                     return Ok(());
                 }
@@ -234,6 +237,9 @@ impl Isel<'_> {
                 self.alu(O::ADD, d, x, y, sz)
             }
             Op::Sub => {
+                if self.add_compare(v, d, sz)? {
+                    return Ok(());
+                }
                 if self.f.as_iconst(x) == Some(0) {
                     let a = self.reg(y)?;
                     self.emit(MInst::new(O::NEG, sz).d(d).a(a));
@@ -303,6 +309,91 @@ impl Isel<'_> {
         let b = self.src(y, sz)?;
         self.emit(MInst::new(op, sz).d(d).a(a).src(b));
         Ok(())
+    }
+
+    /// `x + c`, `x - c` where c is an unsigned comparison, or one with zero, that nobody else needs: `cmp; adc` or `cmp; sbb`. If x is a sum of its own, it
+    /// is done at the same time: `lo = a + b; hi = c + d + (lo < a)` is `add; adc`, once `reuse` has seen that the first addition answers.
+    fn add_compare(&mut self, v: Val, d: R, sz: Size) -> Res<bool> {
+        let i = *self.f.inst(v);
+        if self.want_flags || sz < Size::D || i.ty.bits() < 32 || self.s.off & 16384 != 0 {
+            return Ok(false);
+        }
+        let sides = if i.op == Op::Sub { [(i.va(), i.vb()), (Val::NONE, Val::NONE)] } else { [(i.va(), i.vb()), (i.vb(), i.va())] };
+        for (x, z) in sides {
+            if x.is_none() || self.f.op(x).is_const() {
+                continue;
+            }
+            let k = *self.f.inst(z);
+            if !matches!(k.op, Op::ZExt | Op::SExt) || !self.single(z) || self.s.vmap[z.ix()].is_some() {
+                continue;
+            }
+            // (The carry of an operation is a byte: extended with zeros.)
+            let mut c = self.origin(k.va());
+            if self.f.op(c) == Op::Trunc && k.op == Op::ZExt && self.made_here(self.origin(self.f.inst(c).va())) {
+                c = self.origin(self.f.inst(c).va());
+            }
+            let ours = if self.made_here(c) {
+                k.op == Op::ZExt
+            } else {
+                // (Made again if others read it: `reuse` keeps one of the two when they are close.)
+                self.f.ty(k.va()) == Ty::I1
+                    && self.f.op(c) == Op::ICmp
+                    && self.s.vmap[c.ix()].is_none()
+                    && self.redo(c)
+                    && (self.single(c) || self.s.uses[c.ix()] <= 3 && self.f.block_of(c) == self.blk)
+            };
+            if !ours {
+                continue;
+            }
+            let Some((how, is_c)) = self.carry_plan(c) else { continue };
+            let plus = (i.op == Op::Add) == (k.op == Op::ZExt);
+            // The operation inside x, if only this reads it.
+            let o = self.origin(x);
+            let q = *self.f.inst(o);
+            let inner = o == x && self.single(x) && self.s.vmap[x.ix()].is_none() && self.f.block_of(x) == self.blk && matches!(q.op, Op::Add | Op::Sub);
+            let konst = if inner && q.op == Op::Add { self.f.as_sconst(q.vb()) } else { None };
+            let small = |c: i64| i32::try_from(c).ok();
+            // x + c is x + carry or x + 1 - carry; x - c is x - carry or x - 1 + carry.
+            let (op, a, b) = match (plus, is_c) {
+                (true, true) => match konst {
+                    Some(n) if small(n).is_some() => (O::ADC, q.va(), Err(n as i32)),
+                    None if inner && q.op == Op::Add => (O::ADC, q.va(), Ok(q.vb())),
+                    _ => (O::ADC, x, Err(0)),
+                },
+                (false, true) => match konst {
+                    Some(n) if small(-n).is_some() => (O::SBB, q.va(), Err(-n as i32)),
+                    None if inner && q.op == Op::Sub => (O::SBB, q.va(), Ok(q.vb())),
+                    _ => (O::SBB, x, Err(0)),
+                },
+                (true, false) => match konst {
+                    Some(n) if small(-n - 1).is_some() => (O::SBB, q.va(), Err((-n - 1) as i32)),
+                    _ => (O::SBB, x, Err(-1)),
+                },
+                (false, false) => match konst {
+                    Some(n) if small(n - 1).is_some() => (O::ADC, q.va(), Err((n - 1) as i32)),
+                    _ => (O::ADC, x, Err(-1)),
+                },
+            };
+            let (mut a, mut b) = (a, b);
+            if let (O::ADC, Ok(y)) = (op, b)
+                && self.loaded(y, sz.bytes()).is_none()
+                && self.loaded(a, sz.bytes()).is_some()
+            {
+                (a, b) = (y, Ok(a));
+            }
+            if self.f.op(a).is_const() {
+                return Ok(false);
+            }
+            let a = self.reg(a)?;
+            let b = match b {
+                Ok(y) => self.src(y, sz)?,
+                Err(n) => Src::I(n),
+            };
+            self.carry_flags(how)?;
+            self.emit(MInst::new(op, sz).d(d).a(a).src(b));
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Additions of three things or of a scaled one.

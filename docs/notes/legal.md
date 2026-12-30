@@ -45,6 +45,8 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. Dead code may be left. Tests
 - **Products of 32-bit lanes that fit in 16 bits** are `pmaddwd` with zeros above one factor, or `pmullw` + `pmulhuw` (`shorts.rs`, by the range of the lanes); `trunc(min(max(x)))` is one `pack`. With SSE4.1
   too: `pmulld` is twice as slow. A sum in 64 bits of products of shorts extends the factors to 64 bits (`long_products`).
 - **`goto *table[op]`**: one phi of numbers and one load before the `indirectbr`, not a phi of addresses (`jumps.rs`).
+- **`trunc(i) + c`, i a 64-bit counter that steps by c**: the low half of the next i, not a second step (`halves.rs`). Here and not in opt: the unroller of the last loop pass looks for
+  counters as they were (dijkstra 4 % more instructions when it was done before). Not for a value that only a phi reads: `x64/isel/exits.rs` computes it on the way there.
 - **Copies, moves and comparisons of variable size** call `__zeus_copy` and `__zeus_compare` (`copies.rs`): hidden, one for the program, in assembly. They keep every general register but rax (and r11
   for the comparison). Up to 128 and 64 bytes; longer ones go on to the C library. Not in a program that defines `memcpy` or `memcmp` itself, nor for size. `memset` was not done: 1 to 2 % of rs-regex only.
 

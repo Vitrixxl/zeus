@@ -680,23 +680,51 @@ impl Isel<'_> {
             None => self.gpr(sz),
         };
         let out = self.field(v, 0);
-        let (a, b) = (self.reg(args[1])?, self.src(args[2], sz)?);
-        let zero = self.gpr(Size::D);
-        if out.is_some() {
-            self.emit(MInst::movi(zero, 0));
+        let (mut x, mut y) = (args[1], args[2]);
+        if add && (self.f.op(x).is_const() || self.loaded(y, sz.bytes()).is_none() && self.loaded(x, sz.bytes()).is_some() && !self.f.op(y).is_const()) {
+            std::mem::swap(&mut x, &mut y);
         }
+        let (a, b) = (self.reg(x)?, self.src(y, sz)?);
+        let zero = self.gpr(Size::D);
         if self.f.as_iconst(args[0]) == Some(0) {
+            if out.is_some() {
+                self.emit(MInst::movi(zero, 0));
+            }
             self.emit(MInst::new(if add { O::ADD } else { O::SUB }, sz).d(d).a(a).src(b).fl(MFl::FLAGS));
         } else {
-            // Carry in: cf = c != 0.
-            let c = self.reg(args[0])?;
-            let t = self.gpr(Size::D);
-            self.emit(MInst::new(O::ADD, Size::B).d(t).a(c).i(-1).fl(MFl::FLAGS));
+            self.carry_in(args[0])?;
             self.emit(MInst::new(if add { O::ADC } else { O::SBB }, sz).d(d).a(a).src(b).fl(MFl::FLAGS));
+            if out.is_some() {
+                // (After: the register of the carry that came in is free again.)
+                self.emit(MInst::movi(zero, 0));
+            }
         }
         if let Some(o) = out {
             self.emit(MInst::new(O::SETCC, Size::B).d(o).a(zero).cc(Cc::B));
         }
+        Ok(())
+    }
+
+    /// The carry says `c`, 0 or 1.
+    pub(super) fn carry_in(&mut self, c: Val) -> Res {
+        // From a comparison nobody else needs.
+        let k = *self.f.inst(c);
+        if matches!(k.op, Op::ZExt | Op::Trunc) && self.single(c) && self.s.vmap[c.ix()].is_none() {
+            let o = self.origin(c);
+            let o = if self.f.op(o) == Op::ZExt { self.origin(self.f.inst(o).va()) } else { o };
+            if self.f.op(o) == Op::ICmp
+                && self.single(o)
+                && self.s.vmap[o.ix()].is_none()
+                && self.redo(o)
+                && let Some((how, true)) = self.carry_plan(o)
+            {
+                return self.carry_flags(how);
+            }
+        }
+        // `carry.rs` sees to it that both ends of this meet, when they can.
+        let c = self.reg(c)?;
+        let t = self.gpr(Size::D);
+        self.emit(MInst::new(O::ADD, Size::B).d(t).a(c).i(-1).fl(MFl::FLAGS));
         Ok(())
     }
 

@@ -35,10 +35,11 @@ fn fuses(i: &MInst) -> bool {
     matches!(i.op, O::CMP | O::TEST | O::CMPM | O::ADD | O::SUB | O::AND) && !(i.has(MFl::MEM) && i.has(MFl::IMM))
 }
 
-/// Where a value comes from or goes: a register, or 32 + a slot.
+/// Where a value comes from or goes: a register, 32 + a slot, or `CONST` + a small constant.
 fn place(r: R) -> u32 {
     r.0
 }
+const CONST: u32 = 1 << 31;
 fn slot_of(i: &MInst) -> Option<u32> {
     (i.base == R::SLOT && i.has(MFl::MEM)).then(|| 32 + i.disp as u32)
 }
@@ -48,6 +49,8 @@ fn copy_of(i: &MInst) -> Option<(u32, u32, u8)> {
     let sz = |i: &MInst| i.size().bytes() as u8;
     match i.op {
         O::COPY => Some((place(i.d), place(i.a), sz(i))),
+        // (The whole register, whatever the size of the instruction.)
+        O::MOVI if i.disp == 0 && i.imm >= 0 => Some((place(i.d), CONST + i.imm as u32, 8)),
         O::LD => slot_of(i).map(|s| (place(i.d), s, sz(i))),
         O::ST if !i.has(MFl::IMM) => slot_of(i).map(|s| (s, place(i.a), sz(i))),
         o if o.is_vec() && matches!(o.vop(), V::Movaps | V::Movups | V::Movsd | V::Movss) => {
@@ -68,7 +71,7 @@ fn copy_of(i: &MInst) -> Option<(u32, u32, u8)> {
     }
 }
 
-/// Drops copies, stores and reloads of what is already there. Follows blocks that have a single way in from what is known at the
+/// Drops copies, constants, stores and reloads of what is already there. Follows blocks that have a single way in from what is known at the
 /// end of the block before.
 fn same_places(m: &MFunc, f: &mut Fin) {
     const NONE: u32 = u32::MAX;

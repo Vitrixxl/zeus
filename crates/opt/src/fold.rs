@@ -29,7 +29,8 @@ pub fn lane(f: &Func, v: Val, i: u32) -> Option<Lane> {
         Op::Zero if !c.ty.is_agg() => Bits(0),
         Op::Undef => Undef,
         Op::Poison => Poison,
-        Op::WConst => {
+        // (A lane is 128 bits at most.)
+        Op::WConst if c.ty.scalar().bits() <= 128 => {
             let w = &f.extra[c.a as usize..][..c.b as usize];
             let bits = c.ty.scalar().bits();
             let at = i * bits;
@@ -97,7 +98,7 @@ pub fn build(f: &mut Func, ty: Ty, lanes: &[Lane]) -> Val {
     f.wconst(ty, &out)
 }
 
-/// A scalar integer constant of any width, or a vector filled with it.
+/// A scalar integer constant of any width, or a vector filled with it. Past 128 bits, `v` is sign-extended.
 pub fn int(f: &mut Func, ty: Ty, v: u128) -> Val {
     let v = v & mask(ty.scalar().bits());
     if !ty.is_vec() && ty.bits() <= 64 {
@@ -105,6 +106,15 @@ pub fn int(f: &mut Func, ty: Ty, v: u128) -> Val {
     }
     if v == 0 {
         return f.zero(ty);
+    }
+    let n = ty.store_bytes() as usize;
+    if !ty.is_vec() && n > 16 {
+        let mut bytes = vec![if v >> 127 == 1 { 0xff } else { 0u8 }; n];
+        bytes[..16].copy_from_slice(&v.to_le_bytes());
+        if ty.bits() % 8 != 0 {
+            bytes[n - 1] &= (1 << (ty.bits() % 8)) - 1;
+        }
+        return f.wconst(ty, &bytes);
     }
     build(f, ty, &vec![Bits(v); ty.lanes() as usize])
 }

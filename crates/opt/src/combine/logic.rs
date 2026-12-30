@@ -576,7 +576,7 @@ impl Cx<'_> {
         let st = self.f.ty(src);
         let mut x = src;
         if lo > 0 {
-            let k = self.f.iconst(st, 8 * lo as u64);
+            let k = crate::fold::int(self.f, st, 8 * lo as u128);
             x = self.bin(Op::LShr, x, k);
         }
         Some(if st == ty { To::Val(x) } else { To::Inst(Inst::un(Op::Trunc, ty, x)) })

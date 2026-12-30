@@ -99,7 +99,26 @@ Not in x64, each with its cause: ss-st-bubblesort 0.66 and ss-reedsolomon 0.84, 
 or the PRE of combine); ss-sh-random 0.87, a signed remainder that is never negative (`remainder_never_negative`: ranges of phis in opt); ms-telecomm-gsm 0.81, products of two shorts
 added in 64 bits (`product_of_shorts_in_a_sum`: combine).
 
-**Second list of the night** (x64 and legal, 2026-12-30). Cycles against clang -O3 (lower is better), other crates as of f288e37. @@TABLE@@
+**Second list of the night** (x64 and legal, 2026-12-30). Cycles against clang -O3: lower is better. One program at a time, HEAD (46c1949) and this in the same run; machine at a load of 20 to 30, so 1 % means nothing.
+
+| Program | Before | After | Instructions | Cause, and its `.ll` in tests/perf |
+|---|---|---|---|---|
+| rs-wasmi | 1.02 | 0.94 | -5.2 % | `br_table` and `match`: the load is in the jump, the table's address stays in a register, no phi of addresses (`tests/ll/x64_computed_goto`) |
+| js-richards, js-deltablue, js-json | 1.05, 1.07, 1.03 | 1.04, 1.03, 1.01 | -5 to -7 % | the same in quickjs: as many instructions as clang, still 2 to 5 % slower |
+| rs-sort | 1.06 | 0.99 | -12.3 % | the same comparison twice (`same_comparison_twice`) |
+| stb-image | 1.05 | 1.01 | -7.5 % | products of values that fit in 16 bits, packs (`product_of_two_shorts`) |
+| tinyxml2, rs-json, sqlite, sort-stable | 1.06, 1.08, 0.97, 0.95 | 1.01, 1.03, 0.96, 0.91 | -0.6 to -3.5 % | `memcpy` and `memcmp` of a few bytes (`copy_of_a_few_bytes`) |
+| rs-markdown, md4c, coremark, zlib | 1.09, 1.00, 1.02, 1.07 | 1.07, 0.96, 0.99, 1.06 | -1.7 to -3.3 % | what is only read after the loop (`read_after_the_loop`), one step for a counter and its low half (`counter_and_its_low_half`) |
+| rs-skia | 1.06 | 1.04 | -5.0 % | packs. Left: spilled vectors |
+| ms-security-rijndael, ms-automotive-bitcount | 1.05, 1.06 | 1.04, 0.98 | -15.7, -3.1 % | the address of a table made again before each use (`tables_of_one_static`) |
+| map-tree | 1.04 | 1.00 | +2.0 % | small `memcmp` in the program instead of the C library |
+| ms-enc-3des | 0.94 | 0.97 | -15.2 % | **slower**: 22 % fewer micro-operations and 2 % more cycles, not understood |
+| ms-pathfinder | 0.94 | 0.95 | +1.9 % | a zero made before the first of several `return 0`, not after (`zero_already_there`) |
+
+All 341 programs: 0.7 % fewer instructions, 0.35 % fewer cycles; 73 execute less, 6 more (2 % at most). The 56 real programs (C++ and Rust libraries, interpreters, compressors): 2.2 % and
+1.5 %. Default subset 1.092 to 1.103 times clang's speed. Compile speed 5.83 to 5.75 on a loaded machine; in instructions,
+SQLite -1.4 %, tramp3d -0.4 %, syn +0.4 %, quickjs +1.2 %. **Carries** (`carry_chain`) are 2 to 3 times shorter and change nothing in the corpus, which has no big numbers in a hot
+loop. ms-consumer-jpeg and ms-mpeg2dec: nothing from this list.
 
 **himeno, 0.69 to 0.71.** What is left is not in x64: given clang's IR, its code is as fast as clang's. Two causes, both on the way to one counter for 19 arrays: `lsr` finds the good
 form and refuses it (`rows_one_counter`), `combine` loses `nsw` when it moves a constant out (`index_plus_constant_nsw`). With both corrected (`target/x64/coord/himeno.patch`, to be
@@ -193,3 +212,21 @@ A small part of int and vec is a few programs that whole-program mode empties (s
 jumps *taken*: one less per turn, and it sees further back. ss-sh-sieve 0.87: the same code as clang's but for the place of two instructions; moving it by 1 to 16 bytes changes the mispredictions from
 1.2 to 7.8 M (fast cores) and 1.0 to 9.8 M (small ones), the time by 13 and 33 %. Two different jumps look the same in the processor's memory of the last jumps when their addresses and targets differ
 by the same bits.
+
+**Fourth list, night of 2026-12-30, 1:45** (nest and loops; one program at a time against clang -O3 in the same run, load 10 to 35):
+
+| Program | Before | After | What did it | `tests/perf/` |
+|---|---|---|---|---|
+| ms-consumer-jpeg | 0.89 | 0.95 | a count down to zero in 32 bits, and two values carried from turn to turn: the chroma is made by vectors | two_values_carried.ll |
+| ss-linpack-pc | 0.91 | 1.03 | `x = 3125 * x % 65536` done by several copies from the same x: the unroller counted the whole wait for each | random_numbers_two_at_a_time.ll |
+| ss-adobe-loop_unroll | 0.94 | 1.09 | the vectors of one sum are added together, then across once, not each one across | sum_of_fourteen.ll |
+
+`half.sh` of that night (Zeus's IR through `llc`, `opt -O3`'s through Zeus's back end) says where the others lose: **ss-mandel-text 0.91** is x64's alone (0.995 with `llc`); **ms-power 0.95** loses as much
+either way, and neither the allocator, nor SLP, nor the errno tests of its square roots (`sqrt_of_a_sum_of_squares.ll`: 12 % of the instructions, no time) explain it; **ms-crystalmk 0.95** both halves, its loop is a sum in
+strict order that clang writes twice; **ss-st-oscar 0.93** both halves, 1.2 million cycles in all, not looked at further.
+On the fast cores it is not only prediction: in a short loop a taken jump costs about 1.7 cycles (`perf stat` says "frontend bound" on bubblesort, 20.0 M taken jumps against 11.2, fewer mispredictions
+than clang). So loops with a branch inside are copied by two again, now that the end of the turn is repeated: bubblesort 0.74 to 0.87, puzzle 0.95 to 1.04, huffbench -1 %, nothing else moves.
+On small cores the processor remembers fewer jumps: a sparse row of 27 products is mispredicted at its end each time (ms-amgmk 12.8 M against 0.25, 0.73 of clang's speed there; ms-minife), clang's loop by
+four is not. `target/loops/misses.py` (small cores) and `misses_p.py` (fast ones) count mispredictions and taken jumps for all programs.
+
+**02:00, all 341 programs, before and after the batches of the three of us (same run):** 1.146 to 1.153; int 1.012 to 1.023, C++ 1.019 to 1.030, Rust 1.020 to 1.039, float 1.410 to 1.411, vec 1.218 to 1.217.

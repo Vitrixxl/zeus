@@ -1021,6 +1021,20 @@ impl Flow {
         let x = i.va();
         let ty = f.ty(x);
         let d = f.switch_default(t);
+        // On nothing: any way will do.
+        if matches!(f.op(x), Op::Undef | Op::Poison) && i.b > 0 {
+            let to = f.switch_cases(t).next().unwrap();
+            for (_, s) in f.switch_cases(t).skip(1).collect::<Vec<_>>().into_iter().chain([(0, d)]) {
+                f.remove_phi_pred(s, b, false);
+                self.drop_pred(s, b);
+            }
+            *f.inst_mut(t) = Inst::br(to.1);
+            return true;
+        }
+        let share = f.switch_cases(t).next().map(|c| *f.inst(f.term(c.1))).filter(|j| j.op == Op::Br);
+        if share.is_some_and(|j| self.share_load(f, Block(j.a))) {
+            return true;
+        }
         // Cases that do what the default does.
         if f.switch_cases(t).any(|c| c.1 == d) {
             let keep: Vec<(u64, Block)> = f.switch_cases(t).filter(|c| c.1 != d).collect();
@@ -1103,29 +1117,94 @@ impl Flow {
         self.switch_values(ctx, f, b, t, &cases)
     }
 
+    /// Three ways or more that each do nothing but read a field of the same object, then meet: the field is chosen, and read once. (Two are for `to_select`.)
+    fn share_load(&mut self, f: &mut Func, m: Block) -> bool {
+        let mut v = f.first(m);
+        while v.is_some() && f.op(v) == Op::Phi {
+            if self.preds[m.ix()].len() > 2 && self.share_load_of(f, m, v) {
+                return true;
+            }
+            v = f.next(v);
+        }
+        false
+    }
+
+    fn share_load_of(&mut self, f: &mut Func, m: Block, v: Val) -> bool {
+        let ty = f.ty(v);
+        let pairs: Vec<(Val, Block)> = f.phi_pairs(v).collect();
+        let mut base = Val::NONE;
+        let mut mem = None::<Inst>;
+        let mut parts: Vec<(Val, Val, i64)> = Vec::new();
+        for &(x, p) in &pairs {
+            let i = *f.inst(x);
+            let plain = i.op == Op::Load && !i.flags.any(Fl::VOLATILE | Fl::NONTEMPORAL) && i.mem().order == Order::NotAtomic;
+            if !plain || i.ty != ty || f.block_of(x) != p || self.count(x) != 1 || f.op(f.term(p)) != Op::Br || f.next(x) != f.term(p) {
+                return false;
+            }
+            // Before it, its address at most.
+            let a = i.va();
+            let (from, field, off) = match f.inst(a) {
+                g if g.op == Op::Gep && g.vb().is_none() && f.block_of(a) == p && self.count(a) == 1 => (g.va(), a, g.disp() as i64),
+                _ => (a, Val::NONE, 0),
+            };
+            let from = self.get(from);
+            if f.prev(x) != field || field.is_some() && f.prev(field).is_some() || base.is_some() && from != base {
+                return false;
+            }
+            base = from;
+            let all = mem.get_or_insert(i);
+            all.flags = Fl(all.flags.0 & i.flags.0);
+            all.sub = if all.mem().align <= i.mem().align { all.sub } else { i.sub };
+            all.c = if all.c == i.c { all.c } else { 0 };
+            parts.push((x, field, off));
+        }
+        let Some(mut load) = mem else { return false };
+        let choices: Vec<(Val, Block)> = parts.iter().zip(&pairs).map(|(x, p)| (f.iconst(Ty::I64, x.2 as u64), p.1)).collect();
+        let which = f.phi(Ty::I64, &choices);
+        let which = f.insert_before(v, which);
+        let at = f.first_non_phi(m);
+        let field = f.insert_before(at, Inst::gep(base, which, 1, 0));
+        load.a = field.0;
+        let new = f.insert_before(at, load);
+        for x in [base, which, field] {
+            self.used(x, 1);
+        }
+        let n = self.count(v);
+        self.used(new, n);
+        self.fwd.set(v, new);
+        f.remove(v);
+        for (x, field, _) in parts {
+            f.remove(x);
+            if field.is_some() {
+                f.remove(field);
+            }
+        }
+        true
+    }
+
     /// A switch that only chooses values: computed, or read from a table.
     fn switch_values(&mut self, ctx: &Ctx, f: &mut Func, b: Block, t: Val, cases: &[(u64, Block)]) -> bool {
         let x = f.inst(t).va();
         let d = f.switch_default(t);
         let ty = f.ty(x);
-        // Each target is the common one, or an empty block that goes there.
-        let through = |s: &Self, f: &Func, c: Block| -> (Block, Block) {
+        // Each target is the common one, or an empty block that goes there. (Others may go through it: they keep it.)
+        let through = |f: &Func, c: Block| -> (Block, Block) {
             let j = f.inst(f.first(c));
-            if j.op == Op::Br && s.preds[c.ix()].iter().all(|&p| p == b) && !f.addr_taken.contains(&c) {
+            if j.op == Op::Br && !f.addr_taken.contains(&c) {
                 (Block(j.a), c)
             } else {
                 (c, b)
             }
         };
-        let (m, _) = through(self, f, cases[0].1);
+        let (m, _) = through(f, cases[0].1);
         if m == b || f.op(f.first(m)) != Op::Phi || cases.len() < 3 {
             return false;
         }
         let dead_default = f.op(f.first(d)) == Op::Unreachable;
-        if cases.iter().any(|c| through(self, f, c.1).0 != m) {
+        if cases.iter().any(|c| through(f, c.1).0 != m) {
             return false;
         }
-        let default = through(self, f, d);
+        let default = through(f, d);
         // The default does something else: a test before.
         let inside = default.0 == m;
         let (lo, hi) = (cases[0].0, cases.last().unwrap().0);
@@ -1150,7 +1229,7 @@ impl Flow {
             let mut c = 0;
             for k in 0..size {
                 if c < cases.len() && cases[c].0 - lo == k {
-                    let from = through(self, f, cases[c].1).1;
+                    let from = through(f, cases[c].1).1;
                     let x = f.phi_from(v, from).unwrap();
                     vals.push(self.get(x));
                     c += 1;
@@ -1175,7 +1254,7 @@ impl Flow {
                 Plan::Same(*vals.iter().find(|x| x.is_some()).unwrap())
             } else if let Some(p) = linear(f, vals, vt, ty) {
                 p
-            } else if let Some(p) = bitmap(f, vals, vt) {
+            } else if let Some(p) = bitmap(f, vals, vt, self.last) {
                 p
             } else if self.last {
                 Plan::Table
@@ -1229,10 +1308,19 @@ impl Flow {
                     let y = self.emit(ctx, f, made, Inst::bin(Op::Mul, *word, y, k));
                     let k = f.iconst(*word, *map);
                     let y = self.emit(ctx, f, made, Inst::bin(Op::LShr, *word, k, y));
-                    if *word == vt { y } else { self.emit(ctx, f, made, Inst::un(Op::Trunc, vt, y)) }
+                    let y = if *each < vt.bits().min(word.bits()) {
+                        let k = f.iconst(*word, trunc(u64::MAX, *each));
+                        self.emit(ctx, f, made, Inst::bin(Op::And, *word, y, k))
+                    } else {
+                        y
+                    };
+                    resize(self, ctx, f, made, y, vt)
                 }
                 Plan::Table => {
-                    let bytes = vt.store_bytes().next_power_of_two();
+                    // Small numbers in a small table.
+                    let most = vals.iter().filter(|x| x.is_some()).map(|&x| if f.op(x) == Op::IConst { f.inst(x).imm() } else { u64::MAX }).max().unwrap_or(0);
+                    let ty = if vt.is_int() && vt.bits() > 8 && most < 256 { Ty::I8 } else { vt };
+                    let bytes = ty.store_bytes().next_power_of_two();
                     let mut t = crate::Pending { bytes: Vec::new(), addresses: Vec::new(), align: bytes.trailing_zeros() as u8 };
                     for &x in vals {
                         let at = t.bytes.len();
@@ -1252,11 +1340,11 @@ impl Flow {
                     let s = f.sym_addr(s, 0);
                     let y = resize(self, ctx, f, made, at, Ty::I64);
                     let p = self.emit(ctx, f, made, Inst::gep(s, y, bytes as u16, 0).with(Fl::INBOUNDS));
-                    let l = Inst::load(vt, p, Mem::plain(bytes.trailing_zeros() as u8)).with(Fl::INVARIANT);
+                    let l = Inst::load(ty, p, Mem::plain(bytes.trailing_zeros() as u8)).with(Fl::INVARIANT);
                     let end = f.term(made);
                     let l = f.insert_before(end, l);
                     self.used(p, 1);
-                    l
+                    resize(self, ctx, f, made, l, vt)
                 }
             };
             results.push(r);
@@ -1270,7 +1358,11 @@ impl Flow {
         } else {
             *f.inst_mut(t) = Inst::br(m);
         }
-        let old: Vec<Block> = out.iter().copied().filter(|&s| s != m && !(s == d && !inside)).collect();
+        let (old, kept): (Vec<Block>, Vec<Block>) =
+            (out.iter().copied().filter(|&s| s != m && !(s == d && !inside))).partition(|s| self.preds[s.ix()].iter().all(|&p| p == b));
+        for s in kept {
+            self.drop_pred(s, b);
+        }
         for ((v, _, _, other), r) in phis.iter().zip(results) {
             let ty = f.ty(*v);
             let mut pairs: Vec<(Val, Block)> = f.phi_pairs(*v).filter(|p| p.1 != b && !old.contains(&p.1)).collect();
@@ -1299,7 +1391,7 @@ impl Flow {
             l.push(b);
         }
         for s in old {
-            if f.first(s).is_some() && self.preds[s.ix()].iter().all(|&p| p == b) {
+            if f.first(s).is_some() {
                 f.remove(f.first(s));
                 self.preds[s.ix()].clear();
             }
@@ -1353,11 +1445,16 @@ fn linear(f: &Func, vals: &[Val], vt: Ty, _index: Ty) -> Option<Plan> {
     v.windows(2).all(|p| trunc(p[1].wrapping_sub(p[0]), w) == step).then_some(Plan::Linear { first: v[0], step })
 }
 
-fn bitmap(f: &Func, vals: &[Val], vt: Ty) -> Option<Plan> {
+/// `packed`: small numbers of a larger type too, which hides them from the passes that follow values through phis.
+fn bitmap(f: &Func, vals: &[Val], vt: Ty, packed: bool) -> Option<Plan> {
     if !vt.is_int() {
         return None;
     }
-    let each = vt.bits();
+    let mut each = vt.bits();
+    if packed && each > 8 {
+        let most = vals.iter().filter(|x| x.is_some()).map(|&x| if f.op(x) == Op::IConst { f.inst(x).imm() } else { 0 }).max()?;
+        each = (64 - most.leading_zeros()).next_power_of_two().max(4).min(each);
+    }
     let total = each as usize * vals.len();
     if total > 64 {
         return None;
