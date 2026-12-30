@@ -1011,6 +1011,8 @@ impl Lg<'_> {
                 let l = self.and_imm(x, m);
                 let l = self.shift(Op::Shl, l, n);
                 x = self.bin(Op::Or, h, l);
+                // (For x64: `h + 4 * l` in one instruction.)
+                self.f.inst_mut(x).flags.set(Fl::DISJOINT);
             }
         }
         x

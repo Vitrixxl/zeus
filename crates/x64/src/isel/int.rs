@@ -538,6 +538,21 @@ impl Isel<'_> {
                 self.zext_reg(d, a, n);
                 return Ok(());
             }
+            // The bits from n to 31: a shift of the low half.
+            let i = *self.f.inst(x);
+            if sz == Size::Q
+                && !self.want_flags
+                && i.op == Op::LShr
+                && self.single(x)
+                && self.s.vmap[x.ix()].is_none()
+                && let Some(n) = self.f.as_iconst(i.vb())
+                && (1..32).contains(&n)
+                && c == u32::MAX as u64 >> n
+            {
+                let a = self.reg(i.va())?;
+                self.emit(MInst::new(O::SHR, Size::D).d(d).a(a).i(n as i32));
+                return Ok(());
+            }
             let a = self.reg(x)?;
             if sz == Size::Q {
                 let s = c as i64;

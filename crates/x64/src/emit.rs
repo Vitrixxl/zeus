@@ -656,7 +656,7 @@ impl Out<'_> {
     fn check_guard(&mut self, busy: Mask) {
         if let Some(at) = self.m.guard {
             let m = self.mem_of(Addr::base(R::FRAME, at));
-            let t = [R11, R10, RBX].into_iter().find(|r| (busy | self.m.kept) >> r.0 & 1 == 0).unwrap_or(R11);
+            let t = [R11, R10, RBX, RAX, RCX, RDX, RSI, RDI, R8, R9].into_iter().find(|r| (busy | self.m.kept) >> r.0 & 1 == 0).unwrap_or(R11);
             self.a.load(Size::Q, t, m);
             self.a.alu(Alu::Cmp, Size::Q, t, SECRET);
             self.a.jcc(Cc::Ne, self.smashed);

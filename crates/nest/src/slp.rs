@@ -1736,7 +1736,7 @@ impl Slp<'_> {
         if crate::VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
             self.dump(cost);
         }
-        if self.nodes.len() > MAX_NODES || cost > -2 {
+        if self.nodes.len() > MAX_NODES || cost > -2 || self.nodes.iter().any(|n| n.kind == Kind::Phi) && self.waits(cost) {
             return false;
         }
         let mut blocks: Vec<Block> =
@@ -1752,6 +1752,83 @@ impl Slp<'_> {
         }
         self.emit(plans);
         true
+    }
+
+    /// In a loop where each turn needs the results of the one before, vectors only help if there is more work than waiting: hashes multiply four
+    /// numbers side by side, each by its own chain, and a vector multiplication takes three times longer to give its result.
+    fn waits(&self, cost: i32) -> bool {
+        for (id, n) in self.nodes.iter().enumerate() {
+            if n.kind != Kind::Phi {
+                continue;
+            }
+            let head = self.f.block_of(n.lanes[0]);
+            let first = self.order[head.ix()];
+            let Some((k, latch)) = self.f.phi_pairs(n.lanes[0]).map(|p| p.1).enumerate().find(|(_, p)| self.order[p.ix()] >= first) else { continue };
+            // [vector, scalar]
+            let mut far: Vec<Option<[i32; 2]>> = vec![None; self.nodes.len()];
+            let [vec, one] = self.wait(n.ops[k], id as u32, &mut far);
+            if vec <= one {
+                continue;
+            }
+            // Half operations of one turn, as scalars.
+            let (deep, last) = (self.depth[head.ix()], self.order[latch.ix()]);
+            let mut work = 0;
+            for &b in &self.f.layout {
+                if !(first..=last).contains(&self.order[b.ix()]) || self.depth[b.ix()] < deep {
+                    continue;
+                }
+                if self.depth[b.ix()] > deep {
+                    work = 0;
+                    break;
+                }
+                for v in self.f.block_insts(b) {
+                    if !matches!(self.f.op(v), Op::Phi | Op::Call | Op::Invoke) {
+                        work += self.cost.op(self.shape(v, 1, Arg::Any)).min(100);
+                    }
+                }
+            }
+            if work > 0 && vec.max((work + cost) / 10) > one.max(work / 10) {
+                return true;
+            }
+        }
+        false
+    }
+    /// Cycles between phi `from` and node `n`, for vectors and for one lane; negative when `n` does not depend on it.
+    fn wait(&self, n: u32, from: u32, far: &mut Vec<Option<[i32; 2]>>) -> [i32; 2] {
+        const NO: [i32; 2] = [i32::MIN; 2];
+        if n == from {
+            return [0, 0];
+        }
+        if let Some(r) = far[n as usize] {
+            return r;
+        }
+        far[n as usize] = Some(NO);
+        let node = &self.nodes[n as usize];
+        let mut r = NO;
+        let below: Vec<u32> = match node.kind {
+            Kind::Phi => Vec::new(),
+            Kind::Perm(o, _) => vec![o],
+            Kind::Concat(a, b) => vec![a, b],
+            _ => node.ops.clone(),
+        };
+        for o in below {
+            let x = self.wait(o, from, far);
+            r = [r[0].max(x[0]), r[1].max(x[1])];
+        }
+        if r != NO {
+            let lanes = node.lanes.len() as u32;
+            let arg = node.ops.get(1).map_or(Arg::Any, |&o| self.arg_of(o));
+            let own = match node.kind {
+                Kind::Same | Kind::SelectOne | Kind::Alt(..) => [
+                    self.cost.latency(self.shape(node.lanes[0], lanes, arg)) + matches!(node.kind, Kind::Alt(..)) as i32,
+                    self.cost.latency(self.shape(node.lanes[0], 1, arg)),
+                ],
+                _ => [1, 0],
+            };
+            r = [r[0] + own[0], r[1] + own[1]];
+        }
+        far[n as usize] = Some(r);
+        r
     }
 
     fn dump(&self, cost: i32) {

@@ -6,7 +6,9 @@ use crate::simplify::{as_intrin, as_neg, as_not, intrin_is, is_const, is_num};
 impl Cx<'_> {
     pub(super) fn select(&mut self, i: &Inst) -> R {
         let (c, t, e, ty) = (i.va(), i.vb(), i.vc(), i.ty);
-        if let Some(x) = as_not(self.f, c) {
+        // `!x && t` and `!x || t` are written that way: see `select_bool`.
+        let logic = ty == Ty::I1 && (self.f.as_iconst(e) == Some(0) || self.f.as_iconst(t) == Some(1));
+        if !logic && let Some(x) = as_not(self.f, c) {
             return Some(To::Inst(Inst::select(ty, x, e, t)));
         }
         if self.f.ty(c).is_vec() {
@@ -204,7 +206,7 @@ impl Cx<'_> {
 
     /// Two comparisons of the same values (with constants): joined, they see no more poison than the first alone.
     fn same_inputs(&self, a: Val, b: Val) -> bool {
-        let (x, y) = (self.f.inst(a), self.f.inst(b));
+        let (x, y) = (self.test_of(a), self.test_of(b));
         if !matches!(x.op, Op::ICmp | Op::FCmp) || x.op != y.op {
             return false;
         }

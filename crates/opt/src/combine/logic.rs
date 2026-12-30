@@ -640,6 +640,13 @@ impl Cx<'_> {
             }
             let d = *self.f.inst(a);
             let not = k == fold::mask(w);
+            // The opposite of a test, as a number. (Of another boolean: written this way, see `cast`.)
+            if k == 1 && d.op == Op::ZExt && w > 1 && matches!(self.f.op(d.va()), Op::ICmp | Op::FCmp) && self.once(a) && self.once(d.va()) {
+                let ones = self.f.ty(d.va());
+                let ones = fold::all_ones(self.f, ones);
+                let x = self.emit(Inst::bin(Op::Xor, self.f.ty(d.va()), d.va(), ones));
+                return Some(To::Inst(Inst::un(Op::ZExt, ty, x)));
+            }
             if not {
                 match d.op {
                     // The opposite test.
@@ -800,9 +807,22 @@ impl Cx<'_> {
         self.common(Op::Xor, a, b, ty)
     }
 
+    /// The instruction `v`; `!(x == y)`, there when `x == y` is used elsewhere, is a comparison too.
+    pub(super) fn test_of(&self, v: Val) -> Inst {
+        let i = *self.f.inst(v);
+        if i.op == Op::Xor
+            && let Some(n) = as_not(self.f, v)
+            && let n = *self.f.inst(n)
+            && n.op == Op::ICmp
+        {
+            return Inst { sub: n.ipred().inverse() as u16, ..n };
+        }
+        i
+    }
+
     /// Two tests on the same values joined by And (`both`) or by Or: one test when possible.
     pub(super) fn join_tests(&mut self, both: bool, a: Val, b: Val, ty: Ty) -> R {
-        let (x, y) = (*self.f.inst(a), *self.f.inst(b));
+        let (x, y) = (self.test_of(a), self.test_of(b));
         if x.op == Op::FCmp && y.op == Op::FCmp {
             return self.join_fcmps(both, &x, &y);
         }

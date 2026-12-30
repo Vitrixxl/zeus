@@ -63,6 +63,37 @@ impl Cost {
         if s.n == 1 { self.scalar(s) } else { self.vector(s) }
     }
 
+    /// Cycles from the operands to the result. For computations where each turn of a loop waits for the one before.
+    pub fn latency(&self, s: Shape) -> i32 {
+        let vec = s.n > 1;
+        let bits = s.ty.bits();
+        match s.op {
+            Op::Mul if !vec => 3,
+            Op::Mul if s.arg == Arg::Const || !matches!(s.arg, Arg::Splat(c) if c.count_ones() <= 2) => match bits {
+                16 => 5,
+                32 if self.sse41() => 10,
+                _ => 8,
+            },
+            Op::Mul => 3,
+            Op::FAdd | Op::FSub | Op::FMul => 4,
+            Op::FDiv => 13,
+            Op::UDiv | Op::URem | Op::SDiv | Op::SRem => 12,
+            Op::ZExt | Op::Trunc | Op::BitCast | Op::Freeze if !vec => 0,
+            Op::SiToFp | Op::UiToFp | Op::FpToSi | Op::FpToUi | Op::FpExt | Op::FpTrunc => 4,
+            Op::Shl | Op::LShr | Op::AShr if vec && !matches!(s.arg, Arg::Uniform | Arg::Splat(_)) && !self.avx2() => 4,
+            Op::Select if vec && !self.sse41() => 2,
+            Op::Load => 5,
+            Op::Intrin => match Intrinsic::from(s.sub) {
+                Intrinsic::Fshl | Intrinsic::Fshr if vec => 2,
+                Intrinsic::Fma | Intrinsic::FMulAdd => if self.feat.has(Feat::FMA) { 4 } else { 8 },
+                Intrinsic::Sqrt => 14,
+                // Counted in half operations.
+                i => (self.intrinsic(i, s.ty, s.n) / self.regs(s.ty, s.n) / 2).clamp(1, 12),
+            },
+            _ => 1,
+        }
+    }
+
     fn scalar(&self, s: Shape) -> i32 {
         let wide = s.ty.bits() > 64;
         match s.op {

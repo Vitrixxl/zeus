@@ -1,6 +1,7 @@
 //! Clean-ups on the final code, block by block: zeros with xor, comparisons next to their branch, copies nobody needs.
 use crate::finish::Fin;
 use crate::mir::*;
+use zeus_obj::Size;
 
 /// Registers an instruction of the final code reads and writes (memory operands included).
 fn effects(m: &MFunc, i: &MInst) -> (Mask, Mask) {
@@ -150,11 +151,39 @@ fn same_places(m: &MFunc, f: &mut Fin) {
     f.squeeze();
 }
 
+/// `mov r11, [table]; jmp r11` at the end of a function: `jmp [table]`. The address must still be there once the registers of the caller are back, and must not be in the frame.
+fn jump_through(m: &MFunc, insts: &mut [MInst]) {
+    let Some((j, rest)) = insts.split_last_mut() else { return };
+    if j.op != O::TAILCALL || !j.a.is_p() || j.has(MFl::MEM) || m.alloca_size != 0 || m.dynamic {
+        return;
+    }
+    let (mut written, mut stored) = (0, false);
+    for k in (0..rest.len()).rev().take(12) {
+        let i = rest[k];
+        if i.op == O::LD && i.size() == Size::Q && i.d == j.a && i.has(MFl::MEM) {
+            let plain = |r: R| r.is_none() || r.is_p() && r.bit() & (m.kept | written | 1 << 4 | 1 << 5) == 0;
+            // (A table at a fixed address, or a register that nobody has written since.)
+            if !stored && plain(i.base) && (plain(i.idx) || i.idx.as_sym().is_some()) {
+                *j = MInst { a: R::NONE, ..j.mem(i.addr()) };
+                rest[k] = MInst::new(O::NOP, Size::Q);
+            }
+            return;
+        }
+        let (u, d) = effects(m, &i);
+        if (u | d) & j.a.bit() != 0 {
+            return;
+        }
+        written |= d;
+        stored |= i.op.flags().any(OFl::STORES | OFl::IMPL);
+    }
+}
+
 pub fn run(m: &MFunc, f: &mut Fin) {
     same_places(m, f);
     for b in 0..f.blocks.len() {
         let bl = f.blocks[b];
         let insts = &mut f.insts[bl.first as usize..bl.end as usize];
+        jump_through(m, insts);
         let branch = matches!(bl.term, Term::If(_) | Term::IfOeq);
         if branch {
             // The last instruction that sets the flags, and only moves after it: they go first when they can.
@@ -184,6 +213,16 @@ pub fn run(m: &MFunc, f: &mut Fin) {
             let fl = i.op.flags();
             if i.op == O::MOVI && i.imm == 0 && i.disp == 0 && !live {
                 i.op = O::ZERO;
+                continue;
+            }
+            // x * 2 is x + x: one cycle instead of two for `lea`, and a displacement of one byte.
+            if (i.op == O::LEA || i.has(MFl::MEM)) && i.base.is_none() && i.idx.is_p() && i.addr().scale == 1 {
+                *i = i.mem(Addr { base: i.idx, scale: 0, ..i.addr() });
+            }
+            // A processor adds a small constant to 64 bits when it renames the registers, for nothing: not with `lea`.
+            if i.op == O::LEA && i.size() == Size::Q && !live && i.base == i.d && i.d.is_p() && i.idx.is_none() && (-1024..1024).contains(&i.disp) && i.disp != 0 {
+                *i = MInst::new(O::ADD, Size::Q).d(i.d).a(i.d).i(i.disp);
+                live = false;
                 continue;
             }
             if fl.has(OFl::SETS) {

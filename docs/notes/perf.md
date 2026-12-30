@@ -286,3 +286,15 @@ Left there: rs-chess 0.91, rs-lz4 0.93, rs-regex 0.94, rs-collections 0.95, rs-s
 **ss-dry 0.78 to 1.47** (small core; 03:00): an access at a constant distance inside an object (`gep inbounds`) cannot be in a variable too small to hold it (`alias.rs::before`): `p->field` no longer
 hides that `static int` or a global of 4 bytes is constant in a loop. And two stores of 32-bit constants side by side are one of 64 bits, even when that number takes a register (`merge.rs`).
 Tried: functions and hot loops aligned to 32 bytes instead of 16: 1.155 before and after, some 5 % up and some 5 % down. Left at 16.
+
+**Real programs with their own benchmarks** (2026-12-30, 03:35; lz4, zstd). `lz4 -d` was 0.88 times clang and `lz4 -1` 0.94. Three causes, none of them seen by the 341 programs:
+- XXH32: four numbers multiplied side by side, each turn waiting for the one before. `slp.rs` made vectors of them (fewer operations), but a vector multiplication gives its result three times later
+  than a scalar one. `Slp::waits` compares the cycles of the chain from phi to phi with the work of the turn. 272 M cycles instead of 360; clang 274.
+- `Cx::once` said yes for a value read by an operand that stays: `icmp (zext x), 15` became a test of its own on another width, computed twice. Decompression: 9 % fewer instructions.
+- `switch (c ? 7 : 0)` was not a branch.
+- What was left is x64's (`llc` on our IR is level with clang): 4 to 5 % of both directions of lz4.
+zstd: level 3 1.03, level 16 1.15, decompression 1.11.
+
+**Keys compared in trees** (awfy-cd, C++'s and Rust's `cmp`): what compares gives -1, 0 or 1 and its caller reads the sign. `Cx::into_select` does the operation with a constant on the two arms, `!(x == y)`
+joins with other tests (`test_of`): six instructions less at each level of a search. **`for _ in 0..n` of Rust**: a boolean that went through a number (`trunc (zext b ^ 1)`), and a choice the branch of the
+loop has settled (`known_on_edge`): the loop is a `memset` now. A load moved out of a loop next to the same one: the phi between them no longer looks like a first turn to peel (`licm.rs::earlier`).

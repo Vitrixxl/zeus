@@ -1457,6 +1457,15 @@ impl Cx<'_> {
         let from = self.f.ty(a);
         let (w, fw) = (ty.scalar().bits(), from.scalar().bits());
         if ty.scalar() == Ty::I1 && !ty.is_vec() && fw <= 64 {
+            // A boolean that went through a number, and its opposite: `x as usize ^ 1`.
+            let (b, not) = match with_const(self.f, a, Op::Xor) {
+                Some((x, 1)) => (x, true),
+                _ => (a, false),
+            };
+            if let Some(b) = crate::simplify::is_op(self.f, b, Op::ZExt).map(|z| z.va()).filter(|&b| self.f.ty(b) == Ty::I1) {
+                let not = self.f.iconst(Ty::I1, not as u64);
+                return Some(To::Inst(Inst::bin(Op::Xor, ty, b, not)));
+            }
             // A test of the low bit. Known to be the only one: already as simple as it gets.
             if i.flags.has(Fl::NUW) {
                 return None;

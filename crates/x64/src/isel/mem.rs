@@ -135,12 +135,39 @@ impl Isel<'_> {
                 return Ok(());
             }
         }
+        if let Some(by) = self.lowered(v)
+            && self.f.ty(v).bits() == 64
+            && let d = (by as i64 * (1 << scale)).wrapping_add(a.disp as i64)
+            && d as i32 as i64 == d
+        {
+            (a.idx, a.scale, a.disp) = (self.vreg_of(v), scale, d as i32);
+            return Ok(());
+        }
         if let Some((n, by)) = self.stepped(v)
             && self.f.ty(v).bits() == 64
             && let d = by.wrapping_mul(1 << scale).wrapping_add(a.disp as i64)
             && d as i32 as i64 == d
         {
             (v, a.disp) = (n, d as i32);
+        }
+        // ((x >> n) & m) << k, n <= k: x & (m << n), and what is left of the scale. (Tables read by a few bits of a number.)
+        let i = *self.f.inst(v);
+        if i.op == Op::And
+            && self.single(v)
+            && self.s.vmap[v.ix()].is_none()
+            && let (Some(m), x) = (self.f.as_iconst(i.vb()), i.va())
+            && let k = *self.f.inst(x)
+            && k.op == Op::LShr
+            && self.single(x)
+            && self.s.vmap[x.ix()].is_none()
+            && let Some(n) = self.f.as_iconst(k.vb())
+            && (1..=scale as u64).contains(&n)
+            && m << n <= i32::MAX as u64
+        {
+            let (from, t) = (self.reg(k.va())?, self.gpr(Size::D));
+            self.emit(MInst::new(O::AND, Size::D).d(t).a(from).i((m << n) as i32));
+            (a.idx, a.scale) = (t, scale - n as u8);
+            return Ok(());
         }
         a.idx = self.reg(v)?;
         a.scale = scale;

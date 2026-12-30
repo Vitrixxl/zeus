@@ -1,5 +1,6 @@
 //! Phis.
 use super::*;
+use crate::simplify::as_not;
 
 impl Cx<'_> {
     pub(super) fn visit_phi(&mut self, v: Val) {
@@ -113,6 +114,15 @@ impl Cx<'_> {
                 let c = self.s.fwd.get(i.va());
                 if c == x {
                     return Some(self.f.iconst(Ty::I1, yes as u64));
+                }
+                // A choice this branch has settled.
+                let d = *self.f.inst(x);
+                if d.op == Op::Select {
+                    let s = self.s.fwd.get(d.va());
+                    let truth = if s == c { Some(yes) } else if as_not(self.f, c) == Some(s) || as_not(self.f, s) == Some(c) { Some(!yes) } else { None };
+                    if let Some(truth) = truth {
+                        return Some(self.s.fwd.get(if truth { d.vb() } else { d.vc() }));
+                    }
                 }
                 let q = *self.f.inst(c);
                 let p = if yes { IPred::Eq } else { IPred::Ne };

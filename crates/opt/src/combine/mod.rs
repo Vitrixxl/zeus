@@ -110,6 +110,8 @@ pub(crate) struct Cx<'a> {
     pub block: Block,
     pub version: Version,
     depth: u32,
+    /// The first operands of the instruction being visited, as they were when the visit began.
+    root: [Val; 3],
 }
 
 /// Facts from the tables of the combiner.
@@ -195,7 +197,7 @@ impl Combine {
         self.facts.clear();
         self.loads.clear();
         let entry = f.entry();
-        let mut cx = Cx { ctx, f, s: self, opt, at: Val::NONE, block: entry, version: Version::ENTRY, depth: 0 };
+        let mut cx = Cx { ctx, f, s: self, opt, at: Val::NONE, block: entry, version: Version::ENTRY, depth: 0, root: [Val::NONE; 3] };
         let mut dead = false;
         for k in 0..cx.s.cfg.rpo.len() {
             let b = cx.s.cfg.rpo[k];
@@ -751,7 +753,29 @@ impl<'a> Cx<'a> {
     /// Would `v` go away if the instruction being rewritten did not use it?
     #[inline]
     pub fn once(&self, v: Val) -> bool {
-        self.uses(v) <= 1
+        self.uses(v) <= 1 && (self.root.contains(&v) || !self.kept_by_root(v))
+    }
+    /// A rule went through an operand, `zext v` or `v + 1`, and reads `v` now: its only use counted so far may be that operand, which stays if
+    /// something else uses it.
+    fn kept_by_root(&self, v: Val) -> bool {
+        self.root.iter().any(|&o| {
+            if o.is_none() || self.f.op(o).is_const() {
+                return false;
+            }
+            let i = self.f.inst(o);
+            if !i.op.is_pure() || i.op == Op::Phi {
+                return false;
+            }
+            let more = self.uses(o) > 1;
+            let mut found = false;
+            self.f.each_operand(o, |x| {
+                found |= more && x == v;
+                if !found && x != v && !self.f.op(x).is_const() && (more || self.uses(x) > 1) && self.f.inst(x).op.is_pure() && self.f.op(x) != Op::Phi {
+                    self.f.each_operand(x, |y| found |= y == v);
+                }
+            });
+            found
+        })
     }
     fn use_more(&mut self, v: Val, n: u32) {
         if self.s.uses.len() <= v.ix() {
@@ -916,6 +940,9 @@ impl<'a> Cx<'a> {
                 stack[k - 1]
             });
         }
+        for k in 0..3 {
+            self.root[k] = stack.get(base + k).copied().unwrap_or(Val::NONE);
+        }
         stack.truncate(base);
         self.s.stack = stack;
         match i.op {
@@ -1035,6 +1062,31 @@ impl<'a> Cx<'a> {
     }
 
     fn rules(&mut self, i: &Inst) -> R {
+        self.rules_of(i).or_else(|| if i.op.is_int_bin() { self.into_select(i) } else { None })
+    }
+    /// `(c ? 1 : x) >> 31` is `c ? 0 : x >> 31`: with a number on one side, the operation is done there now. What compares two keys gives -1, 0 or 1,
+    /// and only its sign is read.
+    fn into_select(&mut self, i: &Inst) -> R {
+        let (a, b) = (i.va(), i.vb());
+        if !i.ty.is_int() || i.ty == Ty::I1 || i.op.is_div() {
+            return None;
+        }
+        let (s, left) = if self.f.as_iconst(b).is_some() {
+            (a, true)
+        } else if self.f.as_iconst(a).is_some() {
+            (b, false)
+        } else {
+            return None;
+        };
+        let d = *self.f.inst(s);
+        if d.op != Op::Select || self.f.as_iconst(d.vb()).is_none() && self.f.as_iconst(d.vc()).is_none() || !self.once(s) {
+            return None;
+        }
+        let mut arm = |x: Val| self.emit(if left { Inst { a: x.0, ..*i } } else { Inst { b: x.0, ..*i } });
+        let (x, y) = (arm(d.vb()), arm(d.vc()));
+        Some(To::Inst(Inst::select(i.ty, d.va(), x, y)))
+    }
+    fn rules_of(&mut self, i: &Inst) -> R {
         use Op::*;
         match i.op {
             Add => self.add(i),

@@ -59,7 +59,7 @@ impl Licm {
             }
             let mut h = Here { ctx, an, l, sure, budget: BUDGET };
             self.collect(ctx, f, fwd);
-            changed |= self.hoist(f, &mut h, pre);
+            changed |= self.hoist(f, &mut h, pre, fwd);
             changed |= self.promote(f, &mut h, pre, &mut fr, fwd);
             changed |= self.sink(f, &h, fwd);
         }
@@ -107,8 +107,9 @@ impl Licm {
         self.writes.sort_by_key(|&v| !matches!(f.op(v), Op::Call | Op::Invoke | Op::Asm));
     }
 
-    fn hoist(&mut self, f: &mut Func, h: &mut Here, pre: Block) -> bool {
+    fn hoist(&mut self, f: &mut Func, h: &mut Here, pre: Block, fwd: &mut Fwd) -> bool {
         let at = f.term(pre);
+        let mut known = false;
         let mut stopped = false;
         let mut changed = false;
         let mustprogress = f.attrs.has(FnAttr::MUSTPROGRESS);
@@ -120,6 +121,9 @@ impl Licm {
             let mut v = f.first(b);
             while v.is_some() {
                 let next = f.next(v);
+                if known {
+                    f.map_operands(v, |o| fwd.get(o));
+                }
                 let i = *f.inst(v);
                 let runs = sure && !stopped;
                 if !matches!(i.op, Op::Phi | Op::Alloca | Op::LandingPad) && !i.op.is_term() {
@@ -128,6 +132,13 @@ impl Licm {
                     if inv && self.can_hoist(f, h, v, &i, runs) {
                         f.move_before(at, v);
                         changed = true;
+                        if i.op == Op::Load
+                            && let Some(o) = self.earlier(f, h, pre, v)
+                        {
+                            // Not removed: what is known of the addresses may name it.
+                            fwd.set(v, o);
+                            known = true;
+                        }
                         v = next;
                         continue;
                     }
@@ -139,7 +150,74 @@ impl Licm {
         if changed {
             self.mems.retain(|&m| !h.inv(f, m));
         }
+        if known {
+            self.still(f, h, fwd);
+        }
         changed
+    }
+    /// A value read before the loop and in it, at the same place: its phi, which receives the same thing from both sides, does not move either. Left
+    /// alone, it would look like a first turn that is not like the others.
+    fn still(&mut self, f: &mut Func, h: &Here, fwd: &mut Fwd) {
+        let mut v = f.first(h.an.header(h.l));
+        while f.op(v) == Op::Phi {
+            let next = f.next(v);
+            let mut only = Val::NONE;
+            let same = f.phi_pairs(v).all(|(x, _)| {
+                let x = fwd.get(x);
+                let ok = x == v || only.is_none() || x == only;
+                if x != v {
+                    only = x;
+                }
+                ok
+            });
+            if same && only.is_some() {
+                fwd.set(v, only);
+            }
+            v = next;
+        }
+        for &b in &self.blocks {
+            let mut v = f.first(b);
+            while v.is_some() {
+                f.map_operands(v, |o| fwd.get(o));
+                v = f.next(v);
+            }
+        }
+    }
+    /// What this load, now at the end of `pre`, reads: was it read or written just before, with no write in between?
+    fn earlier(&mut self, f: &Func, h: &mut Here, pre: Block, v: Val) -> Option<Val> {
+        let i = *f.inst(v);
+        let l = self.alias.loc(f, v);
+        let (mut b, mut w) = (pre, f.prev(v));
+        for _ in 0..3 {
+            for _ in 0..24 {
+                if w.is_none() {
+                    break;
+                }
+                let o = f.inst(w);
+                match o.op {
+                    Op::Load if o.a == i.a && o.ty == i.ty && simple(o) => return Some(w),
+                    Op::Store if o.b == i.a && f.ty(o.va()) == i.ty && simple(o) => return Some(o.va()),
+                    _ if zeus_opt::memory::writes(h.ctx, f, w) => {
+                        if h.budget == 0 {
+                            return None;
+                        }
+                        h.budget -= 1;
+                        if self.alias.mod_ref(h.ctx, f, w, &l, true).writes {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+                w = f.prev(w);
+            }
+            if w.is_some() {
+                return None;
+            }
+            let &[up] = h.an.cfg.preds(b) else { return None };
+            b = up;
+            w = f.term(b);
+        }
+        None
     }
     fn can_hoist(&mut self, f: &Func, h: &mut Here, v: Val, i: &Inst, runs: bool) -> bool {
         match i.op {

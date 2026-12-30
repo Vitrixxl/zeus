@@ -561,13 +561,14 @@ impl<'a> Isel<'a> {
             self.emit(MInst::new(O::LEA, wide(ty)).d(d).mem(Addr::base(a, by)));
         }
     }
-    /// Does nobody but the comparison and the step read this counter? It can then start one step lower.
+    /// Does nobody but the comparison and the step read this counter, or addresses of its loop, that can add the step to what they add already? It can then start
+    /// one step lower: `add; cmp; jcc`, the last two in one operation, and not `cmp; lea; jcc`.
     fn shifts(&self, s: &Step) -> bool {
         let h = self.f.block_of(s.phi);
         let ty = self.f.ty(s.phi);
         self.s.off & 8192 == 0
             && ty.is_int()
-            && self.s.uses[s.phi.ix()] == 2
+            && (self.s.uses[s.phi.ix()] == 2 || self.only_addresses(s))
             && self.s.uses[s.next.ix()] == 1
             && self.s.cfg.preds(h).len() == 2
             // (One way in, one way back.)
@@ -575,6 +576,37 @@ impl<'a> Isel<'a> {
             && self.s.cfg.preds(h)[0] != self.s.cfg.preds(h)[1]
             && s.by.is_some_and(|b| b != i32::MIN as i64)
             && self.s.seq.last().is_some_and(|c| c.op == O::CMP && c.size() == wide(ty) && !c.has(MFl::MEM) && (c.a.is_v() || c.b.is_v()))
+    }
+    /// Is every reader of this counter its step, its comparison, or an address of its loop that is still to be selected?
+    fn only_addresses(&self, s: &Step) -> bool {
+        let l = self.loops.of[self.f.block_of(s.phi).ix()];
+        if l == NONE || self.f.ty(s.phi) != Ty::I64 || !s.by.is_some_and(|b| b.unsigned_abs() < 1 << 20) {
+            return false;
+        }
+        let blocks = &self.loops.loops[l as usize].blocks;
+        if blocks.len() > 6 {
+            return false;
+        }
+        let (mut known, mut seen) = (2, 0);
+        for &b in blocks {
+            if self.s.cfg.order[b.ix()] > self.s.cfg.order[self.blk.ix()] {
+                return false;
+            }
+            let mut v = self.f.first(b);
+            while v.is_some() {
+                let i = self.f.inst(v);
+                if i.op == Op::Gep && i.vb() == s.phi && i.va() != s.phi && matches!(i.sub, 1 | 2 | 4 | 8) {
+                    known += 1;
+                }
+                seen += 1;
+                v = self.f.next(v);
+            }
+        }
+        seen < 60 && known == self.s.uses[s.phi.ix()]
+    }
+    /// If `v` is a counter that started a step lower (`shifts`): what to add to its register to get it.
+    fn lowered(&self, v: Val) -> Option<i32> {
+        self.s.shifted.iter().find(|s| s.0 == v).map(|s| s.1)
     }
     /// If `v` is a counter already stepped here: its new value, and what to add to get the old one.
     fn stepped(&self, v: Val) -> Option<(Val, i64)> {
@@ -791,6 +823,12 @@ impl<'a> Isel<'a> {
             && let Some(r) = self.past_reg(v)?
         {
             return Ok(r);
+        }
+        if let Some(by) = self.lowered(v) {
+            let sz = wide(i.ty);
+            let (d, a) = (self.gpr(sz), self.vreg_of(v));
+            self.emit(MInst::new(O::LEA, sz).d(d).mem(Addr::base(a, by)));
+            return Ok(d);
         }
         if i.op == Op::Alloca && !i.flags.has(Fl::DYNAMIC) && i.sub <= 4 {
             let d = self.m.vreg(false, 3);

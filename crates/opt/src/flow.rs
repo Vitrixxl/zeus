@@ -1031,6 +1031,35 @@ impl Flow {
             *f.inst_mut(t) = Inst::br(to.1);
             return true;
         }
+        // On one of two constants: a branch.
+        let two = *f.inst(x);
+        if two.op == Op::Select
+            && let (Some(k), Some(l)) = (f.as_iconst(two.vb()), f.as_iconst(two.vc()))
+        {
+            let mut out: Vec<(u64, Block)> = f.switch_cases(t).collect();
+            let to = |k| out.iter().find(|c| c.0 == k).map_or(d, |c| c.1);
+            let (yes, no) = (to(k), to(l));
+            out.push((0, d));
+            // One edge stays for each.
+            let mut keep = vec![yes];
+            if no != yes {
+                keep.push(no);
+            }
+            for (_, s) in out {
+                if let Some(at) = keep.iter().position(|&x| x == s) {
+                    keep.swap_remove(at);
+                } else {
+                    f.remove_phi_pred(s, b, false);
+                    self.drop_pred(s, b);
+                }
+            }
+            let c = self.get(two.va());
+            if yes != no {
+                self.used(c, 1);
+            }
+            *f.inst_mut(t) = if yes == no { Inst::br(yes) } else { Inst::cond_br(c, yes, no) };
+            return true;
+        }
         let share = f.switch_cases(t).next().map(|c| *f.inst(f.term(c.1))).filter(|j| j.op == Op::Br);
         if share.is_some_and(|j| self.share_load(f, Block(j.a))) {
             return true;
