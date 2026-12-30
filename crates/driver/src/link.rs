@@ -44,6 +44,10 @@ struct Line {
     own: Vec<String>,
     /// Directories of `-L`.
     dirs: Vec<PathBuf>,
+    /// The linker asked for, by its name (`-fuse-ld=`) or path.
+    linker: Option<String>,
+    /// A linker script rules the output: mold reads none.
+    script: bool,
 }
 
 pub fn expand(args: Vec<String>, depth: u32) -> Result<Vec<String>, String> {
@@ -140,6 +144,8 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
         is_static: false,
         own: Vec::new(),
         dirs: Vec::new(),
+        linker: None,
+        script: false,
     };
     let args = expand(args, 0)?;
     // Library directories count for every -l, even earlier ones.
@@ -182,6 +188,8 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
                     line.level = o.parse().unwrap_or(3);
                 } else if let Some(c) = v.strip_prefix("mcpu=") {
                     line.cpu = Some(c.to_string());
+                } else if let Some(l) = v.strip_prefix("zeus=--linker=") {
+                    line.linker = Some(l.to_string());
                 } else if let Some(o) = v.strip_prefix("zeus=") {
                     line.own.push(o.to_string());
                 }
@@ -214,6 +222,14 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
                 for n in expr.split(|c: char| !(c.is_alphanumeric() || "_.$@".contains(c))) {
                     line.keep.insert(n.as_bytes().to_vec());
                 }
+            }
+            "-T" | "-script" => {
+                line.script = true;
+                // ENTRY(start), PROVIDE(a = b)...: any word may be one of our names.
+                let file = std::iter::once(PathBuf::from(&v)).chain(dirs.iter().map(|d| d.join(&v))).find(|p| p.is_file());
+                let text = file.and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+                let words = text.split(|c| !(c.is_ascii_alphanumeric() || b"_$.".contains(c)));
+                line.keep.extend(words.filter(|w| !w.is_empty()).map(<[u8]>::to_vec));
             }
             "-wrap" => line.wrap.push(v),
             "-version-script" | "-dynamic-list" => {
@@ -356,14 +372,20 @@ fn open<'a>(arg: usize, name: String, data: &'a [u8], live: bool, in_archive: bo
     Ok(Some(o))
 }
 
-fn real_linker() -> Command {
+fn real_linker(asked: Option<&str>, script: bool) -> Command {
     if let Some(l) = std::env::var_os("ZEUS_LINKER") {
         return Command::new(l);
     }
     let me = std::env::current_exe().and_then(std::fs::canonicalize).ok();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<PathBuf> = std::env::split_paths(&path).chain(["/usr/bin".into()]).collect();
-    for name in ["ld.mold", "mold", "ld.lld", "ld.bfd", "ld"] {
+    let asked = asked.filter(|a| !a.contains("zeus"));
+    if let Some(a) = asked.filter(|a| a.contains('/')) {
+        return Command::new(a);
+    }
+    let asked = asked.map(|a| format!("ld.{a}"));
+    let usual: &[&str] = if script { &["ld.bfd", "ld", "ld.lld"] } else { &["ld.mold", "mold", "ld.lld", "ld.bfd", "ld"] };
+    for name in asked.iter().map(String::as_str).chain(usual.iter().copied()) {
         for d in &dirs {
             let p = d.join(name);
             if p.is_file() && std::fs::canonicalize(&p).ok() != me {
@@ -382,7 +404,7 @@ fn brings_malloc(path: &Path, info: &elf::Info) -> bool {
 
 pub fn run(args: Vec<String>) -> Result<i32, String> {
     let line = parse(args)?;
-    let mut linker = real_linker();
+    let mut linker = real_linker(line.linker.as_deref(), line.script);
     // Objects that hold both machine code and bitcode, like Rust's standard library: which one to take.
     let embedded = !line.own.iter().any(|o| o == "--no-embedded");
     // Read every file once, then index what they define.

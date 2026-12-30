@@ -27,6 +27,17 @@ fn needs_llvm(a: &str) -> bool {
     }
 }
 
+/// Whether clang is asked for objects of C or C++, or for the program itself: not for a precompiled header, a module, dependencies, or a mere
+/// check, and not for assembly, whose preprocessing receives the same options.
+fn only_compiles(args: &[String], sources: &[PathBuf]) -> bool {
+    let others = ["-E", "-S", "-M", "-MM", "-fsyntax-only", "--precompile", "-emit-ast", "--analyze", "-emit-llvm"];
+    let language = |l: &str| matches!(l, "c" | "c++" | "cpp-output" | "c++-cpp-output" | "none");
+    let mut languages = args.iter().zip(args.iter().skip(1)).filter(|p| p.0 == "-x").map(|p| &p.1[..]);
+    let mut joined = args.iter().filter(|a| *a != "-x" && !a.starts_with("-xc") || a.contains("header") || a.contains("module")).filter_map(|a| a.strip_prefix("-x"));
+    let extension = |s: &PathBuf| s.extension().is_some_and(|e| matches!(e.to_str(), Some("c" | "cc" | "cpp" | "cxx" | "c++" | "C" | "CPP" | "i" | "ii")));
+    !args.iter().any(|a| others.contains(&&a[..]) || a.starts_with("-save-temps") || a.starts_with("--save-temps")) && languages.all(language) && joined.all(language) && sources.iter().all(extension)
+}
+
 /// Clang, and the option that makes a C++ compiler of it when there is no `clang++`.
 fn clang(cpp: bool) -> Option<(PathBuf, Option<&'static str>)> {
     let alone = |p: PathBuf| (p, None);
@@ -86,6 +97,8 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     for a in &args {
         if previous == "-o" {
             output = Some(PathBuf::from(a));
+        } else if let Some(o) = a.strip_prefix("-o").filter(|o| !o.is_empty() && !o.starts_with("bjc")) {
+            output = Some(PathBuf::from(o));
         }
         let file = !a.starts_with('-') && !matches!(previous, "-o" | "-MF" | "-MT" | "-MQ" | "-include" | "-I" | "-L");
         if file && a.rsplit_once('.').is_some_and(|(_, e)| SOURCES.contains(&e)) {
@@ -96,7 +109,9 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
         previous = a;
     }
     let has = |o: &str| args.iter().any(|a| a == o);
-    let compile_only = ["-c", "-S", "-E", "-M", "-MM", "-fsyntax-only"].iter().any(|o| has(o));
+    let mut compile_only = ["-c", "-S", "-E", "-M", "-MM", "-fsyntax-only", "--precompile", "-emit-ast", "--analyze"].iter().any(|o| has(o));
+    // A header alone is precompiled: with options for the linker, clang would see two outputs.
+    compile_only |= sources.is_empty() && args.iter().any(|a| !a.starts_with('-') && [".h", ".hh", ".hpp", ".hxx", ".h++", ".H"].iter().any(|e| a.ends_with(e)));
     let clang = clang(cpp);
     // The linker found as `ld` in a directory of ours, the one way every compiler driver knows.
     let dir = std::env::temp_dir().join(format!("zeus-cc-{}", std::process::id()));
@@ -115,6 +130,8 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
         let (name, value) = a.split_once('=').unwrap_or((a, "zeus.prof"));
         match name {
             "-fprofile-generate" | "-fprofile-instr-generate" => linker_options.push("--instrument".to_string()),
+            // The linker that finishes the work.
+            "-fuse-ld" => linker_options.push(format!("--linker={value}")),
             "-fprofile-use" | "-fprofile-instr-use" => linker_options.push(format!("--profile={value}")),
             _ => {}
         }
@@ -127,12 +144,11 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
         command.args(given.iter().filter(|a| !ours(a)));
         if !has("-E") && !has("-S") {
             let ours = optimizes && !args.iter().any(|a| needs_llvm(a));
-            let assembly = args.iter().any(|a| a.contains("assembler")) || sources.iter().any(|s| s.extension().is_some_and(|e| e == "S" || e == "s"));
-            if ours || assembly {
+            if ours || !only_compiles(&args, &sources) {
                 command.arg("-flto");
             } else {
                 // The summary that `-flto` adds after LLVM's passes crashes clang 23 at -O0 on a module with an ifunc. But this option
-                // also goes to the preprocessing of assembly, which it would replace.
+                // replaces what clang is asked to do, whatever it is.
                 command.args(["-Xclang", "-emit-llvm-bc"]);
             }
             if ours {
@@ -166,7 +182,7 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     let _ = std::fs::remove_dir_all(&dir);
     let code = status?.code().unwrap_or(1);
     let alone = args.iter().rev().find(|a| a.starts_with("-flto") || *a == "-fno-lto").is_some_and(|a| a == "-fno-lto");
-    if code == 0 && alone && has("-c") {
+    if code == 0 && alone && has("-c") && !has("-emit-llvm") {
         let outputs = match output {
             Some(o) => vec![o],
             None => sources.iter().map(|s| PathBuf::from(s.file_name().unwrap_or_default()).with_extension("o")).collect(),

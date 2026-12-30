@@ -543,8 +543,12 @@ impl<'a> Isel<'a> {
             if s.at != t || !reads(s.phi) || reads(s.next) || self.s.done[s.next.ix()] || self.s.vmap[s.next.ix()].is_none() || ty.bits() < 32 {
                 continue;
             }
-            self.s.done[s.next.ix()] = true;
             let (d, a) = (self.vreg_of(s.next), self.vreg_of(s.phi));
+            // The comparison may read memory at the new value already (see `stepped`): the step comes before it then.
+            if self.s.seq.iter().any(|i| [i.a, i.b, i.base, i.idx].contains(&d)) {
+                continue;
+            }
+            self.s.done[s.next.ix()] = true;
             if self.shifts(&s) {
                 // The phi holds its value less the step: what the step makes is what is compared, right before the jump, and the next phi.
                 let c = self.s.seq.pop().unwrap();

@@ -1,0 +1,1 @@
+int from_script(void) { return 6; } extern int alias_of(void); extern char table_start[], table_end[]; __attribute__((section(".tbl"), used)) static int t1 = 1, t2 = 2; int main(void) { __builtin_printf("%d %d\n", alias_of(), (int)(table_end - table_start)); return 0; }
