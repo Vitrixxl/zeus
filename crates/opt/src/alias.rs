@@ -631,7 +631,8 @@ impl Alias {
                 // The content becomes undefined.
                 Intrinsic::LifetimeStart | Intrinsic::LifetimeEnd => {
                     let p = *f.args(v).last().unwrap();
-                    if self.of(f, p).root == l.addr.root { ModRef::WRITE } else { ModRef::NONE }
+                    // Also for a pointer of unknown origin: it may lead to that variable.
+                    if self.relate(ctx, f, &self.at(f, p, UNKNOWN, v), l, false) == Rel::No { ModRef::NONE } else { ModRef::WRITE }
                 }
                 Intrinsic::VaStart | Intrinsic::VaEnd | Intrinsic::VaCopy => self.args_only(ctx, f, v, l),
                 _ => self.args_or_visible(ctx, f, v, l),
