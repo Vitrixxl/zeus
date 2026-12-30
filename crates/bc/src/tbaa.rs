@@ -250,6 +250,11 @@ impl Worker<'_, '_, '_> {
         Ok(m)
     }
 
+    /// !{!"rsp"}: see [`zeus_ir::lower::register`].
+    pub fn register(&mut self, node: u32) -> R<u64> {
+        Ok(self.operands(node)?.first().map_or(0, |&name| zeus_ir::lower::register(self.string(name))))
+    }
+
     /// !{!"function_entry_count", i64 n, ...}
     fn entry_count(&mut self, node: u32) -> R<Option<u64>> {
         match self.operands(node)?[..] {

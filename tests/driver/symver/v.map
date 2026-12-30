@@ -1,0 +1,2 @@
+V1 { global: f; g; local: *; };
+V2 { global: f; } V1;

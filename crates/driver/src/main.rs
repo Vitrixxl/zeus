@@ -6,7 +6,7 @@ mod elf;
 mod link;
 mod pipeline;
 
-use pipeline::{Emit, Options};
+use pipeline::{Emit, Options, Seen};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -116,10 +116,8 @@ fn compile(args: Vec<String>) -> Result<i32, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let modules: Vec<_> = inputs.iter().map(String::as_str).zip(files.iter().map(Vec::as_slice)).collect();
-    let result = match keep {
-        Some(keep) => pipeline::whole_program(&modules, &o, &|n| keep.iter().any(|k| k == n), &|_| false)?,
-        None => pipeline::whole_program(&modules, &o, &|_| true, &|_| false)?,
-    };
+    let visible = |n: &[u8]| keep.as_ref().is_none_or(|keep| keep.iter().any(|k| k == n));
+    let result = pipeline::whole_program(&modules, &o, &Seen { visible: &visible, native: &|_| false, shared: &|_| false })?;
     let output = output.unwrap_or_else(|| {
         let extension = match o.emit {
             Emit::Object => "o",

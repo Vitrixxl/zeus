@@ -1,0 +1,2 @@
+-g -fno-lto
+-ffunction-sections -Wl,--gc-sections

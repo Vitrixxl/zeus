@@ -1152,6 +1152,7 @@ impl Reader<'_> {
             // A scope declaration: the scopes its node lists.
             let mask = match kind {
                 IntrinKind::Known(Intrinsic::NoAliasScope) if md != NONE => self.scope_mask(md, false),
+                IntrinKind::Register => self.md_numbers(md).map_or(0, |n| lower::register(n.0)),
                 _ => 0,
             };
             self.b.expects |= matches!(kind, IntrinKind::Known(Intrinsic::Expect) | IntrinKind::ExpectProb);

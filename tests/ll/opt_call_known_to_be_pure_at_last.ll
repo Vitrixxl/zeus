@@ -29,6 +29,7 @@ define i64 @two(ptr %q) noinline {
   store i64 %a, ptr %q
   store i64 5, ptr @g
   %r = call i64 @through(i64 0, i64 9)
+  call i32 (ptr, ...) @printf(ptr @fmt, i64 %r)
   %b = load i64, ptr @g
   %s = call i64 @through(i64 1, i64 %r)
   %c = mul i64 %b, 1000

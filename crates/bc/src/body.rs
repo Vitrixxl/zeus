@@ -1276,6 +1276,8 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
             if ty == Ty::METADATA {
                 if matches!(intrinsic, Some((IntrinKind::Known(Intrinsic::NoAliasScope), _))) {
                     scopes = self.scopes(self.next.wrapping_sub(x as u32), true)?;
+                } else if matches!(intrinsic, Some((IntrinKind::Register, _))) {
+                    scopes = self.register(self.next.wrapping_sub(x as u32))?;
                 } else if intrinsic.is_none() {
                     return bad("metadata given to a function is not supported");
                 }

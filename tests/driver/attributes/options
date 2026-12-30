@@ -1,0 +1,5 @@
+-static
+-static-pie
+-no-pie -fno-pic
+-ffunction-sections -fdata-sections -Wl,--gc-sections
+-g3

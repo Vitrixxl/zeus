@@ -1,5 +1,9 @@
 //! `zeus-cc` and `zeus-c++`: clang reads the sources, Zeus optimizes and links. Given only objects, as rustc does when
-//! this is its linker, any `cc` will do.
+//! this is its linker, any `cc` will do if there is no clang.
+//!
+//! `-c` writes bitcode under the name of an object, for the whole program to be optimized at the link. `-fno-lto` writes a real object
+//! instead, compiled by Zeus on its own: for `nm`, `objcopy`, `ld -r`, or a link by somebody else.
+use crate::{link, pipeline};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
@@ -11,12 +15,47 @@ fn find(names: &[&str]) -> Option<PathBuf> {
     names.iter().find_map(|n| std::env::split_paths(&path).map(|d| d.join(n)).find(|p| p.is_file()))
 }
 
-pub fn run(args: Vec<String>, cpp: bool) -> Result<i32, String> {
+/// What LLVM's own passes must do to the code, or nothing does it.
+fn needs_llvm(a: &str) -> bool {
+    let sanitizers = ["address", "thread", "memory", "hwaddress", "leak", "dataflow", "fuzzer", "type", "realtime", "numerical"];
+    match a.split_once('=') {
+        Some(("-fsanitize", l)) => l.split(',').any(|s| sanitizers.iter().any(|x| s.starts_with(x))),
+        Some(("-fsanitize-coverage" | "-fxray-instrument", _)) => true,
+        _ => matches!(a, "-pg" | "--coverage" | "-coverage" | "-fprofile-arcs" | "-ftest-coverage" | "-fcoverage-mapping")
+            || a.starts_with("-finstrument-functions"),
+    }
+}
+
+/// Replaces the bitcode clang wrote as objects by what Zeus makes of it.
+fn to_objects(outputs: &[PathBuf], options: &pipeline::Options) -> Result<(), String> {
+    for path in outputs {
+        let name = path.display().to_string();
+        let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+        if pipeline::is_bitcode(&data) {
+            let seen = pipeline::Seen { visible: &|_| true, native: &|_| false, shared: &|_| false };
+            let object = pipeline::whole_program(&[(&name, &data)], options, &seen)?;
+            std::fs::write(path, object).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
+    // Response files are read to know what is asked, then passed on as they are.
+    let args = link::expand(given.clone(), 0)?;
     let mut previous = "";
     let mut has_source = false;
+    let mut output = None;
+    let mut sources = Vec::new();
     for a in &args {
+        if previous == "-o" {
+            output = Some(PathBuf::from(a));
+        }
         let file = !a.starts_with('-') && !matches!(previous, "-o" | "-MF" | "-MT" | "-MQ" | "-include" | "-I" | "-L");
-        has_source |= file && a.rsplit_once('.').is_some_and(|(_, e)| SOURCES.contains(&e));
+        if file && a.rsplit_once('.').is_some_and(|(_, e)| SOURCES.contains(&e)) {
+            has_source = true;
+            sources.push(PathBuf::from(a));
+        }
         has_source |= a == "-x" || a == "-E";
         previous = a;
     }
@@ -32,10 +71,11 @@ pub fn run(args: Vec<String>, cpp: bool) -> Result<i32, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     symlink(&me, &ld).map_err(|e| format!("{}: {e}", ld.display()))?;
 
+    // Something to link, or only a question (`--version`, `-print-prog-name=ld`...), or neither.
     let level = args.iter().rev().find_map(|a| a.strip_prefix("-O"));
     let optimizes = level.is_some_and(|l| l != "0");
     // Clang's own profile options, understood by build systems, done by Zeus on the whole program.
-    let ours = |a: &str| ["-fuse-ld=", "-flto", "-fprofile-generate", "-fprofile-use", "-fprofile-instr-"].iter().any(|o| a.starts_with(o));
+    let ours = |a: &str| ["-fuse-ld=", "-flto", "-fprofile-generate", "-fprofile-use", "-fprofile-instr-", "-fno-lto"].iter().any(|o| a.starts_with(o));
     let mut linker_options = Vec::new();
     for a in &args {
         let (name, value) = a.split_once('=').unwrap_or((a, "zeus.prof"));
@@ -46,13 +86,21 @@ pub fn run(args: Vec<String>, cpp: bool) -> Result<i32, String> {
         }
     }
     let mut command;
-    if has_source || (clang.is_some() && compile_only) {
+    if has_source || clang.is_some() {
         let clang = clang.ok_or("clang is needed to read C and C++ sources: put it on the PATH, or name it in ZEUS_CLANG")?;
         command = Command::new(clang);
-        command.args(args.iter().filter(|a| !ours(a)));
+        command.args(given.iter().filter(|a| !ours(a)));
         if !has("-E") && !has("-S") {
-            command.arg("-flto");
-            if optimizes {
+            let ours = optimizes && !args.iter().any(|a| needs_llvm(a));
+            let assembly = args.iter().any(|a| a.contains("assembler")) || sources.iter().any(|s| s.extension().is_some_and(|e| e == "S" || e == "s"));
+            if ours || assembly {
+                command.arg("-flto");
+            } else {
+                // The summary that `-flto` adds after LLVM's passes crashes clang 23 at -O0 on a module with an ifunc. But this option
+                // also goes to the preprocessing of assembly, which it would replace.
+                command.args(["-Xclang", "-emit-llvm-bc"]);
+            }
+            if ours {
                 command.args(["-Xclang", "-disable-llvm-passes"]);
             }
         }
@@ -64,7 +112,7 @@ pub fn run(args: Vec<String>, cpp: bool) -> Result<i32, String> {
         let names: &[&str] = if cpp { &["c++", "g++", "clang++"] } else { &["cc", "gcc", "clang"] };
         command = Command::new(find(names).ok_or("no C compiler driver found to run the linker")?);
         command.arg("-B").arg(&dir);
-        command.args(args.iter().filter(|a| !ours(a)));
+        command.args(given.iter().filter(|a| !ours(a)));
     }
     if let Some(l) = level.filter(|l| matches!(*l, "0" | "1" | "2" | "3"))
         && !compile_only
@@ -81,5 +129,16 @@ pub fn run(args: Vec<String>, cpp: bool) -> Result<i32, String> {
     }
     let status = command.status().map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()));
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(status?.code().unwrap_or(1))
+    let code = status?.code().unwrap_or(1);
+    let alone = args.iter().rev().find(|a| a.starts_with("-flto") || *a == "-fno-lto").is_some_and(|a| a == "-fno-lto");
+    if code == 0 && alone && has("-c") {
+        let outputs = match output {
+            Some(o) => vec![o],
+            None => sources.iter().map(|s| PathBuf::from(s.file_name().unwrap_or_default()).with_extension("o")).collect(),
+        };
+        let number = level.map(|l| if l == "0" { 0 } else { l.parse().unwrap_or(2).min(3) });
+        let cpu = args.iter().rev().find_map(|a| a.strip_prefix("-march=")).map(String::from);
+        to_objects(&outputs, &pipeline::Options { level: number.unwrap_or(0), cpu, ..Default::default() })?;
+    }
+    Ok(code)
 }

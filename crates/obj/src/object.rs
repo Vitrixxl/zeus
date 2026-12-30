@@ -179,6 +179,8 @@ struct Obj<'a> {
     names: Map<&'a [u8], Sym>,
     extra: Vec<Extra>,
     extra_map: Map<Vec<u8>, u32>,
+    /// Names with a version, by the plain names that assembly gives them.
+    versions: Map<Vec<u8>, Vec<u8>>,
     units: Vec<&'a AsmUnit>,
     /// By `Sym`: index in `codes`, or `u32::MAX`.
     code_of: Vec<u32>,
@@ -295,6 +297,7 @@ pub fn write_object(ctx: &Ctx, target: &Target, opt: &Options, codes: &[Code], u
         names: Map::default(),
         extra: Vec::new(),
         extra_map: Map::default(),
+        versions: Map::default(),
         units: codes.iter().flat_map(|c| &c.units).chain(&units).collect(),
         code_of: vec![u32::MAX; n],
         groups: Vec::new(),
@@ -724,7 +727,7 @@ impl<'a> Obj<'a> {
         }
         let x = self.extra(name);
         if self.extra[x as usize].name == 0 {
-            self.extra[x as usize].name = intern(&mut self.strtab, name);
+            self.extra[x as usize].name = intern(&mut self.strtab, self.versions.get(name).map_or(name, |v| v));
         }
         To::Extra(x)
     }
@@ -769,6 +772,10 @@ impl<'a> Obj<'a> {
                                 let str = intern(&mut self.strtab, name);
                                 let place = Place { sec: p.sec, off: p.off.wrapping_add_signed(add) };
                                 self.extra[x as usize] = Extra { place, bind: s.bind, vis: s.vis, kind: s.kind, size: s.size, ..self.new_extra(str) };
+                            }
+                            // `.symver old_memcpy, memcpy@GLIBC_2.2.5`: the name under which to ask for it elsewhere.
+                            _ if name.contains(&b'@') && add == 0 => {
+                                self.versions.insert(unit.names[to as usize].to_vec(), name.to_vec());
                             }
                             _ => return Err(format!("assembly: {} set to something not defined here", String::from_utf8_lossy(name))),
                         }
@@ -947,7 +954,7 @@ impl<'a> Obj<'a> {
     fn global(&mut self, sym: Sym, bind: u8, kind: u8, p: Place, size: u64) -> u32 {
         let s = self.ctx.sym(sym);
         let n = self.globals.len() as u32 / 24;
-        let name = intern(&mut self.strtab, self.ctx.bytes(s.name));
+        let name = intern(&mut self.strtab, self.versions.get(self.ctx.bytes(s.name)).map_or(self.ctx.bytes(s.name), |v| v));
         let shndx = if p.sec & GLOBAL != 0 { COMMON as u16 } else { self.shndx(p.sec, n | GLOBAL) };
         let vis = match s.visibility {
             Visibility::Default => 0,

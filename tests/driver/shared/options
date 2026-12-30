@@ -1,0 +1,2 @@
+-fuse-ld=bfd -Wl,-z,now
+-g -fno-lto

@@ -42,9 +42,11 @@ struct Line {
     pie: bool,
     is_static: bool,
     own: Vec<String>,
+    /// Directories of `-L`.
+    dirs: Vec<PathBuf>,
 }
 
-fn expand(args: Vec<String>, depth: u32) -> Result<Vec<String>, String> {
+pub fn expand(args: Vec<String>, depth: u32) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(args.len());
     for a in args {
         match a.strip_prefix('@') {
@@ -137,6 +139,7 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
         pie: false,
         is_static: false,
         own: Vec::new(),
+        dirs: Vec::new(),
     };
     let args = expand(args, 0)?;
     // Library directories count for every -l, even earlier ones.
@@ -257,7 +260,60 @@ fn parse(args: Vec<String>) -> Result<Line, String> {
         }
         line.args.push(Arg::Other(words));
     }
+    line.dirs = dirs;
     Ok(line)
+}
+
+/// The files a linker script names, like `libc.so` with `GROUP ( /usr/lib/libc.so.6 ... )`. Those not found are left to the linker.
+fn script_files(text: &[u8], script: &Path, dirs: &[PathBuf], depth: u32, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+    let Some(text) = std::str::from_utf8(text).ok().filter(|t| depth < 8 && !t.contains('\0')) else { return };
+    let mut clean = String::new();
+    let mut rest = text;
+    while let Some((before, comment)) = rest.split_once("/*") {
+        clean += before;
+        clean.push(' ');
+        rest = comment.split_once("*/").map_or("", |x| x.1);
+    }
+    clean += rest;
+    // Words in the parentheses of INPUT and GROUP; AS_NEEDED nests in them.
+    let (mut level, mut inside, mut previous) = (0u32, 0u32, "");
+    let spaced = clean.replace('(', " ( ").replace(')', " ) ").replace([',', ';'], " ");
+    for w in spaced.split_whitespace() {
+        match w {
+            "(" => {
+                level += 1;
+                if inside == 0 && matches!(previous, "INPUT" | "GROUP") {
+                    inside = level;
+                }
+            }
+            ")" => {
+                if inside == level {
+                    inside = 0;
+                }
+                level = level.saturating_sub(1);
+            }
+            "AS_NEEDED" => {}
+            _ if inside > 0 => {
+                let w = w.trim_matches('"');
+                let here = script.parent().unwrap_or(Path::new(""));
+                let found = match w.strip_prefix("-l") {
+                    Some(l) => dirs.iter().flat_map(|d| [d.join(format!("lib{l}.so")), d.join(format!("lib{l}.a"))]).find(|p| p.is_file()),
+                    None => std::iter::once(PathBuf::from(w)).chain([here.join(w)]).chain(dirs.iter().map(|d| d.join(w))).find(|p| p.is_file()),
+                };
+                if let Some(path) = found.filter(|p| p != script && !out.iter().any(|o| o.0 == *p))
+                    && let Ok(data) = std::fs::read(&path)
+                {
+                    if elf::is_elf(&data) || ar::is_archive(&data) || pipeline::is_bitcode(&data) {
+                        out.push((path, data));
+                    } else {
+                        script_files(&data, &path, dirs, depth + 1, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+        previous = w;
+    }
 }
 
 /// One object, alone or in an archive.
@@ -318,6 +374,12 @@ fn real_linker() -> Command {
     Command::new("/usr/bin/ld")
 }
 
+/// Whether a shared library replaces the C library's allocator.
+fn brings_malloc(path: &Path, info: &elf::Info) -> bool {
+    let libc = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libc.so"));
+    !libc && info.defined.iter().any(|d| d.name == b"malloc")
+}
+
 pub fn run(args: Vec<String>) -> Result<i32, String> {
     let line = parse(args)?;
     let mut linker = real_linker();
@@ -332,6 +394,18 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             Arg::Other(_) => None,
         })
         .collect();
+    let mut named = Vec::new();
+    for (i, (a, f)) in line.args.iter().zip(&files).enumerate() {
+        if let (Arg::File { path, .. }, Some(f)) = (a, f)
+            && !elf::is_elf(f)
+            && !ar::is_archive(f)
+            && !pipeline::is_bitcode(f)
+        {
+            let mut out = Vec::new();
+            script_files(f, path, &line.dirs, 0, &mut out);
+            named.extend(out.into_iter().map(|(path, data)| (i, path, data)));
+        }
+    }
     let mut archives = Vec::new();
     for (i, (a, f)) in line.args.iter().zip(&files).enumerate() {
         if let (Arg::File { path, whole, .. }, Some(f)) = (a, f)
@@ -340,8 +414,13 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             archives.push((i, *whole, path.file_name().unwrap_or_default().to_string_lossy(), ar::read(f, path)?));
         }
     }
+    let mut in_scripts = Vec::new();
+    for (i, path, data) in named.iter().filter(|n| ar::is_archive(&n.2)) {
+        in_scripts.push((*i, path.file_name().unwrap_or_default().to_string_lossy(), ar::read(data, path)?));
+    }
     let mut objects: Vec<Object> = Vec::new();
-    let mut from_shared: Set<&[u8]> = Set::default();
+    // What the shared libraries need, and what they define: a definition of ours wins over theirs, in their own calls too.
+    let (mut from_shared, mut in_shared): (Set<&[u8]>, Set<&[u8]>) = Default::default();
     let mut own_malloc = false;
     let mut next_archive = archives.iter().peekable();
     for (i, (a, f)) in line.args.iter().zip(&files).enumerate() {
@@ -351,12 +430,30 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
                 objects.extend(open(i, format!("{lib}({})", m.name), &m.data, *whole, true, embedded)?);
             }
         } else if let Some(info) = elf::read(f).filter(|e| e.shared) {
-            let libc = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libc.so"));
-            own_malloc |= !libc && info.defined.iter().any(|d| d.name == b"malloc");
+            own_malloc |= brings_malloc(path, &info);
+            in_shared.extend(info.defined.iter().map(|d| d.name));
             from_shared.extend(info.undefined);
         } else {
             objects.extend(open(i, path.display().to_string(), f, true, false, embedded)?);
         }
+    }
+    for (i, path, data) in &named {
+        if let Some(info) = elf::read(data).filter(|e| e.shared) {
+            own_malloc |= brings_malloc(path, &info);
+            in_shared.extend(info.defined.iter().map(|d| d.name));
+            from_shared.extend(info.undefined);
+        } else if !ar::is_archive(data) {
+            objects.extend(open(*i, path.display().to_string(), data, true, false, false)?);
+        }
+    }
+    for (i, lib, members) in &in_scripts {
+        for m in members {
+            objects.extend(open(*i, format!("{lib}({})", m.name), &m.data, false, true, false)?);
+        }
+    }
+    let scripts: Set<usize> = named.iter().map(|n| n.0).collect();
+    if let Some(o) = objects.iter().find(|o| o.bitcode.is_some() && scripts.contains(&o.arg)) {
+        return Err(format!("{}: bitcode named by a linker script is not supported, name it on the command line", o.name));
     }
     let pass_all = |linker: &mut Command| {
         for a in &line.args {
@@ -457,7 +554,8 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         None => line.shared || line.export_all,
     };
     let visible = |name: &[u8]| line.relocatable || keep.contains(name) || exported(name);
-    let object = pipeline::whole_program(&modules, &options, &visible, &|name| native.contains(name))?;
+    let seen = pipeline::Seen { visible: &visible, native: &|name| native.contains(name), shared: &|name| in_shared.contains(name) };
+    let object = pipeline::whole_program(&modules, &options, &seen)?;
 
     // Same command line, with our object in place of the first bitcode and archives rid of theirs.
     let dir = Temp::new(&line.output)?;
@@ -530,6 +628,19 @@ mod tests {
         assert_eq!((p, hides), (vec![b"foo".to_vec(), b"bar*".to_vec()], true));
         let (p, hides) = exported_patterns("{ baz; };", true);
         assert_eq!((p, hides), (vec![b"baz".to_vec()], true));
+    }
+
+    #[test]
+    fn scripts() {
+        let dir = Temp::new(&std::env::temp_dir().join("scripts")).unwrap();
+        for f in ["liba.so.1", "libb.a", "c.o"] {
+            std::fs::write(dir.0.join(f), b"!<arch>\n").unwrap();
+        }
+        let text = format!("/* c.o */ OUTPUT_FORMAT(elf64-x86-64)\nGROUP ( {}/liba.so.1 AS_NEEDED ( -lb ) ) INPUT(c.o, gone.o)", dir.0.display());
+        let mut out = Vec::new();
+        script_files(text.as_bytes(), &dir.0.join("x.so"), &[dir.0.clone()], 0, &mut out);
+        let names: Vec<_> = out.iter().map(|o| o.0.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["liba.so.1", "libb.a", "c.o"]);
     }
 
     #[test]

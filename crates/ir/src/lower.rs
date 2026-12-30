@@ -681,6 +681,8 @@ pub enum IntrinKind {
     LastActive,
     /// {fraction, integral part}
     Modf,
+    /// A register by its name, read or written: what the metadata says comes as `mask`, see [`register`].
+    Register,
     /// An x86 instruction that ordinary operations describe.
     X86(X86),
 }
@@ -732,11 +734,22 @@ pub fn intrinsic_kind(name: &[u8]) -> Option<IntrinKind> {
         LastActive
     } else if is("llvm.modf") {
         Modf
+    } else if is("llvm.read_register") || is("llvm.read_volatile_register") || is("llvm.write_register") {
+        Register
     } else if let Some(k) = name.strip_prefix(b"llvm.x86.").and_then(|n| x86::kind(std::str::from_utf8(n).ok()?)) {
         X86(k)
     } else {
         Known(Intrinsic::find(name)?)
     })
+}
+
+/// The registers that `register long sp asm("rsp")` can name: only those that the code generator does not use for anything else.
+pub fn register(name: &[u8]) -> u64 {
+    match name {
+        b"rsp" | b"esp" | b"sp" => 1,
+        b"rbp" | b"ebp" | b"bp" => 2,
+        _ => 0,
+    }
 }
 
 /// A call to an intrinsic, once lowered.
@@ -785,6 +798,23 @@ pub fn intrinsic(
     };
     let kind = match kind {
         IntrinKind::Known(n) => n,
+        IntrinKind::Register => {
+            if nscopes_mask == 1 && ret.is_void() && args.len() == 1 && f.ty(args[0]) == Ty::I64 {
+                let p = emit(f, at, Inst::un(Op::IntToPtr, Ty::PTR, args[0]));
+                return Ok(known(f, Intrinsic::StackRestore, &[p], Fl::NONE));
+            }
+            let (which, args) = match nscopes_mask {
+                1 => (Intrinsic::StackSave, vec![]),
+                2 => (Intrinsic::FrameAddress, vec![f.iconst(Ty::I32, 0)]),
+                _ => return Err("a register that is neither rsp nor rbp".into()),
+            };
+            if !ret.is_int() || ret.bits() > 64 {
+                return Err("written, or read as something else than an integer".into());
+            }
+            let a = f.add_extra_vals(&args);
+            let p = emit(f, at, Inst { sub: which as u16, ..Inst::new(Op::Intrin, Ty::PTR, a, args.len() as u32, 0) });
+            return Ok(Lowered::Inst(Inst::un(Op::PtrToInt, ret, p)));
+        }
         IntrinKind::MemCpy { .. } | IntrinKind::MemMove | IntrinKind::MemSet { .. } => {
             need(3)?;
             let len = match f.as_iconst(args[2]) {

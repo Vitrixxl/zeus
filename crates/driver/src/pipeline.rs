@@ -1,5 +1,6 @@
 //! From bitcode to an object: which passes run, in what order.
-use zeus_ir::{Ctx, Feat, Func, Linkage, Module, Target};
+use zeus_ir::util::Set;
+use zeus_ir::{Ctx, Feat, Func, Linkage, Module, Op, Sym, SymKind, Target, Val, Visibility};
 use zeus_loops::{self as loops, LoopOpt};
 use zeus_nest::Nest;
 use zeus_opt::{self as opt, Opt};
@@ -110,7 +111,7 @@ impl Options {
 }
 
 /// A symbol of a bitcode file, for the linker.
-pub struct Symbol {
+pub struct Named {
     pub name: Vec<u8>,
     pub defined: bool,
     /// Another definition may win.
@@ -119,11 +120,11 @@ pub struct Symbol {
 
 pub use zeus_bc::is_bitcode;
 
-pub fn symbols(bitcode: &[u8]) -> Result<Vec<Symbol>, String> {
+pub fn symbols(bitcode: &[u8]) -> Result<Vec<Named>, String> {
     let file = zeus_bc::File::open(bitcode)?;
     let mut out = Vec::new();
     for i in 0..file.len() {
-        out.extend(file.symbols(i)?.into_iter().map(|s| Symbol {
+        out.extend(file.symbols(i)?.into_iter().map(|s| Named {
             weak: s.linkage.is_weak() || s.linkage == Linkage::Common,
             defined: s.defined && s.linkage != Linkage::AvailableExternally,
             name: s.name.to_vec(),
@@ -245,14 +246,71 @@ impl Guard<'_> {
     }
 }
 
-/// Compiles modules as one program. `visible` tells which symbols must stay, `native` which ones an object made elsewhere
-/// defines and wins over ours.
-pub fn whole_program(
-    inputs: &[(&str, &[u8])],
-    options: &Options,
-    visible: &dyn Fn(&[u8]) -> bool,
-    native: &dyn Fn(&[u8]) -> bool,
-) -> Result<Vec<u8>, String> {
+/// How the rest of a program sees the symbols of the modules compiled together.
+pub struct Seen<'a> {
+    /// Must stay visible.
+    pub visible: &'a dyn Fn(&[u8]) -> bool,
+    /// Defined by an object made elsewhere, which wins over ours.
+    pub native: &'a dyn Fn(&[u8]) -> bool,
+    /// Also defined by a shared library: it must use ours.
+    pub shared: &'a dyn Fn(&[u8]) -> bool,
+}
+
+/// The definitions a shared library has too, and that must be one with it: a variable has one value, `malloc` one heap, a function one
+/// address. Only an inline function of C++ whose address nothing looks at can exist twice: both copies do the same.
+fn shared_with(m: &Module, shared: &dyn Fn(&[u8]) -> bool) -> Set<Vec<u8>> {
+    let ctx = &m.ctx;
+    let mut both = vec![false; ctx.syms.len()];
+    let mut inline = 0;
+    for (b, s) in both.iter_mut().zip(&ctx.syms) {
+        *b = !s.linkage.is_local() && !s.is_decl() && s.visibility != Visibility::Hidden && shared(ctx.bytes(s.name));
+        inline += (*b && twice(s)) as usize;
+    }
+    let mut seen = vec![false; ctx.syms.len()];
+    if inline > 0 {
+        fn values(f: &Func, v: Val, seen: &mut [bool]) {
+            let i = f.inst(v);
+            match i.op {
+                Op::SymAddr => seen[i.a as usize] = true,
+                Op::AggConst => f.extra_vals(i.a, i.b).iter().for_each(|&x| values(f, x, seen)),
+                _ => {}
+            }
+        }
+        for f in &m.funcs {
+            for &b in &f.layout {
+                for v in f.block_insts(b) {
+                    let mut callee = matches!(f.op(v), Op::Call | Op::Invoke) && f.callee_sym(v).is_some();
+                    // The function called is the first operand.
+                    f.each_operand(v, |o| {
+                        if !std::mem::take(&mut callee) {
+                            values(f, o, &mut seen);
+                        }
+                    });
+                }
+            }
+        }
+        for (i, s) in ctx.syms.iter().enumerate() {
+            match s.kind {
+                // What a table of virtual functions holds is called, never compared.
+                SymKind::Data { .. } if !ctx.bytes(s.name).starts_with(b"_ZTV") => {
+                    ctx.init_relocs(Sym(i as u32)).iter().for_each(|r| seen[r.sym.0 as usize] = true);
+                }
+                SymKind::Alias { target, .. } => seen[target.0 as usize] = true,
+                _ => {}
+            }
+        }
+    }
+    let one = |i: &usize| both[*i] && (seen[*i] || !twice(&ctx.syms[*i]));
+    (0..both.len()).filter(one).map(|i| ctx.bytes(ctx.syms[i].name).to_vec()).collect()
+}
+
+/// An inline function: every definition of it is the same.
+fn twice(s: &zeus_ir::Symbol) -> bool {
+    matches!(s.kind, SymKind::Func { .. }) && matches!(s.linkage, Linkage::LinkOnceOdr | Linkage::WeakOdr)
+}
+
+/// Compiles modules as one program.
+pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -> Result<Vec<u8>, String> {
     let mut o = options.clone();
     for e in &options.extra {
         o.option(e)?;
@@ -267,7 +325,7 @@ pub fn whole_program(
 
     let mut modules = read(inputs, threads)?;
     clock.step("read");
-    let mut m = if modules.len() == 1 { modules.pop().unwrap() } else { zeus_ipo::link(modules, threads, native)? };
+    let mut m = if modules.len() == 1 { modules.pop().unwrap() } else { zeus_ipo::link(modules, threads, seen.native)? };
     clock.step("link modules");
     if o.instrument {
         zeus_ipo::profile::instrument(&mut m, "zeus.prof");
@@ -275,7 +333,8 @@ pub fn whole_program(
         let data = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
         zeus_ipo::profile::apply(&mut m, &zeus_ipo::profile::Profile::read(&data)?);
     }
-    zeus_ipo::internalize(&mut m, visible);
+    let shared = shared_with(&m, seen.shared);
+    zeus_ipo::internalize(&mut m, |n| (seen.visible)(n) || shared.contains(n));
 
     let guard = Guard { o: &o, runs: AtomicU64::new(0), failure: Mutex::new(None), times: Mutex::default() };
     if o.level > 0 {

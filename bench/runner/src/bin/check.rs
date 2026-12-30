@@ -199,7 +199,7 @@ fn prepare(suite: &str, only: &str, jobs: usize) -> Vec<Ready> {
         }
         let mut outs = Vec::new();
         for level in ["O0", "O3"] {
-            match execute(&build::config(level).unwrap(), &r, &dir.join(format!("{id}.{level}"))) {
+            match execute(&build::config(level).unwrap(), &r, &dir.join(format!("{id}.{level}.{}", std::process::id()))) {
                 Ok(o) => outs.push(result(&o)),
                 Err(v) => return reject(format!("{level}: {v:?}")),
             }
