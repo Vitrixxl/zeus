@@ -87,6 +87,13 @@ fn to_objects(outputs: &[PathBuf], options: &pipeline::Options) -> Result<(), St
     Ok(())
 }
 
+/// An option that asks for AVX-512 (or for what came with it: AVX10, AMX), unless a later one takes it back.
+fn avx512<'a>(option: &'a str, after: &[String]) -> Option<&'a str> {
+    let name = option.strip_prefix("-m")?;
+    let back = |a: &String| a.strip_prefix("-mno-").is_some_and(|n| n == name || n == "avx512f" && name.starts_with("avx512"));
+    (["avx512", "avx10", "amx-"].iter().any(|n| name.starts_with(n)) && !after.iter().any(back)).then_some(option)
+}
+
 pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     // Response files are read to know what is asked, then passed on as they are.
     let args = link::expand(given.clone(), 0)?;
@@ -109,6 +116,11 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
         previous = a;
     }
     let has = |o: &str| args.iter().any(|a| a == o);
+    // Refused now, as by a compiler without AVX-512, projects do without it. Later, at its first intrinsic, their build would fail.
+    let assembly = !sources.is_empty() && sources.iter().all(|s| s.extension().is_some_and(|e| e == "s" || e == "S"));
+    if !assembly && let Some(o) = args.iter().enumerate().find_map(|(i, a)| avx512(a, &args[i + 1..])) {
+        return Err(format!("{o}: AVX-512 is not supported"));
+    }
     let mut compile_only = ["-c", "-S", "-E", "-M", "-MM", "-fsyntax-only", "--precompile", "-emit-ast", "--analyze"].iter().any(|o| has(o));
     // A header alone is precompiled: with options for the linker, clang would see two outputs.
     compile_only |= sources.is_empty() && args.iter().any(|a| !a.starts_with('-') && [".h", ".hh", ".hpp", ".hxx", ".h++", ".H"].iter().any(|e| a.ends_with(e)));
@@ -156,6 +168,10 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
         command = Command::new(clang);
         command.args(mode);
         command.args(given.iter().filter(|a| !ours(a)));
+        // A processor that has it, `native` maybe: the headers must not choose it.
+        if !assembly && args.iter().any(|a| a.starts_with("-march=")) {
+            command.arg("-mno-avx512f");
+        }
         if !has("-E") && !has("-S") {
             let ours = optimizes && !args.iter().any(|a| needs_llvm(a));
             if ours || !only_compiles(&args, &sources) {

@@ -586,6 +586,8 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         && !own_malloc
         && !line.wrap.iter().any(|w| pipeline::ALLOCATOR.contains(&w.as_bytes()))
         && !live_objects().any(|o| o.defined.iter().any(|d| *d.0 == *b"malloc"))
+        // Compiled already: nothing tells how it opens libraries (see `pipeline::may_open_deep`).
+        && !live_objects().any(|o| o.bitcode.is_none() && o.undefined.iter().any(|u| **u == *b"dlopen"))
         && live_objects().any(|o| o.undefined.iter().any(|u| allocates(u)));
     // What the compilation of each file was told for the link.
     let mut extra = extra;

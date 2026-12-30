@@ -44,6 +44,8 @@ pub enum X86 {
     /// (vector, how), and (a, b, how): lane 0 of b, the others of a.
     RoundBy,
     RoundLow,
+    /// (a, b, how): a lane of b in a lane of a, then zeros where the low bits say so.
+    InsertLane,
     /// (a, b, mask): products added in a 128-bit piece, where the high half of the mask says so, put where the low half says so.
     Dot,
 }
@@ -123,6 +125,7 @@ pub fn kind(name: &str) -> Option<X86> {
         ("sse3" | "avx", "ldu.dq") => LoadAny,
         ("sse41", "round.ps" | "round.pd") | ("avx", "round.ps" | "round.pd") => RoundBy,
         ("sse41", "round.ss" | "round.sd") => RoundLow,
+        ("sse41", "insertps") => InsertLane,
         ("sse41", "dpps" | "dppd") | ("avx", "dp.ps") => Dot,
         _ => return None,
     })
@@ -251,7 +254,7 @@ pub(super) fn lower(f: &mut Func, at: At, kind: X86, ret: Ty, args: &[Val]) -> R
     use X86::*;
     let need = match kind {
         LoadAny | ToInt(_) | PdToPs => 1,
-        BlendV | FmAddSub | MaskStore | RoundLow | Dot => 3,
+        BlendV | FmAddSub | MaskStore | RoundLow | InsertLane | Dot => 3,
         Pieces(_) => 1,
         _ => 2,
     };
@@ -456,6 +459,13 @@ pub(super) fn lower(f: &mut Func, at: At, kind: X86, ret: Ty, args: &[Val]) -> R
             let x = b.lane(second, 0);
             let x = b.call(rounding(how), ty.scalar(), &[x]);
             b.set_lane(a, x, 0)
+        }
+        InsertLane => {
+            let how = b.f.as_iconst(args[2]).ok_or("the lanes of an x86 insertion must be constants")? as u32;
+            let x = b.lane(second, how >> 6 & 3);
+            let v = b.set_lane(a, x, how >> 4 & 3);
+            let (z, lanes) = (b.f.zero(ty), [0, 1, 2, 3].map(|i| if how >> i & 1 != 0 { 4 + i } else { i }));
+            if how & 15 == 0 { v } else { b.shuffle(v, z, &lanes) }
         }
         Dot => {
             let mask = b.f.as_iconst(args[2]).ok_or("the mask of an x86 dot product must be a constant")? as u32;

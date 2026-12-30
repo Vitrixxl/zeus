@@ -39,6 +39,8 @@ pub struct Options {
     pub profile_to: String,
     /// Link Zeus's memory allocator in.
     pub alloc: bool,
+    /// Asked by name: also in a program that may open a library with RTLD_DEEPBIND.
+    pub alloc_anyway: bool,
     /// Options given through a linker, parsed late.
     pub extra: Vec<String>,
     /// Names of the linker's `--wrap`.
@@ -65,6 +67,7 @@ impl Default for Options {
             instrument: false,
             profile_to: "zeus.prof".into(),
             alloc: false,
+            alloc_anyway: false,
             extra: Vec::new(),
             wrap: Vec::new(),
         }
@@ -104,7 +107,7 @@ impl Options {
                     self.profile_to = v.into();
                 }
             }
-            "--alloc" => self.alloc = true,
+            "--alloc" => (self.alloc, self.alloc_anyway) = (true, true),
             "--no-alloc" => self.alloc = false,
             _ => return Err(format!("unknown option {a}")),
         }
@@ -512,7 +515,7 @@ fn optimize(
         guard.check()?;
         clock.step("vectorize");
     }
-    if o.alloc {
+    if o.alloc && (o.alloc_anyway || !may_open_deep(m)) {
         add_allocator(m, &ipo, threads())?;
         clock.step("allocator");
     }
@@ -546,6 +549,22 @@ pub const ALLOCATOR: &[&[u8]] = &[
     b"malloc", b"free", b"calloc", b"realloc", b"reallocarray", b"aligned_alloc", b"memalign", b"posix_memalign", b"valloc",
     b"pvalloc", b"malloc_usable_size", b"cfree",
 ];
+
+/// Whether the program may open a library with RTLD_DEEPBIND. That library takes `free` from the C library, but gets blocks from the
+/// program's `malloc`: `strdup`, which is in the C library, calls it. Only the C library's own allocator goes with that.
+fn may_open_deep(m: &Module) -> bool {
+    const RTLD_DEEPBIND: u64 = 8;
+    let Some(dlopen) = m.ctx.syms.iter().position(|s| m.ctx.bytes(s.name) == b"dlopen").map(|s| Sym(s as u32)) else { return false };
+    let in_code = |f: &Func, v: Val| {
+        let call = matches!(f.inst(v).op, Op::Call | Op::Invoke) && f.callee_sym(v) == Some(dlopen);
+        let mut named = 0;
+        f.each_operand(v, |x| named += (f.inst(x).op == Op::SymAddr && f.inst(x).a == dlopen.0) as u32);
+        // More than the call: its address goes somewhere, and we do not see what it is given.
+        named > call as u32 || call && f.args(v).get(1).is_none_or(|&x| opt::bits::known(&m.ctx, f, x).zero & RTLD_DEEPBIND == 0)
+    };
+    m.ctx.relocs.iter().any(|r| r.sym == dlopen)
+        || m.funcs.iter().any(|f| f.layout.iter().any(|&b| f.block_insts(b).any(|v| in_code(f, v))))
+}
 
 /// Links the allocator in, once the optimizer has made the most of knowing what `malloc` means, then puts its fast paths at
 /// the calls that run often.

@@ -159,5 +159,5 @@ some variables dying on the way. The bug of `opt_lifetime_through_unknown_pointe
 tests, loads and stores at random places of two buffers that may be one, tables, branches, short loops. The answers are not asked of clang: the tool executes each function on 24 inputs itself, with what is
 poison and what a NaN may be, so it can put `nsw`, `exact` or `disjoint` where they are true, and compare every byte that is certain. Checked against `clang -O0` and `-O2`: 104,000 functions, no difference.
 A wrong one is made smaller at once (each simpler function has its own answers) and written as a program for `tests/ll`. In its first half hour, on compilers that csmith, yarpgen and `irgen` had been testing
-for days: nine wrong results and two refusals. `--seed K --batches 1` replays a batch, `--seed K --show` prints it, `"clang -O2"` as a configuration tests the tool.
+for days: seven wrong results and one refusal. `--seed K --batches 1` replays a batch, `--seed K --show` prints it, `"clang -O2"` as a configuration tests the tool.
 **Run it before each delivery.** What it does not write yet: calls, structures, exceptions, atomics, `memcpy`.
