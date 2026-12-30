@@ -396,7 +396,7 @@ impl Isel<'_> {
         let (x, y, t, e) = (k.va(), k.vb(), i.vb(), i.vc());
         let p = k.fpred();
         // A mask, then and/andn/or.
-        let Some((imm, swap)) = cmp_imm(p) else { return Ok(false) };
+        let Some((imm, swap)) = cmp_imm(p, self.m.vex).filter(|_| !self.too_loud(c)) else { return Ok(false) };
         let (x, y) = if swap { (y, x) } else { (x, y) };
         let op = if i.ty == Ty::F32 { V::Cmpss } else { V::Cmpsd };
         let zero = |this: &Self, v: Val| this.f.op(v) == Op::FConst && this.f.inst(v).imm() == 0;
@@ -620,21 +620,32 @@ impl Isel<'_> {
     }
 }
 
-/// The immediate of cmpps and its likes, and whether the operands must be exchanged. `None` for what takes two.
-pub(super) fn cmp_imm(p: FPred) -> Option<(i32, bool)> {
+/// The immediate of cmpps and its likes, and whether the operands must be exchanged. `None` for what takes two. AVX has comparisons that raise
+/// nothing for a quiet NaN, which is what an `fcmp` means; for SSE, see [`Isel::too_loud`].
+pub(super) fn cmp_imm(p: FPred, vex: bool) -> Option<(i32, bool)> {
+    let quiet = |imm: i32| if vex { imm | 16 } else { imm };
     Some(match p {
         FPred::Oeq => (0, false),
-        FPred::Olt => (1, false),
-        FPred::Ole => (2, false),
+        FPred::Olt => (quiet(1), false),
+        FPred::Ole => (quiet(2), false),
         FPred::Uno => (3, false),
         FPred::Une => (4, false),
-        FPred::Uge => (5, false),
-        FPred::Ugt => (6, false),
+        FPred::Uge => (quiet(5), false),
+        FPred::Ugt => (quiet(6), false),
         FPred::Ord => (7, false),
-        FPred::Ogt => (1, true),
-        FPred::Oge => (2, true),
-        FPred::Ule => (5, true),
-        FPred::Ult => (6, true),
+        FPred::Ogt => (quiet(1), true),
+        FPred::Oge => (quiet(2), true),
+        FPred::Ule => (quiet(5), true),
+        FPred::Ult => (quiet(6), true),
         _ => return None,
     })
+}
+
+impl Isel<'_> {
+    /// Whether somebody looks at the exceptions this comparison raises, and cmpps would raise "invalid" for a quiet NaN.
+    pub(super) fn too_loud(&self, cmp: Val) -> bool {
+        let i = self.f.inst(cmp);
+        let watched = |v: Val| self.f.op(v) == Op::Intrin && self.f.inst(v).sub == Intrinsic::FpBarrier as u16;
+        !self.m.vex && cmp_imm(i.fpred(), false).is_some_and(|c| matches!(c.0, 1 | 2 | 5 | 6)) && (watched(i.va()) || watched(i.vb()))
+    }
 }

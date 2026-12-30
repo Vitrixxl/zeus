@@ -105,9 +105,14 @@ Nothing known on 2026-12-30 at 02:15.
 | loops | zeus-small (`loops_counter_plus_the_smallest_number.ll`) | strength reduction: -2^63 was both a distance and the mark of "the counter after its step" |
 | nest | zeus-small (`nest_address_after_the_loop.ll`, `-march=native`) | an address used after a loop, made of something computed at each turn: given as if it only depended on the counter |
 | nest | intrinsics chain 20906 (`nest_lanes_from_one_insert.ll`) | the lanes of a vector were looked for in a shuffle, whose third field is no constant: stopped |
+| driver | PHP 8.4.8 (`tests/driver/dlopen-deepbind`) | with our allocator in the program, a library opened with `RTLD_DEEPBIND` frees with the C library's `free` what `strdup` got from our `malloc`: stopped, 3 129 tests of PHP. No allocator now when a `dlopen` may be given that flag |
+| driver, ir | NumPy 2.3.5 (`tests/driver/{avx512-asked,gather,insertps}`) | refused only when linking: `-mavx512f` (now at once, so projects do without), the gathers of AVX2 and `insertps` (now there) |
+| opt | csmith 2177162695 (`opt_load_after_a_dead_block.ll`) | where the value of a load comes from was asked to a block found dead earlier in the same walk: stopped |
+| x64 | NumPy, `np.log(NaN)` (`tests/driver/quiet-comparisons`) | strict floating point: `x < y` raised "invalid" for a quiet NaN (`vcmpltps` for `vcmplt_oqps`), and a vector operation whose result nobody reads went away with its exception |
 
 ## Not bugs
 
+- irgen 2431899538, -O0: the sign of 0.0 / 0.0, read back as an integer. The generator now writes one NaN only (`sure`).
 - csmith 1559934060 and 1560355955, "exit -4 instead of 0" at -O0: clang found undefined behaviour (null address) and ended `main` with `unreachable`. The
   fuzzer no longer takes a program that prints nothing.
 - gcc's torture 941014-2, now and then "wrong" at -O3: it prints what `malloc` left in memory (MemorySanitizer agrees).

@@ -1,11 +1,14 @@
 #!/bin/bash
 # Random testing on the other machines at once, with the current binary. Failures come back into tests/fuzz/.
-# usage: bench/fuzz/start [seconds] [options of zeus-fuzz run]      default: 600 seconds
+# usage: bench/fuzz/start [small] [seconds] [options of zeus-fuzz run]      default: 600 seconds
+#   small                           bench/zeus-small instead of zeus-fuzz
 #   HOSTS="archlinux workstation"   other machines (default: the three)      LOCAL=4   processes here too (default: none, people work on it)
 #   ZEUS=path                       the binary to test
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root" || exit 1
+tool=fuzz
+if [ "${1:-}" = small ]; then tool=small; shift; fi
 seconds=600
 if [[ "${1:-}" =~ ^[0-9]+$ ]]; then seconds=$1; shift; fi
 hosts=${HOSTS-archlinux workstation workstation2}
@@ -20,7 +23,8 @@ pack="$root/target/bench/fuzz/pack-$$"
 mkdir -p "$pack" tests/fuzz
 # Without symbols and compressed, 38 MB become 5: the network is shared too. (Panics still say their file and line.)
 strip -o "$pack/zeus" "$zeus"
-strip -o "$pack/fuzz" target/bench/runner/release/fuzz
+strip -o "$pack/fuzz" target/bench/runner/release/$tool
+run="run "; [ $tool = small ] && run=
 trap 'rm -rf "$pack"' EXIT
 
 # LLVM's tools and the generators, sent once.
@@ -44,14 +48,14 @@ work_on() {
   local jobs; jobs=$(on "$h" "awk -v n=\$(nproc) \"{ print (\\\$1 > n) ? 4 : 8 }\" /proc/loadavg")
   [[ $jobs == [48] ]] || jobs=4
   echo "$h: $jobs processes"
-  on "$h" "cd ~/$far && exec 9> lock && { flock -n 9 || { echo busy with another run; exit 9; }; } && mv -f new/zeus new/fuzz . && rm -rf out && mkdir out && ZEUS_ROOT=\$PWD ZEUS=\$PWD/zeus nice -n 19 ./fuzz run --time $seconds --jobs $jobs --out \$PWD/out $*" 2>&1 | sed -u "s/^/$h | /"
+  on "$h" "cd ~/$far && exec 9> lock && { flock -n 9 || { echo busy with another run; exit 9; }; } && mv -f new/zeus new/fuzz . && rm -rf out && mkdir out && ZEUS_ROOT=\$PWD ZEUS=\$PWD/zeus nice -n 19 ./fuzz ${run}--time $seconds --jobs $jobs --out \$PWD/out $*" 2>&1 | sed -u "s/^/$h | /"
   on "$h" "cd ~/$far && [ -d out ] && tar -c -C out . && rm -rf out target/bench/fuzz" | tar -x -C tests/fuzz 2>/dev/null
 }
 
 before=$(ls tests/fuzz | wc -l)
 for h in $hosts; do work_on "$h" "$@" & done
 if [ "$local_jobs" -gt 0 ]; then
-  ZEUS_ROOT="$root" ZEUS="$pack/zeus" nice -n 19 "$pack/fuzz" run --time "$seconds" --jobs "$local_jobs" "$@" 2>&1 | sed -u 's/^/here | /' &
+  ZEUS_ROOT="$root" ZEUS="$pack/zeus" nice -n 19 "$pack/fuzz" $run--time "$seconds" --jobs "$local_jobs" "$@" 2>&1 | sed -u 's/^/here | /' &
 fi
 wait
 echo "$(($(ls tests/fuzz | wc -l) - before)) new files in tests/fuzz/"

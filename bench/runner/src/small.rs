@@ -94,7 +94,9 @@ const OTHER: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Place {
-    q: bool,
+    /// What it starts from: p, q, or the function's own bytes; another one instead when the condition holds.
+    from: usize,
+    or: Option<(Id, usize)>,
     off: u32,
     /// Index: the value, what it is masked with (0: a counter, small enough), and by how much it is multiplied.
     idx: Option<(Id, u32, u32)>,
@@ -126,6 +128,11 @@ pub enum Op {
     Table(Id, Vec<(u128, Id)>, Id),
     /// Two ways, and the values that come out of each: (new, from the first, from the second).
     If(Id, Vec<Node>, Vec<Node>, Vec<(Id, Id, Id)>),
+    /// Bytes copied, both places without an index: (to, from, how many, may overlap). Bytes filled.
+    Copy(Place, Place, u32, bool),
+    Fill(Place, Id, u32),
+    /// Another function of this one's: which, its x and y, what its p and q are.
+    Call(usize, Id, Id, usize, usize),
     /// `1 + (n & mask)` turns, or `1 + mask` without n; the node's own value counts them. (new, first, next)
     Loop(Option<Id>, u32, Vec<Node>, Vec<(Id, Id, Id)>),
 }
@@ -144,6 +151,9 @@ pub struct Func {
     /// Where q points in the arena; ARENA / 2: apart.
     pub q: usize,
     pub noalias: bool,
+    /// Functions of its own, that it calls: they call those before them.
+    pub subs: Vec<Func>,
+    pub noinline: bool,
 }
 
 pub struct Input {
@@ -178,13 +188,20 @@ struct V {
 }
 struct Undefined;
 
+/// By function and by value: executions, those in which each flag was wrong, those with undefined behaviour.
+type Seen = Vec<Vec<[u32; 5]>>;
 struct Machine<'a> {
+    root: &'a Func,
     f: &'a Func,
+    /// 0: the function itself; k: its function k - 1.
+    me: usize,
     env: Vec<V>,
-    mem: [u8; ARENA],
-    bad: [bool; ARENA],
-    /// By value: executions, those in which each flag was wrong, those with undefined behaviour.
-    seen: &'a mut Vec<[u32; 5]>,
+    /// The arena, then the own bytes of each function running.
+    mem: Vec<u8>,
+    bad: Vec<bool>,
+    /// Where p, q and its own bytes are.
+    bases: [usize; 3],
+    seen: &'a mut Seen,
     lenient: bool,
 }
 
@@ -278,12 +295,21 @@ impl Machine<'_> {
     /// A flag that does not hold makes poison. Being lenient: only noted, to be taken away.
     fn flag(&mut self, id: Id, have: u8, wrong: u8) -> bool {
         for k in 0..3 {
-            self.seen[id][k + 1] += (wrong >> k & 1) as u32;
+            self.seen[self.me][id][k + 1] += (wrong >> k & 1) as u32;
         }
         have & wrong != 0 && !self.lenient
     }
     fn place(&mut self, p: &Place) -> Option<usize> {
-        let base = if p.q { self.f.q } else { 0 } + p.off as usize;
+        let mut from = p.from;
+        if let Some((c, other)) = p.or {
+            if self.env[c].bad != 0 {
+                return None;
+            }
+            if self.env[c].x[0] != 0 {
+                from = other;
+            }
+        }
+        let base = self.bases[from] + p.off as usize;
         match p.idx {
             None => Some(base),
             Some((i, mask, scale)) => {
@@ -298,7 +324,7 @@ impl Machine<'_> {
         let el = ty.el;
         let lanes = ty.lanes();
         let id = n.id;
-        self.seen[id][0] += 1;
+        self.seen[self.me][id][0] += 1;
         let b = el.bits();
         let mut r = V { x: vec![0; lanes], bad: 0, nan: 0 };
         let all = low(lanes as u32) as u64;
@@ -327,11 +353,11 @@ impl Machine<'_> {
                             }
                         }
                         Err(true) => {
-                            self.seen[id][4] += 1;
+                            self.seen[self.me][id][4] += 1;
                             r.bad |= 1 << k
                         }
                         Err(false) => {
-                            self.seen[id][4] += 1;
+                            self.seen[self.me][id][4] += 1;
                             return Err(Undefined);
                         }
                     }
@@ -448,7 +474,7 @@ impl Machine<'_> {
                                 if t >= lo && t < hi {
                                     if op == 6 { t as i128 as u128 & low(b) } else { t as u128 }
                                 } else {
-                                    self.seen[id][4] += 1;
+                                    self.seen[self.me][id][4] += 1;
                                     r.bad |= 1 << k;
                                     0
                                 }
@@ -568,7 +594,7 @@ impl Machine<'_> {
                 let (v, i) = (&self.env[x], &self.env[i]);
                 let k = i.x[0] as usize;
                 if i.bad != 0 || i.x[0] >= v.x.len() as u128 {
-                    self.seen[id][4] += 1;
+                    self.seen[self.me][id][4] += 1;
                     r.bad = 1;
                 } else {
                     r = V { x: vec![v.x[k]], bad: v.bad >> k & 1, nan: v.nan >> k & 1 };
@@ -608,7 +634,7 @@ impl Machine<'_> {
             }
             Op::Load(p) => {
                 let size = b as usize / 8;
-                let Some(at) = self.place(p).filter(|a| a + lanes * size <= ARENA) else { return Err(Undefined) };
+                let Some(at) = self.place(p).filter(|a| a + lanes * size <= self.mem.len()) else { return Err(Undefined) };
                 for k in 0..lanes {
                     for j in 0..size {
                         r.x[k] |= (self.mem[at + k * size + j] as u128) << (8 * j);
@@ -619,7 +645,7 @@ impl Machine<'_> {
             Op::Store(p, v) => {
                 let ty = self.f.tys[*v];
                 let size = ty.el.bits() as usize / 8;
-                let Some(at) = self.place(p).filter(|a| a + ty.lanes() * size <= ARENA) else { return Err(Undefined) };
+                let Some(at) = self.place(p).filter(|a| a + ty.lanes() * size <= self.mem.len()) else { return Err(Undefined) };
                 let v = &self.env[*v];
                 for k in 0..ty.lanes() {
                     for j in 0..size {
@@ -629,6 +655,40 @@ impl Machine<'_> {
                     }
                 }
                 return Ok(());
+            }
+            Op::Copy(to, from, n, over) => {
+                let (Some(to), Some(from)) = (self.place(to), self.place(from)) else { return Err(Undefined) };
+                let n = *n as usize;
+                if to.max(from) + n > self.mem.len() || !over && to != from && to < from + n && from < to + n {
+                    return Err(Undefined);
+                }
+                self.mem.copy_within(from..from + n, to);
+                self.bad.copy_within(from..from + n, to);
+                return Ok(());
+            }
+            Op::Fill(to, v, n) => {
+                let Some(to) = self.place(to).filter(|to| to + *n as usize <= self.mem.len()) else { return Err(Undefined) };
+                let v = &self.env[*v];
+                self.mem[to..to + *n as usize].fill(v.x[0] as u8);
+                self.bad[to..to + *n as usize].fill(v.bad != 0);
+                return Ok(());
+            }
+            &Op::Call(k, x, y, p, q) => {
+                let f = &self.root.subs[k];
+                let top = self.mem.len();
+                let mut mem = std::mem::take(&mut self.mem);
+                let mut bad = std::mem::take(&mut self.bad);
+                mem.resize(top + ARENA / 2, 0);
+                bad.resize(top + ARENA / 2, true);
+                let mut m = Machine { root: self.root, f, me: k + 1, env: vec![V::default(); f.tys.len()], mem, bad, bases: [self.bases[p], self.bases[q], top], seen: &mut *self.seen, lenient: self.lenient };
+                m.env[0] = self.env[x].clone();
+                m.env[1] = self.env[y].clone();
+                let done = m.run(&f.body);
+                r = m.env[f.ret].clone();
+                (self.mem, self.bad) = (std::mem::take(&mut m.mem), std::mem::take(&mut m.bad));
+                self.mem.truncate(top);
+                self.bad.truncate(top);
+                done?;
             }
             Op::Table(x, cases, other) => {
                 let v = &self.env[*x];
@@ -681,43 +741,34 @@ impl Machine<'_> {
 }
 
 impl Func {
-    fn execute(&self, i: &Input, seen: &mut Vec<[u32; 5]>, lenient: bool) -> Option<Answer> {
-        let mut m = Machine { f: self, env: vec![V::default(); self.tys.len()], mem: i.mem, bad: [false; ARENA], seen, lenient };
+    fn unseen(&self) -> Seen {
+        std::iter::once(self).chain(&self.subs).map(|f| vec![[0; 5]; f.tys.len()]).collect()
+    }
+    fn execute(&self, i: &Input, seen: &mut Seen, lenient: bool) -> Option<Answer> {
+        let mut mem = i.mem.to_vec();
+        mem.resize(ARENA + ARENA / 2, 0);
+        let bad = (0..mem.len()).map(|k| k >= ARENA).collect();
+        let mut m = Machine { root: self, f: self, me: 0, env: vec![V::default(); self.tys.len()], mem, bad, bases: [0, self.q, ARENA], seen, lenient };
         m.env[0].x = vec![i.x as u128];
         m.env[1].x = vec![i.y as u128];
         m.run(&self.body).ok()?;
         let r = &m.env[self.ret];
-        Some(Answer { ret: (r.bad == 0).then(|| r.x[0] as u64), mem: m.mem, bad: m.bad })
+        Some(Answer { ret: (r.bad == 0).then(|| r.x[0] as u64), mem: m.mem[..ARENA].try_into().unwrap(), bad: m.bad[..ARENA].try_into().unwrap() })
     }
     pub fn answer(&self, i: &Input) -> Option<Answer> {
-        self.execute(i, &mut vec![[0; 5]; self.tys.len()], false)
+        self.execute(i, &mut self.unseen(), false)
     }
     /// Takes away flags that are wrong too often, and operations that are undefined too often: what is left can be compared.
     fn settle(&mut self, inputs: &[Input]) {
         for _ in 0..3 {
-            let mut seen = vec![[0; 5]; self.tys.len()];
+            let mut seen = self.unseen();
             for i in inputs {
                 self.execute(i, &mut seen, true);
             }
-            let mut changed = false;
-            each_mut(&mut self.body, &mut |n| {
-                let s = seen[n.id];
-                let often = |k: usize| s[k] * 8 > s[0];
-                if let Op::Bin(op, ..) = &mut n.op
-                    && *op >= 6
-                    && often(4)
-                {
-                    *op = if *op < 9 { 0 } else { 5 };
-                    changed = true;
-                }
-                if let Op::Bin(_, have, ..) | Op::Cmp(_, have, ..) | Op::Cast(_, have, _) | Op::Un(_, have, _) = &mut n.op {
-                    for k in 0..3 {
-                        if often(k + 1) {
-                            *have &= !(1 << k);
-                        }
-                    }
-                }
-            });
+            let mut changed = trim(&mut self.body, &seen[0]);
+            for (f, s) in self.subs.iter_mut().zip(&seen[1..]) {
+                changed |= trim(&mut f.body, s);
+            }
             if !changed {
                 break;
             }
@@ -731,6 +782,28 @@ impl Func {
     }
 }
 
+fn trim(body: &mut [Node], seen: &[[u32; 5]]) -> bool {
+    let mut changed = false;
+    each_mut(body, &mut |n| {
+        let s = seen[n.id];
+        let often = |k: usize| s[k] * 8 > s[0];
+        if let Op::Bin(op, ..) = &mut n.op
+            && *op >= 6
+            && often(4)
+        {
+            *op = if *op < 9 { 0 } else { 5 };
+            changed = true;
+        }
+        if let Op::Bin(_, have, ..) | Op::Cmp(_, have, ..) | Op::Cast(_, have, _) | Op::Un(_, have, _) = &mut n.op {
+            for k in 0..3 {
+                if often(k + 1) {
+                    *have &= !(1 << k);
+                }
+            }
+        }
+    });
+    changed
+}
 fn each(b: &[Node], f: &mut impl FnMut(&Node)) {
     for n in b {
         f(n);
@@ -757,6 +830,14 @@ fn each_mut(b: &mut [Node], f: &mut impl FnMut(&mut Node)) {
         }
     }
 }
+fn place_operands(p: &mut Place, f: &mut impl FnMut(&mut Id)) {
+    if let Some(i) = &mut p.idx {
+        f(&mut i.0);
+    }
+    if let Some(c) = &mut p.or {
+        f(&mut c.0);
+    }
+}
 /// The values an operation reads.
 fn operands(op: &mut Op, f: &mut impl FnMut(&mut Id)) {
     match op {
@@ -771,14 +852,19 @@ fn operands(op: &mut Op, f: &mut impl FnMut(&mut Id)) {
             f(c);
         }
         Op::Cast(_, _, a) | Op::Un(_, _, a) | Op::Ext(a, _) | Op::Red(_, a) => f(a),
-        Op::Load(p) | Op::Store(p, _) if p.idx.is_some() => {
-            f(&mut p.idx.as_mut().unwrap().0);
-            if let Op::Store(_, v) = op {
-                f(v);
-            }
+        Op::Load(p) => place_operands(p, f),
+        Op::Store(p, v) | Op::Fill(p, v, _) => {
+            place_operands(p, f);
+            f(v);
         }
-        Op::Load(_) => {}
-        Op::Store(_, v) => f(v),
+        Op::Copy(p, q, ..) => {
+            place_operands(p, f);
+            place_operands(q, f);
+        }
+        Op::Call(_, a, b, ..) => {
+            f(a);
+            f(b);
+        }
         Op::Table(a, c, d) => {
             f(a);
             c.iter_mut().for_each(|c| f(&mut c.1));
@@ -875,13 +961,16 @@ struct Gen<'a> {
     loops: bool,
     vectors: bool,
     depth: u32,
+    /// Functions it can call; has it bytes of its own?
+    subs: usize,
+    own: bool,
 }
 
 impl Gen<'_> {
     fn add(&mut self, op: Op, ty: Ty) -> Id {
         let id = self.f.tys.len();
         self.f.tys.push(ty);
-        if !matches!(op, Op::Const(_) | Op::Store(..)) {
+        if !matches!(op, Op::Const(_) | Op::Store(..) | Op::Copy(..) | Op::Fill(..)) {
             self.seen.push(id);
             self.fresh.push(id);
         }
@@ -897,13 +986,21 @@ impl Gen<'_> {
         self.add(Op::Const(x), ty)
     }
     fn place(&mut self, ty: Ty) -> Place {
-        let size = ty.bits() / 8;
-        let q = self.r.chance(50);
+        self.spot(ty, ty.bits() / 8, true)
+    }
+    fn base(&mut self) -> usize {
+        if self.own && self.r.chance(50) { 2 } else { self.r.below(2) }
+    }
+    /// `size` bytes, as if they were numbers of this type.
+    fn spot(&mut self, ty: Ty, size: u32, free: bool) -> Place {
+        let from = self.base();
+        let bits: Vec<Id> = self.seen.iter().copied().filter(|&v| self.f.tys[v] == I1).collect();
+        let or = if !bits.is_empty() && self.r.chance(25) { Some((*self.r.pick(&bits), self.base())) } else { None };
         let unit = (ty.el.bits() / 8).next_power_of_two();
         let (mut idx, mut span) = (None, 0);
         let ints: Vec<Id> = self.seen.iter().copied().filter(|&v| matches!(self.f.tys[v], Ty { el: El::I(32 | 64), n: 0 })).collect();
         let often = if self.counters.iter().any(|c| self.seen.contains(&c.0)) { 85 } else { 30 };
-        if !ints.is_empty() && self.r.chance(often) {
+        if free && !ints.is_empty() && self.r.chance(often) {
             let scale = if self.r.chance(70) { unit.min(16) } else { *self.r.pick(&[1, 2, 3, 4, 8]) };
             let room = (ARENA as u32 / 2 - size) / scale;
             let mask = [63, 31, 15, 7, 3, 1].into_iter().skip(self.r.below(4)).find(|&m| m <= room);
@@ -926,7 +1023,7 @@ impl Gen<'_> {
         let near = if self.r.chance(60) { 3 } else { 64 };
         let off = self.r.below((room / step + 1).min(near) as usize) as u32 * step;
         let mut align = 64u32;
-        for x in [off, idx.map_or(0, |i| i.2), if q { self.f.q as u32 } else { 0 }] {
+        for x in [off, idx.map_or(0, |i| i.2), if from != 2 || or.is_some() { self.f.q as u32 } else { 0 }] {
             if x != 0 {
                 align = align.min(1 << x.trailing_zeros());
             }
@@ -934,7 +1031,7 @@ impl Gen<'_> {
         while align > 1 && self.r.chance(40) {
             align /= 2;
         }
-        Place { q, off, idx, align }
+        Place { from, or, off, idx, align }
     }
     fn load(&mut self, ty: Ty) -> Id {
         let p = self.place(ty);
@@ -1117,7 +1214,23 @@ impl Gen<'_> {
                 let t = if t.stored() { t } else { int(32) };
                 self.load(t);
             }
-            81..=87 => self.store(),
+            81..=84 => self.store(),
+            85..=87 if self.subs > 0 => {
+                self.call();
+            }
+            85 => {
+                let n = *self.r.pick(&[1, 2, 3, 4, 7, 8, 12, 16, 16, 24, 31, 32, 48, 64, 100]);
+                let (to, from) = (self.spot(int(8), n, false), self.spot(int(8), n, false));
+                let over = self.r.chance(40);
+                self.add(Op::Copy(to, from, n, over), int(8));
+            }
+            86 => {
+                let n = *self.r.pick(&[1, 2, 3, 4, 7, 8, 12, 16, 16, 24, 31, 32, 48, 64, 100]);
+                let to = self.spot(int(8), n, false);
+                let v = if self.r.chance(60) { self.number(int(8)) } else { self.want(int(8)) };
+                self.add(Op::Fill(to, v, n), int(8));
+            }
+            87 => self.store(),
             88..=90 => self.table(),
             91..=94 if self.depth < 2 => self.branch(),
             95..=96 if self.depth < 2 => self.repeat(),
@@ -1126,6 +1239,12 @@ impl Gen<'_> {
                 self.compare(t);
             }
         }
+    }
+    fn call(&mut self) {
+        let k = self.r.below(self.subs);
+        let (x, y) = (self.value(I64), self.want(I64));
+        let (p, q) = (self.base(), self.base());
+        self.add(Op::Call(k, x, y, p, q), I64);
     }
     fn shuffle(&mut self) {
         let vs: Vec<Ty> = self.types.iter().copied().filter(|t| t.n > 0).collect();
@@ -1316,6 +1435,20 @@ impl Gen<'_> {
 }
 
 pub fn generate(r: &mut Rng, inputs: &[Input]) -> Func {
+    let q = if r.chance(30) { *r.pick(&[0usize, 1, 2, 4, 8, 16, 32]) } else { ARENA / 2 };
+    let mut subs = Vec::new();
+    if r.chance(35) {
+        for k in 0..1 + r.below(2) {
+            let f = one(r, q, k, false);
+            subs.push(f);
+        }
+    }
+    let mut f = one(r, q, subs.len(), true);
+    f.subs = subs;
+    f.settle(inputs);
+    f
+}
+fn one(r: &mut Rng, q: usize, subs: usize, first: bool) -> Func {
     let floats = r.chance(30);
     let vectors = r.chance(35);
     let loops = r.chance(25);
@@ -1337,12 +1470,27 @@ pub fn generate(r: &mut Rng, inputs: &[Input]) -> Func {
             types.push(*r.pick(&f128));
         }
     }
-    let q = if r.chance(30) { *r.pick(&[0usize, 1, 2, 4, 8, 16, 32]) } else { ARENA / 2 };
-    let noalias = q == ARENA / 2 && r.chance(30);
-    let f = Func { tys: vec![I64, I64], body: Vec::new(), ret: 0, q, noalias };
-    let mut g = Gen { r, f, seen: vec![0, 1], fresh: vec![0, 1], out: Vec::new(), types, counters: Vec::new(), loops, vectors, depth: 0 };
+    let noalias = first && q == ARENA / 2 && r.chance(30);
+    let own = r.chance(30);
+    let f = Func { tys: vec![I64, I64], body: Vec::new(), ret: 0, q, noalias, subs: Vec::new(), noinline: !first && r.chance(40) };
+    let mut g = Gen { r, f, seen: vec![0, 1], fresh: vec![0, 1], out: Vec::new(), types, counters: Vec::new(), loops, vectors, depth: 0, subs, own };
     let n = 1 + g.r.below(4) + if g.r.chance(40) { g.r.below(8) } else { 0 };
-    for _ in 0..n {
+    if own && g.r.chance(65) {
+        // Its own bytes hold something from the start.
+        let whole = |from: usize| Place { from, or: None, off: 0, idx: None, align: 1 };
+        let some = *g.r.pick(&[128, 128, 64, 24]);
+        if g.r.chance(50) {
+            let from = g.r.below(2);
+            g.add(Op::Copy(whole(2), whole(from), some, false), int(8));
+        } else {
+            let v = g.number(int(8));
+            g.add(Op::Fill(whole(2), v, some), int(8));
+        }
+    }
+    for k in 0..n {
+        if subs > 0 && k == n / 2 {
+            g.call();
+        }
         g.step();
     }
     // What nobody read goes to memory, but for one.
@@ -1373,7 +1521,6 @@ pub fn generate(r: &mut Rng, inputs: &[Input]) -> Func {
     g.f.ret = ret;
     let mut f = g.f;
     f.body = g.out;
-    f.settle(inputs);
     f
 }
 
@@ -1385,6 +1532,7 @@ struct Text<'a> {
     s: String,
     label: String,
     blocks: usize,
+    name: &'a str,
     decls: &'a mut Vec<String>,
 }
 
@@ -1421,8 +1569,15 @@ impl Text<'_> {
         format!("call {to} @{name}({})", args.join(", "))
     }
     fn place(&mut self, p: &Place, id: Id) -> String {
-        let base = if p.q { "%q" } else { "%p" };
-        let mut at = base.to_string();
+        let name = |k: usize| ["%p", "%q", "%l"][k];
+        // (Two places of one instruction: the second has a number of its own.)
+        self.blocks += 1;
+        let id = format!("{id}.{}", self.blocks);
+        let mut at = name(p.from).to_string();
+        if let Some((c, other)) = p.or {
+            let _ = writeln!(self.s, "  %b{id} = select {}, ptr {}, ptr {at}", self.a(c), name(other));
+            at = format!("%b{id}");
+        }
         if let Some((i, mask, scale)) = p.idx {
             let t = self.t(i);
             let mut x = self.v(i);
@@ -1523,6 +1678,24 @@ impl Text<'_> {
                 let _ = writeln!(self.s, "  store {}, ptr {at}, align {}", self.a(*v), p.align);
                 return;
             }
+            Op::Copy(p, q, n, over) => {
+                let (to, from) = (self.place(p, id), self.place(q, id));
+                let name = format!("llvm.mem{}.p0.p0.i64", if *over { "move" } else { "cpy" });
+                self.s += "  ";
+                let c = self.call(name, "void".into(), &[format!("ptr {to}"), format!("ptr {from}"), format!("i64 {n}"), "i1 false".into()]);
+                let _ = writeln!(self.s, "{c}");
+                return;
+            }
+            Op::Fill(p, v, n) => {
+                let to = self.place(p, id);
+                let c = self.call("llvm.memset.p0.i64".into(), "void".into(), &[format!("ptr {to}"), self.a(*v), format!("i64 {n}"), "i1 false".into()]);
+                let _ = writeln!(self.s, "  {c}");
+                return;
+            }
+            &Op::Call(k, x, y, p, q) => {
+                let name = |k: usize| ["%p", "%q", "%l"][k];
+                format!("call i64 @{}.{k}({}, {}, ptr {}, ptr {})", self.name, self.a(x), self.a(y), name(p), name(q))
+            }
             Op::Table(x, cases, other) => {
                 let _ = writeln!(self.s, "  switch {}, label %d{id} [{}]", self.a(*x), cases.iter().enumerate().map(|(k, c)| format!("{} {}, label %c{id}.{k}", self.t(*x), sx(c.0, self.f.tys[*x].el.bits()))).collect::<Vec<_>>().join(" "));
                 for k in 0..cases.len() {
@@ -1576,17 +1749,32 @@ impl Text<'_> {
 
 impl Func {
     pub fn text(&self, name: &str, decls: &mut Vec<String>) -> String {
+        let mut s = String::new();
+        for (k, f) in self.subs.iter().enumerate() {
+            s += &f.alone(&format!("internal i64 @{name}.{k}"), name, decls);
+        }
+        s + &self.alone(&format!("i64 @{name}"), name, decls)
+    }
+    fn alone(&self, head: &str, name: &str, decls: &mut Vec<String>) -> String {
         let mut consts = vec![None; self.tys.len()];
+        let mut own = false;
         each(&self.body, &mut |n| {
-            if let Op::Const(c) = &n.op {
-                consts[n.id] = Some(c.clone());
+            let l = |p: &Place| p.from == 2 || p.or.is_some_and(|o| o.1 == 2);
+            match &n.op {
+                Op::Const(c) => consts[n.id] = Some(c.clone()),
+                Op::Load(p) | Op::Store(p, _) | Op::Fill(p, ..) => own |= l(p),
+                Op::Copy(p, q, ..) => own |= l(p) || l(q),
+                Op::Call(.., p, q) => own |= *p == 2 || *q == 2,
+                _ => {}
             }
         });
-        let mut t = Text { f: self, consts, s: String::new(), label: "s".into(), blocks: 0, decls };
+        let mut t = Text { f: self, consts, s: String::new(), label: "s".into(), blocks: 0, name, decls };
         t.nodes(&self.body);
         let a = if self.noalias { "noalias " } else { "" };
         let ret = t.v(self.ret);
-        format!("define i64 @{name}(i64 %x, i64 %y, ptr {a}%p, ptr {a}%q) {{\ns:\n{}  ret i64 {ret}\n}}\n", t.s)
+        let l = if own { format!("  %l = alloca [{} x i8], align 64\n", ARENA / 2) } else { String::new() };
+        let how = if self.noinline { " noinline" } else { "" };
+        format!("define {head}(i64 %x, i64 %y, ptr {a}%p, ptr {a}%q){how} {{\ns:\n{l}{}  ret i64 {ret}\n}}\n", t.s)
     }
 }
 
@@ -1595,7 +1783,7 @@ impl Func {
     pub fn shape(&self) -> String {
         let t = self.text("f", &mut Vec::new());
         let mut out = Vec::new();
-        for l in t.lines().skip(2) {
+        for l in t.lines().filter(|l| l.starts_with("  ")) {
             let l = l.trim();
             let l = l.split_once(" = ").map_or(l, |x| x.1);
             let words: Vec<&str> = l.split([' ', ',', '(']).filter(|w| !w.is_empty() && w.chars().next().unwrap().is_ascii_lowercase() && !matches!(*w, "align" | "ptr" | "label" | "to" | "x" | "inbounds")).collect();
@@ -1626,7 +1814,7 @@ pub fn program(f: &Func, i: &Input, about: &str) -> String {
     let sure: Vec<u8> = (0..ARENA).map(|k| if a.bad[k] { 0 } else { 0xff }).collect();
     let _ = writeln!(s, "@sure = constant [{ARENA} x i8] c\"{}\"", bytes(&sure));
     s += "@fl = constant [5 x i8] c\"%lx\\0A\\00\"\n@fb = constant [5 x i8] c\"%02x\\00\"\ndeclare i32 @printf(ptr, ...)\ndeclare i32 @puts(ptr)\n@no = constant [1 x i8] zeroinitializer\n";
-    s += &f.text("f", &mut decls).replacen(" {\n", " noinline {\n", 1);
+    s += &Func { noinline: true, ..f.clone() }.text("f", &mut decls);
     let _ = write!(
         s,
         "define i32 @main() {{
@@ -1697,7 +1885,7 @@ pub fn simpler(f: &Func) -> Vec<Func> {
                 }
                 continue;
             }
-            Op::Store(..) => {
+            Op::Store(..) | Op::Copy(..) | Op::Fill(..) => {
                 let mut g = f.clone();
                 remove(&mut g.body, id);
                 keep(g);
@@ -1759,11 +1947,14 @@ pub fn simpler(f: &Func) -> Vec<Func> {
                     }));
                 }
             }
-            Op::Load(p) if p.idx.is_some() => keep(with(f, id, |n| {
-                if let Op::Load(p) = &mut n.op {
-                    p.idx = None;
+            Op::Load(p) => {
+                if p.idx.is_some() {
+                    keep(with(f, id, |n| if let Op::Load(p) = &mut n.op { p.idx = None }));
                 }
-            })),
+                if p.or.is_some() {
+                    keep(with(f, id, |n| if let Op::Load(p) = &mut n.op { p.or = None }));
+                }
+            }
             Op::Table(_, c, _) if c.len() > 1 => {
                 for k in 0..c.len() {
                     keep(with(f, id, |n| {
@@ -1774,6 +1965,13 @@ pub fn simpler(f: &Func) -> Vec<Func> {
                 }
             }
             _ => {}
+        }
+    }
+    for k in 0..f.subs.len() {
+        for h in simpler(&f.subs[k]) {
+            let mut g = f.clone();
+            g.subs[k] = h;
+            keep(g);
         }
     }
     if f.ret != 0 {
@@ -1855,7 +2053,7 @@ fn sweep(f: &mut Func) {
 fn clean(b: &mut Vec<Node>, used: &[bool], changed: &mut bool) {
     b.retain_mut(|n| {
         let gone = match &mut n.op {
-            Op::Store(..) => false,
+            Op::Store(..) | Op::Copy(..) | Op::Fill(..) => false,
             Op::If(_, x, y, out) => {
                 let k = out.len();
                 out.retain(|o| used[o.0]);

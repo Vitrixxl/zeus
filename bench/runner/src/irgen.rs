@@ -387,6 +387,7 @@ impl Gen {
             self.def(u, &format!("load {}, ptr {p}, align 1", u.name()));
         } else {
             let v = self.val(u);
+            let v = self.sure(u, &v);
             self.line(&format!("store {} {v}, ptr {p}, align 1", u.name()));
         }
         true
@@ -413,6 +414,7 @@ impl Gen {
     fn fill(&mut self, p: &str, n: usize) {
         for (t, at) in self.pieces(n) {
             let (v, q) = (self.val(t), self.inside(p, at));
+            let v = self.sure(t, &v);
             self.line(&format!("store {} {v}, ptr {q}, align 1", t.name()));
         }
     }
@@ -428,6 +430,7 @@ impl Gen {
             let t = if t.is_float() { I(t.bits()) } else { t };
             let (q, r) = (self.inside(from, at), self.inside(to, at));
             let v = self.tmp(&format!("load {}, ptr {q}, align 1", t.name()));
+            let v = self.sure(t, &v);
             self.line(&format!("store {} {v}, ptr {r}, align 1", t.name()));
         }
     }
@@ -486,6 +489,7 @@ impl Gen {
                 let cut = self.pieces(n);
                 let (t, off) = *self.r.pick(&cut);
                 let (v, q) = (self.val(t), self.inside(&q, off));
+                let v = self.sure(t, &v);
                 self.line(&format!("store {} {v}, ptr {q}, align 1", t.name()));
             }
             if self.r.chance(60) {
@@ -1157,6 +1161,17 @@ impl Gen {
         self.open(&end);
         let paths: Vec<_> = early.into_iter().chain([done]).collect();
         self.join(&paths, base);
+    }
+
+    /// The value with NaNs all alike: which bits they have is not specified, and memory may be read as another type.
+    fn sure(&mut self, t: Ty, v: &str) -> String {
+        if !t.is_float() {
+            return v.to_string();
+        }
+        let (n, k) = (t.name(), t.lanes());
+        let c = if k > 0 { format!("<{k} x i1>") } else { "i1".into() };
+        let nan = self.tmp(&format!("fcmp uno {n} {v}, {v}"));
+        self.tmp(&format!("select {c} {nan}, {n} {}, {n} {v}", if k > 0 { "zeroinitializer" } else { "0.0" }))
     }
 
     /// Folds a value into the checksum, NaNs all alike.

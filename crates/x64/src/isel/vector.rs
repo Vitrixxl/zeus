@@ -347,7 +347,7 @@ impl Isel<'_> {
             let p = i.fpred();
             let ps = ty.scalar() == Ty::F32;
             let op = if ps { V::Cmpps } else { V::Cmppd };
-            let (imm, swap) = match cmp_imm(p) {
+            let (imm, swap) = match cmp_imm(p, self.m.vex) {
                 Some(c) => c,
                 None if matches!(p, FPred::False | FPred::True) => {
                     let r = self.mask_all(ty, p == FPred::True)?;
@@ -367,6 +367,18 @@ impl Isel<'_> {
             };
             if swap {
                 std::mem::swap(&mut x, &mut y);
+            }
+            if self.too_loud(v) {
+                // Zeros in the place of the pairs with a NaN, whose answer is known.
+                let (a, b) = (self.reg(x)?, self.reg(y)?);
+                let (u, r) = (self.temp(ty), self.temp(ty));
+                let (zero_a, zero_b) = (self.temp(ty), self.temp(ty));
+                self.vop_imm(Shape::V3I, op, ty, u, a, b, 3);
+                self.vop(Shape::V3, V::Andnps, ty, zero_a, u, a);
+                self.vop(Shape::V3, V::Andnps, ty, zero_b, u, b);
+                self.vop_imm(Shape::V3I, op, ty, r, zero_a, zero_b, imm);
+                self.vop(Shape::V3, if imm < 3 { V::Andnps } else { V::Orps }, ty, d, u, r);
+                return Ok(false);
             }
             let (a, b) = (self.reg(x)?, self.float_src(y, self.single(v))?);
             self.vop_imm(Shape::V3I, op, ty, d, a, b, imm);
@@ -1088,7 +1100,8 @@ impl Isel<'_> {
         let args = self.f.args(v);
         let ty = i.ty;
         let has_result = !ty.is_void();
-        if has_result && self.s.vmap[v.ix()].is_none() {
+        // (What stands before a barrier is there for its exceptions.)
+        if has_result && self.s.vmap[v.ix()].is_none() && k != FpBarrier {
             return Ok(());
         }
         let d = if has_result { self.vreg_of(v) } else { R::NONE };

@@ -22,8 +22,13 @@ impl Cx<'_> {
 
     /// Number of edges from `p` to `b` now.
     pub(super) fn edges(&self, p: Block, b: Block) -> usize {
+        let t = self.f.term(p);
+        // (A block found dead during this walk has nothing left.)
+        if t.is_none() {
+            return 0;
+        }
         let mut n = 0;
-        self.f.each_succ(self.f.term(p), |s| n += (s == b) as usize);
+        self.f.each_succ(t, |s| n += (s == b) as usize);
         n
     }
 

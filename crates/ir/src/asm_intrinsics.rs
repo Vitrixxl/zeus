@@ -28,6 +28,9 @@ const TABLE: &[(&str, &str, &str, &[&str])] = &[
     ("sse2.maskmov.dqu", "maskmovdqu $1, $0", "x,x,{rdi}", &[MEM]),
     ("avx.vzeroall", "vzeroall", "", &["~{xmm0}", "~{xmm1}", "~{xmm2}", "~{xmm3}", "~{xmm4}", "~{xmm5}", "~{xmm6}", "~{xmm7}",
         "~{xmm8}", "~{xmm9}", "~{xmm10}", "~{xmm11}", "~{xmm12}", "~{xmm13}", "~{xmm14}", "~{xmm15}"]),
+    // Only for their exceptions: clang names them where those are looked at, for the predicates always true or always false.
+    ("avx.cmp.ps.256", "vcmpps $3, $2, $1, $0", "=x,x,x,i", &[MEM]),
+    ("avx.cmp.pd.256", "vcmppd $3, $2, $1, $0", "=x,x,x,i", &[MEM]),
     // Reads with a register of indexes. The instruction clears its mask: it gets a copy.
     ("avx2.gather.d.d", "vmovaps $4, %xmm15\n\tvpgatherdd %xmm15, ($2,$3,${5:c}), $0", "=&x,0,r,x,x,i", &["~{xmm15}", MEM]),
     ("avx2.gather.d.d.256", "vmovaps $4, %ymm15\n\tvpgatherdd %ymm15, ($2,$3,${5:c}), $0", "=&x,0,r,x,x,i", &["~{xmm15}", MEM]),
