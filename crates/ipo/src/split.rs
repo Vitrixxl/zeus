@@ -382,6 +382,7 @@ fn apply(m: &mut Module, k: usize, c: &Cut) {
     g.layout.retain(|b| *b == c.head || !inside.has(b.ix()) || c.shared.contains(b));
     let mut run = vec![g.sym_addr(sym, 0)];
     run.extend_from_slice(&c.inputs);
+    c.inputs.iter().for_each(|&v| m.ctx.lend(g, v));
     let a = g.add_extra_vals(&run);
     let slots = !g.block_insts(g.entry()).all(|v| g.op(v) != Op::Alloca);
     let call = Inst {

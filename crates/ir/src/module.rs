@@ -215,7 +215,8 @@ pub struct Symbol {
     pub used: bool,
     /// A variable whose address is never stored, passed on nor returned: a pointer that comes from a load, a parameter or a call
     /// does not lead to it (one that comes from a phi or a select may: look at their inputs), and functions of other modules
-    /// neither read nor write it, unless they call back into this one. Set by `ipo::globals`.
+    /// neither read nor write it, unless they call back into this one. Set by `ipo::globals`; a pass that hands an address to a new function
+    /// must call [`Ctx::lend`].
     pub unescaped: bool,
     /// log2 of the alignment.
     pub align: u8,
@@ -424,6 +425,40 @@ impl Ctx {
         h.iter().for_each(|h| if h.1 <= a && h.2 > a { a = h.2.min(b) });
         h.iter().rev().for_each(|h| if h.2 >= b && h.1 < b { b = h.1.max(a) });
         (a, b)
+    }
+    /// `v`, a value of `f`, is passed to a function that did not get it before, or stored where it was not: the variables it may point to are
+    /// [`Symbol::unescaped`] no more. For passes that move code to a function of its own.
+    pub fn lend(&mut self, f: &crate::Func, v: crate::Val) {
+        use crate::Op;
+        if !f.ty(v).is_ptr() {
+            return;
+        }
+        let mut seen = vec![v];
+        let mut k = 0;
+        while k < seen.len() {
+            let p = seen[k];
+            let i = f.inst(p);
+            k += 1;
+            let mut from = |o: crate::Val| {
+                if !seen.contains(&o) {
+                    seen.push(o);
+                }
+            };
+            match i.op {
+                Op::SymAddr => {
+                    if let Some(s) = self.syms.get_mut(i.a as usize) {
+                        s.unescaped = false;
+                    }
+                }
+                Op::Gep | Op::Freeze | Op::BitCast => from(i.va()),
+                Op::Phi => f.phi_pairs(p).for_each(|x| from(x.0)),
+                Op::Select => {
+                    from(i.vb());
+                    from(i.vc());
+                }
+                _ => {}
+            }
+        }
     }
     /// Can two accesses with these tags (as in [`crate::Alias::tbaa`], 0 for none) overlap?
     pub fn tbaa_may_alias(&self, a: u32, b: u32) -> bool {

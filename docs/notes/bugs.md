@@ -16,7 +16,7 @@ refused for one same reason. All fixed but the link of `link-yarpgen-1567475081`
 
 ## Open
 
-Nothing known on 2026-12-29 at 23:45.
+Nothing known on 2026-12-30 at 02:15.
 
 ## Fixed, retested with the binary of 15:21
 
@@ -76,6 +76,7 @@ Nothing known on 2026-12-29 at 23:45.
 | ipo | `ipo_heap_block_around_a_loop.ll` | found by reading: a small heap block whose address goes to the next turn of a loop was put on the stack, all turns sharing one place. In every version before |
 | nest | `link-yarpgen-1567475081.min.ll` | `__zeus_v3` in `.bss`, out of reach behind arrays of more than 2 GB: now in `.data` |
 | opt | `opt_part_of_a_wide_register.ll` (irgen 2180466443) | `sroa::insert` kept the rest of a 256-bit register with a mask computed on 128 bits: all of the old value was erased when a fill or a copy ends in the middle of the register (at -O3 it could also crash in `fold.rs`). Parts are now 16 bytes at most, on the lanes; and `insert` goes by bytes past 16. In every version before, found the first minute whole-program mode was tested at random |
+| nest, ipo | `nest_static_array_lent_to_a_copy.ll` (irgen 3956612192) | **wrong result, in every version before, at -O2 and more, on any computer with AVX2.** The copy of a hot loop is a function that receives addresses; those of static arrays kept `Symbol::unescaped`, so in the copy an argument and the array it names could not overlap. `Ctx::lend` takes the mark off; `ipo/split.rs` had the same hole, found by reading. `--passes` left the copies out, so no bisection could see it: they count as a pass now |
 | loops | `loops_two_loops_peeled.ll` (csmith 1340016625, whole program) | **wrong result, in every version before.** Two loops in a row whose first turn is copied, the second first: there `(a ^ k) ^ k` becomes `a`, a value inside the first loop that nothing read out of it before. Leaving from the copy of the first loop's first turn, it had no value. `escaping_too` now looks at what the copied values became, not only at the operands of new instructions |
 | opt | `opt_wide_constants.ll` (csmith 1340001785, irgen 1340014782 and 3956598607) | compiler crash: `fold::int` on more than 128 bits, and `same_bytes` with a 64-bit constant of type i128. `fold::lane` answers nothing past 128 bits: it shifted by more than the word |
 | nest | `nest_load_under_a_guard.ll` (yarpgen 1575674016) | a load that no loop changes, under a condition, stays where it stands, but what is computed from it went above both loops (invalid IR). `Gen::sink`: what reads a value made deeper than it varies stays as deep. Also for a load taken out of the inner loop only, and for what an inner loop ends with |

@@ -213,6 +213,17 @@ impl Guard<'_> {
             });
         }
     }
+    /// The same for a pass over the module: whether to run it.
+    fn on_module(&self, name: &str) -> bool {
+        if self.o.max_passes.is_none() {
+            return self.o.only_func.is_none();
+        }
+        let (n, max) = (self.runs.fetch_add(1, Relaxed) + 1, self.o.max_passes.unwrap());
+        if n == max {
+            eprintln!("last pass: {name}");
+        }
+        n <= max
+    }
     fn add(&self, name: &str, n: u64, s: f64) {
         let mut l = self.times.lock().unwrap();
         match l.iter_mut().find(|x| x.0 == name) {
@@ -353,7 +364,7 @@ fn optimize(
     clock.step("optimize");
 
     if o.level > 1 {
-        if o.max_passes.is_none() && o.only_func.is_none() {
+        if guard.on_module("copies for AVX2") {
             zeus_nest::multiversion(m, target);
         }
         zeus_ipo::for_each_func(m, threads, |ctx, f, s: &mut Scratch| {

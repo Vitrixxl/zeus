@@ -212,7 +212,7 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, touched: &mut [bool]) -> 
     for c in ctx.ctors.iter().chain(&ctx.dtors) {
         c.2.iter().for_each(|d| held[d.0 as usize] = true);
     }
-    // What later passes do cannot make an address escape: at worst this stays on the safe side.
+    // What later passes do cannot make an address escape, but for those that take code out to a new function: see `Ctx::lend`.
     for i in 0..n {
         let s = &ctx.syms[i];
         let open = !matches!(s.kind, SymKind::Data { constant: false, .. }) || !s.linkage.is_local() || s.used || s.is_decl() || held[i];

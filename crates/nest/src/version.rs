@@ -497,6 +497,7 @@ fn outline(m: &mut Module, at: usize, header: Block, flag: Sym, number: usize, w
     f.push(test, Inst { sub: 65519, ..Inst::cond_br(new, call, header) });
     let mut args = vec![f.sym_addr(sym, 0)];
     args.extend(&ins);
+    ins.iter().for_each(|&v| m.ctx.lend(f, v));
     let entry = f.first(f.entry());
     let slots: Vec<Val> = outs
         .iter()
