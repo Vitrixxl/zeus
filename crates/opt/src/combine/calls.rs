@@ -28,6 +28,11 @@ impl Cx<'_> {
         if i.op != Op::Call || !at.has(quiet) || !at.any(FnAttr::READNONE | FnAttr::READONLY) || i.ty.is_void() {
             return;
         }
+        // It could write when this walk started, through a pointer that turned out to be this function: what comes after goes back through it to what was
+        // written before.
+        if self.s.mem.before[v.ix()] != Version::UNSET {
+            return;
+        }
         // The same call, in the same memory.
         let ver = if at.has(FnAttr::READNONE) { Version::ENTRY } else { self.s.mem.resolve(self.version) };
         let h = mix(self.hash(v), ver.0 as u64);

@@ -424,7 +424,7 @@ impl Sroa {
                 at += 1;
             }
             let keep = self.allocas[a];
-            let size = f.inst(keep).a;
+            let (size, align) = (f.inst(keep).a, f.inst(keep).sub);
             let whole = Part { lo: 0, hi: size, ty: Ty::VOID, mem: keep, read: true, written: true };
             if self.bad.has(a) {
                 self.parts.push(whole);
@@ -494,7 +494,7 @@ impl Sroa {
                 }
             }
             if let [p] = self.parts[base..] {
-                if p.ty.is_void() && p.lo == 0 && p.hi == size {
+                if p.ty.is_void() && p.lo < 1 << align.min(30) && p.hi == size {
                     self.parts[base].mem = keep;
                 }
             }
@@ -659,17 +659,18 @@ impl Sroa {
     /// The address of byte `off` of an alloca whose pieces there stay in memory.
     fn address(&mut self, f: &mut Func, a: u32, p: usize, off: u32, at: Val) -> Val {
         let q = self.parts[p];
+        let old = self.allocas[a as usize];
+        let i = *f.inst(old);
+        // Its accesses count on the alignment they had: the piece starts at the same distance from an aligned address.
+        let first = q.lo & !((1u32 << i.sub.min(30)) - 1);
         let mem = if q.mem.is_some() {
             q.mem
         } else {
-            let old = self.allocas[a as usize];
-            let i = *f.inst(old);
-            let align = if q.lo == 0 { i.sub } else { i.sub.min(q.lo.trailing_zeros() as u16) };
-            let new = f.insert_before(old, Inst { a: q.hi - q.lo, sub: align, ..i });
+            let new = f.insert_before(old, Inst { a: q.hi - first, ..i });
             self.parts[p].mem = new;
             new
         };
-        let d = off - q.lo;
+        let d = off - first;
         if d == 0 { mem } else { f.insert_before(at, Inst::offset(mem, d as i32).with(Fl::INBOUNDS)) }
     }
 
