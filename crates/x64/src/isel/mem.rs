@@ -1026,6 +1026,70 @@ impl Isel<'_> {
         }
         None
     }
+    /// The pieces of a small copy whose source got a field of 1, 2 or 4 bytes just before (a counter in a block of data): the 16 bytes around it by fields, the
+    /// rest as usual. Read whole, they would wait for that store to leave.
+    fn around_fields(&self, v: Val, from: Val, bytes: u64, max: u32) -> Option<Vec<(i32, u32)>> {
+        if !(16..=SMALL_COPY).contains(&bytes) || bytes % 16 != 0 || max != 16 || self.f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE) {
+            return None;
+        }
+        let place = |mut p: Val| {
+            let mut at = 0i64;
+            while self.f.op(p) == Op::Gep && self.f.inst(p).vb().is_none() {
+                at += self.f.inst(p).disp() as i64;
+                p = self.f.inst(p).va();
+            }
+            // (Each place of a global has its own address.)
+            let i = self.f.inst(p);
+            if i.op == Op::SymAddr { (Err(i.a), at + i.sym_off()) } else { (Ok(p), at) }
+        };
+        let (root, base) = place(from);
+        let mut fields: Vec<(u32, u32)> = Vec::new();
+        let (mut b, mut x) = (self.f.block_of(v), self.f.prev(v));
+        for _ in 0..40 {
+            while x.is_none() {
+                // Coming around the loop, which is the way it mostly comes.
+                let l = self.loops.of[b.ix()];
+                let preds = self.s.cfg.preds(b);
+                let mut back = preds.iter().filter(|p| preds.len() == 1 || l != NONE && self.loops.loops[l as usize].header == b && self.within(**p, l));
+                let (Some(&p), None) = (back.next(), back.next()) else { break };
+                (b, x) = (p, self.f.term(p));
+            }
+            if x.is_none() || x == v {
+                break;
+            }
+            let i = self.f.inst(x);
+            match i.op {
+                Op::Call | Op::Invoke | Op::MemSet | Op::MemMove | Op::MemCpy => break,
+                Op::Store => {
+                    let (r, at) = place(i.vb());
+                    let (at, n) = (at - base, self.f.ty(i.va()).store_bytes());
+                    if r == root && at >= 0 && (at as u64) < bytes {
+                        if !matches!(n, 1 | 2 | 4) || at % n as i64 != 0 {
+                            break;
+                        }
+                        fields.push((at as u32, n));
+                    }
+                }
+                _ => {}
+            }
+            x = self.f.prev(x);
+        }
+        if fields.is_empty() || fields.len() > 2 {
+            return None;
+        }
+        let mut out = Vec::new();
+        for c in (0..bytes as u32).step_by(16) {
+            let mut at = c;
+            while at < c + 16 {
+                // The largest piece from here that cuts no field in two and takes none with something else.
+                let clash = |n: u32| fields.iter().any(|&(f, k)| f < at + n && at < f + k && (f, k) != (at, n));
+                let n = [16, 8, 4, 2, 1].into_iter().find(|&n| at % n == 0 && at + n <= c + 16 && !clash(n)).unwrap_or(1);
+                out.push((at as i32, n));
+                at += n;
+            }
+        }
+        (out.len() <= bytes as usize / 16 + 3).then_some(out)
+    }
     pub(super) fn memcpy(&mut self, v: Val) -> Res {
         let i = *self.f.inst(v);
         let (to, from, len) = (i.va(), i.vb(), i.vc());
@@ -1039,7 +1103,12 @@ impl Isel<'_> {
             let limit = max as u64 * if small { 2 } else { 8 };
             if n <= limit {
                 let at = if i.op == Op::MemCpy { self.just_written(v, from, n) } else { None };
-                let p = at.map_or_else(|| self.pieces(n as u32, max), |at| self.halves(n as u32, at));
+                let fields = if at.is_none() && i.op == Op::MemCpy { self.around_fields(v, from, n, max) } else { None };
+                let p = match (at, fields) {
+                    (Some(at), _) => self.halves(n as u32, at),
+                    (_, Some(p)) => p,
+                    _ => self.pieces(n as u32, max),
+                };
                 let (s, d) = (self.addr(from)?, self.addr(to)?);
                 // Few registers at a time, unless the areas may overlap: then everything is read first.
                 let batch = if i.op == Op::MemMove { p.len() } else { 2 };

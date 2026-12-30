@@ -71,6 +71,19 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    /// Does anyone read, from a register, what is written in `r` at the point `p` of block `b`?
+    fn read_later(&self, b: usize, r: R, p: u32) -> bool {
+        let (m, v) = (self.m, r.v());
+        if self.l.ranges_of(v).any(|x| x.s <= p && x.e > p + 1) {
+            return true;
+        }
+        // At the end of a block: by what comes after it.
+        p + 1 == 2 * m.blocks[b].end
+            && m.succs(b).iter().any(|e| {
+                let at = 2 * m.blocks[e.to as usize].first;
+                edge_args(m, e).contains(&r) || self.l.ranges_of(v).any(|x| x.s <= at && x.e > at)
+            })
+    }
     fn slot(&self, v: usize) -> R {
         R::slot_of(self.s.map_or(v, |s| s.home[v] as usize))
     }
@@ -456,7 +469,7 @@ impl Fin {
                     self.parallel(m, &mut moves, free);
                 }
                 self.note(Ev::Start(n));
-                self.inst(&cx, n, &mut moves);
+                self.inst(&cx, b, n, &mut moves);
                 self.note(Ev::End(n));
             }
             // Outgoing edges.
@@ -579,7 +592,7 @@ impl Fin {
         true
     }
 
-    fn inst(&mut self, cx: &Cx, n: u32, moves: &mut Vec<Mv>) {
+    fn inst(&mut self, cx: &Cx, b: usize, n: u32, moves: &mut Vec<Mv>) {
         let m = cx.m;
         let mut i = m.insts[n as usize];
         let (p0, p1) = (2 * n, 2 * n + 1);
@@ -647,6 +660,15 @@ impl Fin {
                 return;
             }
             _ => {}
+        }
+        // A constant or an address made above a loop, that everyone in the loop makes again: nobody reads this one.
+        if i.d.is_v()
+            && let rem = m.vregs[i.d.v()].remat
+            && rem != 0
+            && m.remat[rem as usize - 1].op == i.op
+            && !cx.read_later(b, i.d, p1)
+        {
+            return;
         }
         i.d = get(i.d, p1);
         i.a = get(i.a, p0);

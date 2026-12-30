@@ -20,6 +20,7 @@ impl Isel<'_> {
         if self.s.off & 4096 != 0 {
             return;
         }
+        self.find_objects();
         let f = self.f;
         let n = self.loops.loops.len();
         let mut inner = vec![true; n];
@@ -49,6 +50,43 @@ impl Isel<'_> {
             }
         }
         self.s.guess.sort_unstable();
+    }
+
+    /// `c ? &a : &b` that is kept, passed or compared, not read through: which object it is says what comes next (True and False of an interpreter: the
+    /// instruction after the next jump). With a `cmov` all of that waits for c. If c cannot be guessed, neither can what depends on it: the mistake is only
+    /// made earlier. A table to read from is another matter: random bits often choose it.
+    fn find_objects(&mut self) {
+        let f = self.f;
+        let place = |v: Val| (f.op(v) == Op::SymAddr).then(|| (f.inst(v).a, f.inst(v).sym_off()));
+        let mut found: Vec<Val> = Vec::new();
+        for &b in &self.s.cfg.rpo {
+            for v in f.block_insts(b) {
+                let i = f.inst(v);
+                if i.op == Op::Select
+                    && i.ty == Ty::PTR
+                    && self.s.uses[v.ix()] > 0
+                    && let (Some(x), Some(y)) = (place(i.vb()), place(i.vc()))
+                    && x.0 != y.0
+                {
+                    found.push(v);
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        for &b in &self.s.cfg.rpo {
+            for v in f.block_insts(b) {
+                let i = f.inst(v);
+                match i.op {
+                    Op::Load | Op::Gep | Op::MemSet | Op::CmpXchg | Op::AtomicRmw => found.retain(|&x| x != i.va()),
+                    Op::Store => found.retain(|&x| x != i.vb()),
+                    Op::MemCpy | Op::MemMove => found.retain(|&x| x != i.va() && x != i.vb()),
+                    _ => {}
+                }
+            }
+        }
+        self.s.guess.append(&mut found);
     }
 
     /// Will this be a `cmov`, on a comparison?
