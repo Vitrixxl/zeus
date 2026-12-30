@@ -74,6 +74,60 @@ pub fn run(ctx: &Ctx, f: &mut Func, an: &Analyses, se: &mut Scev, fwd: &mut Fwd)
     changed
 }
 
+/// Offsets of offsets, as [`run`] writes them: `(x + 3) - 1`, `(p + 8)[i]`, `&p[i] - 8`. No optimizer comes after. Only when the inner one has no other
+/// reader: a value of the end of a loop is taken from the next one of its counter on purpose, and the counter itself must not live on for it.
+/// `uses`: how many readers each value has, as [`zeus_opt::dce::dce`] leaves it.
+pub fn fold_offsets(f: &mut Func, an: &Analyses, uses: &[u32], fwd: &mut Fwd) -> bool {
+    let mut changed = false;
+    fwd.reset();
+    for &b in &an.cfg.rpo {
+        let mut v = f.first(b);
+        while v.is_some() {
+            let next = f.next(v);
+            let i = *f.inst(v);
+            let x = match i.op {
+                Op::Add | Op::Gep => i.va(),
+                _ => Val::NONE,
+            };
+            if x.is_some() && uses.get(x.ix()) == Some(&1) && !f.block_of(x).is_none() {
+                let j = *f.inst(x);
+                let new = match (i.op, j.op) {
+                    (Op::Add, Op::Add) if i.ty.is_int() => match (f.as_sconst(i.vb()), f.as_sconst(j.vb())) {
+                        (Some(a), Some(c)) => {
+                            // What both promise is true of the sum, if they go the same way.
+                            let same = (a < 0) == (c < 0) && a.checked_add(c).is_some_and(|s| i.ty.bits() == 64 || s >> (i.ty.bits() - 1) == s >> 63);
+                            let flags = if same { Fl(i.flags.0 & j.flags.0).without(Fl::NUW) } else { Fl::NONE };
+                            let k = f.iconst(i.ty, a.wrapping_add(c) as u64);
+                            Some(Inst::bin(Op::Add, i.ty, j.va(), k).with(flags))
+                        }
+                        _ => None,
+                    },
+                    // One of the two at most has an index.
+                    (Op::Gep, Op::Gep) if i.ty == Ty::PTR && j.ty == Ty::PTR && (i.vb().is_none() || j.vb().is_none()) => i.disp().checked_add(j.disp()).map(|d| {
+                        let own = if i.vb().is_none() { j } else { i };
+                        Inst::gep(j.va(), own.vb(), own.sub, d)
+                    }),
+                    _ => None,
+                };
+                if let Some(new) = new {
+                    f.remove(x);
+                    let nothing = if new.op == Op::Add { f.as_iconst(new.vb()) == Some(0) } else { new.vb().is_none() && new.disp() == 0 };
+                    if nothing {
+                        fwd.set(v, new.va());
+                        f.remove(v);
+                    } else {
+                        *f.inst_mut(v) = new;
+                    }
+                    changed = true;
+                }
+            }
+            v = next;
+        }
+    }
+    fwd.apply(f);
+    changed
+}
+
 /// `while ((x >>= 1) != 0)` was read as `x > 1`: with what `x` becomes, the old value need not live past its last step. Digits (`n /= 10`), bits.
 pub fn after_step(f: &mut Func, an: &Analyses) -> bool {
     let mut changed = false;
@@ -1021,6 +1075,12 @@ fn value(ctx: &Ctx, f: &mut Func, c: &Counter, x: Form, base: Option<Val>, ty: T
             None => c.phi,
         };
         return read_as(ctx, f, v, ty, at);
+    }
+    // (In few bits, -1 may have been kept as a large number.)
+    if zeus_ir::sext(x.scale as u64, from.bits()) == -1 {
+        let b = base.unwrap_or_else(|| f.iconst(from, 0));
+        let v = emit(ctx, f, at, Inst::bin(Op::Sub, from, b, c.phi));
+        return if from == ty { v } else { convert(ctx, f, v, ty, at) };
     }
     let k = f.iconst(from, x.scale as u64);
     let m = emit(ctx, f, at, Inst::bin(Op::Mul, from, c.phi, k));

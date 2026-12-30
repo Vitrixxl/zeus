@@ -1,7 +1,35 @@
 //! Control-flow analyses shared by the optimizer and the code generators. Recomputed when needed: they are linear and cheap.
 use crate::{Block, Func, util::BitSet};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const NONE: u32 = u32::MAX;
+
+/// The last graph computed by this thread, and its dominators: from one pass to the next, most of the time, no edge has changed.
+#[derive(Default)]
+struct Last {
+    cfg: Cfg,
+    dom: Dom,
+    /// `dom` is that of `cfg`.
+    known: bool,
+}
+
+thread_local! {
+    static LAST: RefCell<Last> = RefCell::default();
+    static NAME: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A number no other graph has, in any thread.
+fn fresh_name() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    const MANY: u64 = 1 << 20;
+    NAME.with(|n| {
+        let v = n.get();
+        let v = if v % MANY == 0 { NEXT.fetch_add(1, Ordering::Relaxed) * MANY + 1 } else { v };
+        n.set(v + 1);
+        v
+    })
+}
 
 /// Edges and reverse postorder. Indexed by block number; unreachable blocks have no entry in `rpo`.
 #[derive(Default, Clone)]
@@ -14,6 +42,8 @@ pub struct Cfg {
     /// Position in `rpo`, or `u32::MAX` when unreachable.
     pub order: Vec<u32>,
     stack: Vec<(Block, u32)>,
+    /// Two graphs with the same name are the same.
+    name: u64,
 }
 
 impl Cfg {
@@ -37,6 +67,21 @@ impl Cfg {
             }
         }
         self.succ_at[n] = self.succs.len() as u32;
+        let same = LAST.with_borrow(|l| {
+            let c = &l.cfg;
+            let same = c.succs == self.succs && c.succ_at == self.succ_at && c.rpo.first() == Some(&f.entry());
+            if same {
+                self.pred_at.clone_from(&c.pred_at);
+                self.preds.clone_from(&c.preds);
+                self.rpo.clone_from(&c.rpo);
+                self.order.clone_from(&c.order);
+                self.name = c.name;
+            }
+            same
+        });
+        if same {
+            return;
+        }
         // Depth-first postorder.
         self.rpo.clear();
         self.order.clear();
@@ -87,6 +132,18 @@ impl Cfg {
             }
         }
         self.pred_at.pop();
+        self.name = fresh_name();
+        LAST.with_borrow_mut(|l| {
+            let c = &mut l.cfg;
+            c.succ_at.clone_from(&self.succ_at);
+            c.succs.clone_from(&self.succs);
+            c.pred_at.clone_from(&self.pred_at);
+            c.preds.clone_from(&self.preds);
+            c.rpo.clone_from(&self.rpo);
+            c.order.clone_from(&self.order);
+            c.name = self.name;
+            l.known = false;
+        });
     }
     /// One entry per edge.
     #[inline]
@@ -128,6 +185,31 @@ impl Dom {
     }
     /// Recomputes everything, reusing the allocations.
     pub fn compute(&mut self, cfg: &Cfg) {
+        let copy = |to: &mut Dom, from: &Dom| {
+            to.idom.clone_from(&from.idom);
+            to.enter.clone_from(&from.enter);
+            to.leave.clone_from(&from.leave);
+            to.preorder.clone_from(&from.preorder);
+        };
+        let same = LAST.with_borrow(|l| {
+            let same = l.known && l.cfg.name == cfg.name;
+            if same {
+                copy(self, &l.dom);
+            }
+            same
+        });
+        if same {
+            return;
+        }
+        self.recompute(cfg);
+        LAST.with_borrow_mut(|l| {
+            if l.cfg.name == cfg.name {
+                copy(&mut l.dom, self);
+                l.known = true;
+            }
+        });
+    }
+    fn recompute(&mut self, cfg: &Cfg) {
         let n = cfg.order.len();
         let mut idom = std::mem::take(&mut self.up);
         idom.clear();

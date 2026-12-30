@@ -218,6 +218,8 @@ pub struct Symbol {
     /// neither read nor write it, unless they call back into this one. Set by `ipo::globals`; a pass that hands an address to a new function
     /// must call [`Ctx::lend`].
     pub unescaped: bool,
+    /// A variable that is one integer, and what it can hold (signed): every store in the program was seen. Set by `ipo::globals`.
+    pub range: Option<(i64, i64)>,
     /// log2 of the alignment.
     pub align: u8,
     pub section: Str,
@@ -241,6 +243,7 @@ impl Symbol {
             dso_local: false,
             used: false,
             unescaped: false,
+            range: None,
             align: 0,
             section: Str::default(),
             comdat: 0,

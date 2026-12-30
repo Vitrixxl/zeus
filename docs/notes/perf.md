@@ -230,3 +230,31 @@ On small cores the processor remembers fewer jumps: a sparse row of 27 products 
 four is not. `target/loops/misses.py` (small cores) and `misses_p.py` (fast ones) count mispredictions and taken jumps for all programs.
 
 **02:00, all 341 programs, before and after the batches of the three of us (same run):** 1.146 to 1.153; int 1.012 to 1.023, C++ 1.019 to 1.030, Rust 1.020 to 1.039, float 1.410 to 1.411, vec 1.218 to 1.217.
+
+**Which half loses, 2:15** (`half.sh`: times clang -O3 with Zeus, with Zeus's IR through `llc -O2`, with `opt -O3`'s IR through Zeus's back end; one program at a time, fast core):
+
+| Program | Zeus | IR of Zeus, `llc` | IR of LLVM, back end of Zeus |
+|---|---|---|---|
+| ms-em3d | 0.87 | 1.13 | 0.99 |
+| ms-08-main | 0.92 | 1.08 | 0.98 |
+| ss-mandel-text | 0.91 | 1.00 | 0.91 |
+| ms-yacr2 | 0.89 | 0.97 | 0.92 |
+| ms-minife | 0.93 | 0.98 | 0.92 |
+| ms-crystalmk | 0.95 | 0.99 | 0.95 |
+| ms-automotive-basicmath | 0.95 | 0.99 | 0.97 |
+| zlib | 0.95 | 0.99 | 0.97 |
+| ss-himenobmtxpa | 0.95 | 0.98 | 0.90 |
+| ms-tramp3d-v4 | 0.96 | 0.99 | 0.99 |
+| ss-fftbench | 0.97 | 0.97 | 0.98 |
+| ss-sh-random | 0.86 | 0.87 | 0.97 |
+
+The worst of the list are x64's, but for ss-sh-random: its private `last` starts at 42 and only receives remainders, so it is never negative; with that known (whole-program mode makes it local) it is at
+1.08. `ipo` could mark such variables, `loops/still.rs` would use it (`private_number_never_negative.ll`).
+The bench keeps programs by what the compiler *file* holds: a script that calls another binary must change when that binary does.
+
+**A private number never negative** (`Symbol::range`, 02:20): `ipo/globals.rs::ranges` finds what an integer variable that only this module sees can hold, from its first value and all its stores, supposing
+the same of the others until nothing moves. `static long last = 42; last = (last * IA + IC) % IM` stays in 0..IM: unsigned remainders. ss-sh-random 0.86 to 1.08.
+
+**Compile time, 02:30**: 11 % went into `Cfg::compute` and `Dom::compute`, called by every pass. Each thread keeps the last graph and its dominators: when no edge has changed since (55 to 65 % of the
+calls), they are copied. -3.5 to -5 % of all instructions, same code to the byte. Tried and worse: a table of all pairs of `!tbaa` tags; the common operations first in `dce::removable_call`.
+`target/loops/areas.sh BINARY PROGRAM` says where the instructions of a compilation go.

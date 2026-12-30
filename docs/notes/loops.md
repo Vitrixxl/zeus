@@ -48,6 +48,11 @@ let e: Ex = se.of(cx, v);                       // int of 64 bits or less, or po
   (`Scev::share`). An index scaled by more than 8 costs what it costs, a shift or a multiplication.
 - `after_step`, last of all: `x > 1` where `x >> 1` is at hand is `(x >> 1) != 0`, the same for divisions and with signs, if the old value ends there.
 - `widen_tests` also when the counter was already wide and only the test reads its low part; a bound too long to compute again is extended as it is.
+- `lsr::fold_offsets`, after LSR and only where it changed something: offsets of offsets, when the inner one has one reader. Nothing else folds them: no `combine` runs after
+  `Phase::Final`. `next - step` stays: the old counter need not live on for what is read after the loop.
+- `unroll::runtime`: sums by row (`Cost::again`: inside another loop, and what is carried starts again at each of its turns) get two copies even if their chain is what limits them.
+  Sparse product, one / two / four copies: ms-hpccg 1 / 1.07 / 0.91 on fast cores and 1 / 1.20 / 1.19 on small ones, ms-minife 1 / 0.99 / 1.00 and 1 / 1.00 / 1.17. `fmuladd` counts 4 cycles in a
+  chain (1 before: every `s += a * b` of clang's).
 - `unroll::cost`: a chain of products and sums with constants, low bits kept (`leaps`: congruential generators), is shared by the copies, as `opt` makes one step of several.
 - `unroll::callers`, in `Phase::Tiny`: a loop of up to 16 turns that calls what a constant table says is unrolled whole, with the loop it holds. The inliner sees direct calls.
 

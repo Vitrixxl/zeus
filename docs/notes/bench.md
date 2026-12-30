@@ -122,7 +122,8 @@ Work stopped on 2026-12-29 at 15:35, by the user's decision (load of the compute
 1. The three points above: whole program is the mode people get, and nothing measures it on Rust today.
 2. Retest `bugs.md` on a fresh build, sort the two yarpgen cases nobody looked at, then `bench/fuzz/start 3600` at night.
 3. Redo `llvm-reference.json` quietly: 30 % of its medians are uncertain, and its `compile_s` is not usable.
-4. Teach the fuzzer what it never writes: exceptions (`invoke`), indirect calls, `musttail`, structures by value, atomics, whole-program mode with several files.
+4. Teach the fuzzer what it still never writes: exceptions (`invoke`), `musttail`, structures by value, atomics, whole-program mode with several files. (Since 2026-12-30 `irgen.rs` writes arrays
+   received by address, that may be the same as any other; local arrays; bytes read and written as another type; pointers that walk through an array; calls through constant tables.)
    `irgen.rs` is the place; C++ and Rust are only tested by the corpus.
 5. PGO: Zeus has `--instrument` and `--profile`; add a configuration that trains, like `pgo`. Use `train` inputs that differ from the measured ones.
 

@@ -612,10 +612,14 @@ struct Cost {
     leap: u32,
     /// Branches that do not leave.
     inner: u32,
+    /// Inside another loop, and all that is carried from one turn to the next starts again at each turn of that one: a sum by row.
+    again: bool,
 }
 
-fn latency(op: Op, ty: Ty) -> u32 {
-    match op {
+fn latency(i: &Inst) -> u32 {
+    match i.op {
+        // As clang writes `s += a * b`: what it waits for is the sum.
+        Op::Intrin if matches!(Intrinsic::from(i.sub), Intrinsic::FMulAdd | Intrinsic::Fma) => 4,
         Op::Trunc | Op::BitCast | Op::PtrToInt | Op::IntToPtr | Op::Freeze | Op::Phi => 0,
         Op::Mul => 3,
         Op::FAdd | Op::FSub | Op::FMul => 4,
@@ -623,7 +627,6 @@ fn latency(op: Op, ty: Ty) -> u32 {
         Op::UDiv | Op::SDiv | Op::URem | Op::SRem => 12,
         Op::Load => 5,
         Op::SiToFp | Op::UiToFp | Op::FpToSi | Op::FpToUi | Op::FpExt | Op::FpTrunc => 4,
-        _ if ty.is_float() => 1,
         _ => 1,
     }
 }
@@ -707,6 +710,8 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
     }
     // For each phi, how long after it its next value is ready. Copies share the counters: those do not count.
     let (mut chain, mut leap) = (0, 0);
+    let (pre, up) = (an.preheader(l)?, an.loops.loops[l as usize].parent);
+    let mut again = up != NO_LOOP;
     for &p in all.iter().take_while(|&&v| f.op(v) == Op::Phi) {
         if f.block_of(p) != h {
             break;
@@ -729,12 +734,13 @@ fn cost(ctx: &Ctx, f: &Func, an: &Analyses, l: u32) -> Option<Cost> {
                     t = t.max(Some(x));
                 }
             });
-            when[k] = t.map(|t| t + latency(i.op, i.ty));
+            when[k] = t.map(|t| t + latency(i));
         }
         let long = when[n].unwrap_or(0);
+        again &= f.phi_from(p, pre).is_some_and(|v| !an.defined_in(f, v, up));
         if leaps(f, all[n], p) { leap = leap.max(long) } else { chain = chain.max(long) }
     }
-    Some(Cost { ops, chain, leap, inner })
+    Some(Cost { ops, chain, leap, inner, again })
 }
 
 /// Is it a pointer or an index read by an address?
@@ -826,6 +832,11 @@ pub fn runtime(ctx: &Ctx, f: &mut Func, an: &mut Analyses, se: &mut Scev, copier
         // How many turns there are must be known before the first one: when that takes as long as a few turns, only for those that last.
         if by > 1 && !long && counted.iter().map(|c| counting(se, c.2)).sum::<u32>() > COUNTING {
             by = 1;
+        }
+        // Sums by row, in strict order: the chain is what limits each of them, but the processor works on several rows at once, and one jump taken out
+        // of two lets it see further. By two, a sparse product wins 7 % on fast cores and 20 % on small ones; by four, it loses 9 % on the fast ones.
+        if by == 1 && !long && c.again && c.chain >= 4 && c.inner == 0 && counted.len() == 1 && c.ops <= 20 {
+            by = 2;
         }
         while by > 1 && turns.is_some_and(|n| n < (2.0 * by as f32).max(8.0)) {
             by /= 2;

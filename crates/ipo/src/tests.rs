@@ -232,6 +232,26 @@ fn escaping_variables() {
 }
 
 #[test]
+fn what_a_private_number_holds() {
+    let mut m = read(
+        "@last = internal global i64 42 @up = internal global i32 0 @flag = internal global i32 3 @seen = global i32 1 @half = internal global i32 0 @other = internal global i32 5
+         declare i32 @x()
+         define i64 @next() { %a = load i64, ptr @last  %b = mul nsw i64 %a, 3877  %c = add nsw i64 %b, 29573  %d = srem i64 %c, 139968  store i64 %d, ptr @last  ret i64 %d }
+         define i32 @count() { %a = load i32, ptr @up  %b = add nsw i32 %a, 1  store i32 %b, ptr @up  ret i32 %b }
+         define i32 @set() { %a = load i32, ptr @flag  store i32 -1, ptr @flag  store i32 7, ptr @seen  %b = call i32 @x()  store i32 %b, ptr @other  ret i32 %a }
+         define i32 @part() { store i16 9, ptr @half  %a = load i32, ptr @half  %b = load i32, ptr @other  %c = add i32 %a, %b  ret i32 %c }",
+    );
+    globals::run(&mut m, &opts());
+    let range = |n: &str| m.ctx.syms.iter().find(|s| m.ctx.bytes(s.name) == n.as_bytes()).unwrap().range;
+    assert_eq!(range("last"), Some((0, 139967)));
+    assert_eq!(range("up"), Some((0, i32::MAX as i64)));
+    assert_eq!(range("flag"), Some((-1, 3)));
+    for n in ["seen", "half", "other"] {
+        assert_eq!(range(n), None, "{n}");
+    }
+}
+
+#[test]
 fn main_keeps_its_variables() {
     let text = "@n = internal global i32 5
          define i32 @main() { %a = load i32, ptr @n  %b = add i32 %a, 1  store i32 %b, ptr @n  %c = load i32, ptr @n  ret i32 %c }";

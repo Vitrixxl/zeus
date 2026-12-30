@@ -37,6 +37,8 @@ struct Use {
     /// The address is a constant, right in the load or the store.
     direct: bool,
     volatile: bool,
+    /// The instruction.
+    at: Val,
     /// Alignment (log2) the access counts on.
     align: u8,
 }
@@ -98,7 +100,7 @@ fn uses(ctx: &Ctx, f: &Func, func: u32) -> Vec<Use> {
                 let at = |n: Option<u64>| Some((u64::try_from(off?).ok()?, n?)).and_then(|(o, n)| Some((o, o.checked_add(n)?)));
                 let direct = f.op(o) == Op::SymAddr;
                 let volatile = matches!(i.op, Op::Load | Op::Store | Op::MemCpy | Op::MemMove | Op::MemSet) && i.flags.has(Fl::VOLATILE);
-                let mut u = Use { sym, func, how: How::Escape, range: None, stored: Stored::Unknown, direct, volatile, align: 0 };
+                let mut u = Use { sym, func, how: How::Escape, range: None, stored: Stored::Unknown, direct, volatile, at: v, align: 0 };
                 match (i.op, slot) {
                     (Op::Load, 1) => {
                         (u.how, u.range, u.align) = (How::Read, at(Some(i.ty.store_bytes() as u64)), i.mem().align);
@@ -151,7 +153,7 @@ fn uses(ctx: &Ctx, f: &Func, func: u32) -> Vec<Use> {
 }
 
 fn escape(func: u32) -> Use {
-    Use { sym: Sym(0), func, how: How::Escape, range: None, stored: Stored::Unknown, direct: false, volatile: false, align: 0 }
+    Use { sym: Sym(0), func, how: How::Escape, range: None, stored: Stored::Unknown, direct: false, volatile: false, at: Val::NONE, align: 0 }
 }
 
 fn far_root(f: &Func, mut p: Val) -> Option<Sym> {
@@ -219,6 +221,7 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, touched: &mut [bool]) -> 
         let uses = &sorted[at[i] as usize..at[i + 1] as usize];
         ctx.syms[i].unescaped = !open && !uses.iter().any(|u| matches!(u.how, How::Escape | How::Lent));
     }
+    ranges(ctx, &m.funcs, |i| &sorted[at[i] as usize..at[i + 1] as usize]);
     let once = runs_once(ctx, &m.funcs, opts);
 
     let mut actions: Vec<Option<Action>> = vec![None; n];
@@ -291,6 +294,61 @@ pub(crate) fn run_with(m: &mut Module, opts: &Options, touched: &mut [bool]) -> 
         }
     }
     any
+}
+
+/// What each private number can hold: its first value, and what is stored in it, supposing that all of them hold what is said so far, until nothing changes.
+/// `last = (last * 3877 + 29573) % 139968` stays between 0 and 139967.
+fn ranges<'a>(ctx: &mut Ctx, funcs: &[Func], uses: impl Fn(usize) -> &'a [Use]) {
+    let mut open: Vec<(usize, Vec<(u32, Val)>, u32)> = Vec::new();
+    for i in 0..ctx.syms.len() {
+        ctx.syms[i].range = None;
+        let s = &ctx.syms[i];
+        let SymKind::Data { size: size @ (1 | 2 | 4 | 8), constant: false, .. } = s.kind else { continue };
+        if !s.unescaped {
+            continue;
+        }
+        let whole = |u: &Use| {
+            let f = &funcs[u.func as usize];
+            let k = f.inst(u.at);
+            k.op == Op::Store && u.range == Some((0, size)) && f.ty(k.va()).is_int() && f.ty(k.va()).bits() as u64 == 8 * size
+        };
+        let mine = uses(i);
+        let writes: Vec<(u32, Val)> = mine.iter().filter(|u| u.how == How::Write).map(|u| (u.func, u.at)).collect();
+        if writes.is_empty() || writes.len() > 64 || mine.iter().any(|u| u.volatile || u.how == How::Write && !whole(u)) || !mine.iter().any(|u| u.how == How::Read) {
+            continue;
+        }
+        let Some(Stored::Bits(first)) = initial(ctx, Sym(i as u32), (0, size)) else { continue };
+        let w = 8 * size as u32;
+        let first = (first << (64 - w)) as i64 >> (64 - w);
+        ctx.syms[i].range = Some((first, first));
+        open.push((i, writes, w));
+    }
+    for round in 0..64 {
+        let mut changed = false;
+        for (i, writes, w) in &open {
+            let Some(old) = ctx.syms[*i].range else { continue };
+            let (mut lo, mut hi) = old;
+            for &(k, at) in writes {
+                let f = &funcs[k as usize];
+                let b = zeus_opt::bits::known(ctx, f, f.inst(at).va());
+                (lo, hi) = (lo.min(b.slo), hi.max(b.shi));
+            }
+            if (lo, hi) == old {
+                continue;
+            }
+            // One that goes on growing will not stop.
+            let (least, most) = (i64::MIN >> (64 - w), i64::MAX >> (64 - w));
+            if round > 3 {
+                (lo, hi) = (if lo == old.0 { lo } else if lo >= 0 { 0 } else { least }, if hi == old.1 { hi } else { most });
+            }
+            ctx.syms[*i].range = (round < 32 && (lo, hi) != (least, most)).then_some((lo, hi));
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+    }
+    open.iter().for_each(|o| ctx.syms[o.0].range = None);
 }
 
 /// The function that starts the program, if it runs only once.

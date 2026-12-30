@@ -1312,6 +1312,10 @@ pub fn finish(m: &mut MFunc, s: &mut Scratch, order: &[u32]) {
     }
     for t in &mut m.tables {
         t.iter_mut().for_each(|e| *e = renum[*e as usize]);
+        // Its jump was in a block that nothing reaches. Its address may still be asked for: it went out of a loop.
+        if t.contains(&NONE) {
+            t.clear();
+        }
     }
     for c in &mut m.calls {
         if c.unwind != NONE {

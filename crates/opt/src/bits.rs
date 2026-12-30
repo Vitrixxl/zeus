@@ -396,6 +396,14 @@ pub fn transfer(ctx: &Ctx, f: &Func, i: &Inst, mut g: impl FnMut(Val) -> Bits) -
     match i.op {
         Param => param(ctx, f, i, w),
         op if op.is_const() => t,
+        Load => {
+            let p = f.inst(i.va());
+            let whole = p.op == SymAddr && p.sym_off() == 0 && i.ty.is_int();
+            match ctx.syms.get(p.a as usize) {
+                Some(Symbol { range: Some((lo, hi)), kind: SymKind::Data { size, .. }, .. }) if whole && 8 * size == w as u64 => Bits::srange(*lo, *hi, w),
+                _ => t,
+            }
+        }
         Add => add(&g(i.va()), &g(i.vb()), i.flags, w),
         Sub => {
             if i.a == i.b {
@@ -518,7 +526,6 @@ pub fn transfer(ctx: &Ctx, f: &Func, i: &Inst, mut g: impl FnMut(Val) -> Bits) -
             }
             r
         }
-        Load => t,
         Call | Invoke => {
             let mut r = t;
             if i.ty.is_ptr() {

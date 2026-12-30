@@ -82,6 +82,7 @@ Nothing known on 2026-12-30 at 02:15.
 | nest | `nest_load_under_a_guard.ll` (yarpgen 1575674016) | a load that no loop changes, under a condition, stays where it stands, but what is computed from it went above both loops (invalid IR). `Gen::sink`: what reads a value made deeper than it varies stays as deep. Also for a load taken out of the inner loop only, and for what an inner loop ends with |
 | nest | `nest_slp_term_read_twice.ll` (coordinator, `-march=x86-64-v2`; plain -O3 too) | a sum whose terms are also read by something else in it, `x + min(x, 0)`: SLP made the minimums a vector, counted the additions of the sum as its own, and removed `x` while it was still a term. Same in the sums of short products (`a*b + a`). What the new code will read is in `Slp::wanted`, and terms are renewed after each tree. nest's fuzzer never wrote such sums, and ran only AVX2: now five levels, one of them the code of AVX2 copies as an old processor runs it |
 | x64 | crash-yarpgen-1543028806.ll (`x64_made_in_its_slot.ll`) | -O0: a value computed in its slot has no instruction that defines it, so it was never given to `color`, and its reload on an edge was dropped without a word. Never published |
+| x64 | `x64_table_of_a_dead_switch.ll` (irgen, `x64-table-without-edge.ll`) | -O0: a `switch` that nothing reaches, in a loop: its block goes away, but the address of its jump table was already out of the loop and still wanted the table: stopped |
 
 ## Not bugs
 

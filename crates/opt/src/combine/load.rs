@@ -303,6 +303,10 @@ impl Cx<'_> {
         }
         self.s.mem.before[v.ix()] = ver;
         self.s.bits[v.ix()] = UNSET;
+        // A private number: see `Symbol::range`.
+        if self.f.op(i.va()) == Op::SymAddr {
+            self.set_bits(v);
+        }
         let h = self.hash_load(&l, ver);
         self.remember_as(v, h);
         if ver.as_meet().is_some() {

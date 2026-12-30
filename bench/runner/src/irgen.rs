@@ -88,15 +88,29 @@ impl Ty {
     }
 }
 
+/// An array: a variable, a slot of the current function (`%a…`), or one received by address (`%q…`), which may be the same as any other.
+#[derive(Clone)]
 struct Global {
     name: String,
     elem: Ty,
     len: usize,
 }
 
+impl Global {
+    /// Elements whose bytes are all value bits: they can be read and written as something else.
+    fn plain(&self) -> bool {
+        matches!(self.elem.bits(), 8 | 16 | 32 | 64 | 128) && self.elem.lanes() != 3 && !self.elem.is_float()
+    }
+    fn bytes(&self) -> usize {
+        self.len * (self.elem.bits() / 8 * self.elem.lanes().max(1)) as usize
+    }
+}
+
 struct Sig {
     name: String,
     params: Vec<Ty>,
+    /// Arrays received by address, after the others: element, and how many there are at least.
+    arrays: Vec<(Ty, usize)>,
     ret: Ty,
     /// Rough number of instructions one call runs.
     cost: u64,
@@ -114,7 +128,11 @@ struct Gen {
     out: String,
     decls: std::collections::BTreeSet<String>,
     globals: Vec<Global>,
+    /// All the arrays the current function can name: the globals first.
+    arrays: Vec<Global>,
     sigs: Vec<Sig>,
+    /// Tables of functions that have the same type.
+    tables: Vec<Vec<usize>>,
     // The current function.
     vals: Vec<(Ty, String)>,
     n: usize,
@@ -131,7 +149,7 @@ struct Gen {
 pub fn generate(seed: u64) -> String {
     let mut r = Rng::new(seed);
     let o = Options { vectors: r.chance(55), floats: r.chance(60), odd: r.chance(30) };
-    let mut g = Gen { r, o, out: String::new(), decls: Default::default(), globals: Vec::new(), sigs: Vec::new(), vals: Vec::new(), n: 0, label: String::new(), depth: 0, loops: 0, budget: 0, weight: 1, cost: 0 };
+    let mut g = Gen { r, o, out: String::new(), decls: Default::default(), globals: Vec::new(), arrays: Vec::new(), sigs: Vec::new(), tables: Vec::new(), vals: Vec::new(), n: 0, label: String::new(), depth: 0, loops: 0, budget: 0, weight: 1, cost: 0 };
     g.module()
 }
 
@@ -283,11 +301,14 @@ impl Gen {
 
     /// A pointer inside a global array or a local one, in bounds, for `n` elements of `t`; the type of its elements.
     fn place(&mut self, want: Option<Ty>) -> (String, Ty) {
-        let fit: Vec<usize> = (0..self.globals.len()).filter(|&i| want.is_none_or(|t| self.globals[i].elem == t)).collect();
-        let k = if fit.is_empty() { self.r.below(self.globals.len()) } else { *self.r.pick(&fit) };
-        let (name, elem, len) = (self.globals[k].name.clone(), self.globals[k].elem, self.globals[k].len);
+        let fit: Vec<usize> = (0..self.arrays.len()).filter(|&i| want.is_none_or(|t| self.arrays[i].elem == t)).collect();
+        let k = if fit.is_empty() { self.r.below(self.arrays.len()) } else { *self.r.pick(&fit) };
+        let Global { name, elem, len } = self.arrays[k].clone();
         if self.r.chance(25) {
             let i = self.r.below(len);
+            if name.starts_with('%') {
+                return (self.tmp(&format!("getelementptr inbounds {}, ptr {name}, i64 {i}", elem.name())), elem);
+            }
             return (format!("getelementptr inbounds ([{len} x {0}], ptr {name}, i64 0, i64 {i})", elem.name()), elem);
         }
         let i = self.val(I(64));
@@ -300,6 +321,7 @@ impl Gen {
         match self.r.below(100) {
             0..=34 => self.arith(t),
             35..=44 => self.compare(t),
+            45..=48 if self.pun() => {}
             45..=54 => {
                 let (p, e) = self.place(Some(t));
                 self.def(e, &format!("load {}, ptr {p}", e.name()));
@@ -316,9 +338,103 @@ impl Gen {
             87..=89 => self.call_other(),
             90..=95 if self.depth < 4 => self.branch(),
             96..=97 if self.depth < 4 => self.switch(),
+            98 if self.depth < 4 && self.loops < 3 => self.sweep(),
             _ if self.depth < 4 && self.loops < 3 => self.repeat(),
             _ => self.arith(t),
         }
+    }
+
+    /// Reads or writes some bytes of an array as another type, anywhere in it.
+    fn pun(&mut self) -> bool {
+        let fit: Vec<usize> = (0..self.arrays.len()).filter(|&i| self.arrays[i].plain()).collect();
+        if fit.is_empty() {
+            return false;
+        }
+        let a = self.arrays[*self.r.pick(&fit)].clone();
+        let u = if self.o.vectors { *self.r.pick(&[I(8), I(16), I(32), I(64), V(4, 32), V(2, 64), V(16, 8), V(8, 16), V(8, 32), I(128)]) } else { *self.r.pick(&[I(8), I(16), I(32), I(64), I(128)]) };
+        let size = (u.bits() / 8 * u.lanes().max(1)) as usize;
+        if size > a.bytes() {
+            return false;
+        }
+        // Any byte, the last one that fits included.
+        let last = a.bytes() - size;
+        let at = if last == 0 || self.r.chance(40) {
+            self.r.below(last + 1).to_string()
+        } else {
+            let i = self.val(I(64));
+            let mask = (1usize << (usize::BITS - 1 - (last + 1).leading_zeros())) - 1;
+            self.tmp(&format!("and i64 {i}, {mask}"))
+        };
+        let p = self.tmp(&format!("getelementptr inbounds i8, ptr {}, i64 {at}", a.name));
+        if self.r.chance(50) {
+            self.def(u, &format!("load {}, ptr {p}, align 1", u.name()));
+        } else {
+            let v = self.val(u);
+            self.line(&format!("store {} {v}, ptr {p}, align 1", u.name()));
+        }
+        true
+    }
+
+    /// An array to give to a function that wants `len` elements of `elem`: all of one, or a part.
+    fn lend(&mut self, elem: Ty, len: usize, arrays: &[Global]) -> String {
+        let fit: Vec<&Global> = arrays.iter().filter(|g| g.elem == elem && g.len >= len).collect();
+        let g = (*self.r.pick(&fit)).clone();
+        if g.len < 2 * len || self.r.chance(40) {
+            return g.name;
+        }
+        let i = self.val(I(64));
+        let m = self.tmp(&format!("and i64 {i}, {}", g.len / len - 1));
+        let m = self.tmp(&format!("mul i64 {m}, {len}"));
+        self.tmp(&format!("getelementptr inbounds {}, ptr {}, i64 {m}", elem.name(), g.name))
+    }
+
+    /// A pointer that walks through an array.
+    fn sweep(&mut self) {
+        let a = self.r.pick(&self.arrays.iter().cloned().collect::<Vec<_>>()).clone();
+        let e = a.elem;
+        let len = a.len as u64;
+        if self.weight * len > 4000 {
+            return;
+        }
+        let (head, end, from) = (self.fresh(), self.fresh(), self.label.clone());
+        let back = self.r.chance(25);
+        let (first, step) = if back { (len as i64, -1) } else { (0, 1) };
+        let start = self.tmp(&format!("getelementptr inbounds {}, ptr {}, i64 {first}", e.name(), a.name));
+        let stop = self.tmp(&format!("getelementptr inbounds {}, ptr {}, i64 {}", e.name(), a.name, len as i64 - first));
+        let sum = self.val(e);
+        self.line(&format!("br label %{head}"));
+        let outer = std::mem::take(&mut self.out);
+        let (weight, budget, base) = (self.weight, self.budget, self.vals.len());
+        self.label = head.clone();
+        self.n += 1;
+        let (p, s) = (format!("%w{}", self.n), format!("%s{}", self.n));
+        self.vals.push((e, s.clone()));
+        self.weight *= len;
+        self.loops += 1;
+        let next = self.tmp(&format!("getelementptr inbounds {}, ptr {p}, i64 {step}", e.name()));
+        let at = if back { next.clone() } else { p.clone() };
+        self.def(e, &format!("load {}, ptr {at}", e.name()));
+        self.body(5);
+        if self.r.chance(50) {
+            let v = self.val(e);
+            self.line(&format!("store {} {v}, ptr {at}", e.name()));
+        }
+        let v = self.val(e);
+        let c = self.tmp(&format!("icmp ne ptr {next}, {stop}"));
+        let latch = self.label.clone();
+        self.line(&format!("br i1 {c}, label %{head}, label %{end}"));
+        self.loops -= 1;
+        self.weight = weight;
+        self.budget = self.budget.max(budget - 40);
+        let inner = std::mem::replace(&mut self.out, outer);
+        self.open(&head);
+        let _ = writeln!(self.out, "  {p} = phi ptr [ {start}, %{from} ], [ {next}, %{latch} ]");
+        let _ = writeln!(self.out, "  {s} = phi {} [ {sum}, %{from} ], [ {v}, %{latch} ]", e.name());
+        self.out.push_str(&inner);
+        let done = (latch, self.vals.clone());
+        self.vals.truncate(base);
+        self.open(&end);
+        self.join(&[done], base);
     }
 
     fn arith(&mut self, t: Ty) {
@@ -573,23 +689,23 @@ impl Gen {
     }
 
     fn block_copy(&mut self) {
-        let (a, b) = (self.r.below(self.globals.len()), self.r.below(self.globals.len()));
-        let size = |g: &Global| g.len as u64 * if g.elem.lanes() == 3 { 16 } else { (g.elem.bits().next_power_of_two().max(8) / 8) as u64 * g.elem.lanes().max(1) as u64 };
-        let n = size(&self.globals[a]).min(size(&self.globals[b]));
         // Only between arrays whose bytes are all value bits.
-        let plain = |g: &Global| matches!(g.elem.bits(), 8 | 16 | 32 | 64 | 128) && g.elem.lanes() != 3 && !g.elem.is_float();
-        if !plain(&self.globals[a]) || !plain(&self.globals[b]) {
+        let (a, b) = (self.r.pick(&self.arrays.clone()).clone(), self.r.pick(&self.arrays.clone()).clone());
+        if !a.plain() || !b.plain() {
             return;
         }
-        let n = if self.r.chance(50) { n } else { 1 + self.r.below(n as usize) as u64 };
-        let (x, y) = (self.globals[a].name.clone(), self.globals[b].name.clone());
-        if a == b || self.r.chance(30) {
+        let n = a.bytes().min(b.bytes());
+        let n = if self.r.chance(50) { n } else { 1 + self.r.below(n) };
+        let (x, y) = (&a.name, &b.name);
+        if x == y || self.r.chance(30) {
             self.decls.insert("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)".into());
             let v = self.val(I(8));
             self.line(&format!("call void @llvm.memset.p0.i64(ptr {x}, i8 {v}, i64 {n}, i1 false)"));
         } else {
-            self.decls.insert("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)".into());
-            self.line(&format!("call void @llvm.memcpy.p0.p0.i64(ptr {x}, ptr {y}, i64 {n}, i1 false)"));
+            // What was received by address may be the other one.
+            let f = if x.starts_with("%q") || y.starts_with("%q") || self.r.chance(20) { "memmove" } else { "memcpy" };
+            self.decls.insert(format!("declare void @llvm.{f}.p0.p0.i64(ptr, ptr, i64, i1)"));
+            self.line(&format!("call void @llvm.{f}.p0.p0.i64(ptr {x}, ptr {y}, i64 {n}, i1 false)"));
         }
     }
 
@@ -599,10 +715,36 @@ impl Gen {
             return;
         }
         let k = *self.r.pick(&fit);
-        let (name, params, ret, cost) = (self.sigs[k].name.clone(), self.sigs[k].params.clone(), self.sigs[k].ret, self.sigs[k].cost);
-        let args: Vec<String> = params.iter().map(|&t| format!("{} {}", t.name(), self.val(t))).collect();
+        // Through a table, when others have the same type.
+        let like: Vec<usize> = fit.iter().copied().filter(|&i| (&self.sigs[i].params, &self.sigs[i].arrays, self.sigs[i].ret) == (&self.sigs[k].params, &self.sigs[k].arrays, self.sigs[k].ret)).collect();
+        let (cost, target) = if like.len() > 1 && self.r.chance(70) {
+            let n = like.len().next_power_of_two();
+            let funcs: Vec<usize> = (0..n).map(|i| like[i % like.len()]).collect();
+            let cost = funcs.iter().map(|&i| self.sigs[i].cost).max().unwrap();
+            let t = self.tables.len();
+            self.tables.push(funcs);
+            let i = self.val(I(64));
+            let i = self.tmp(&format!("and i64 {i}, {}", n - 1));
+            let p = self.tmp(&format!("getelementptr inbounds ptr, ptr @t{t}, i64 {i}"));
+            (cost, self.tmp(&format!("load ptr, ptr {p}")))
+        } else {
+            (self.sigs[k].cost, format!("@{}", self.sigs[k].name))
+        };
+        let arrays = self.arrays.clone();
+        let (args, ret) = (self.arguments(k, &arrays), self.sigs[k].ret);
         self.cost += cost * self.weight;
-        self.def(ret, &format!("call {} @{name}({})", ret.name(), args.join(", ")));
+        self.def(ret, &format!("call {} {target}({args})", ret.name()));
+    }
+
+    /// What to call function `k` with.
+    fn arguments(&mut self, k: usize, arrays: &[Global]) -> String {
+        let (params, lent) = (self.sigs[k].params.clone(), self.sigs[k].arrays.clone());
+        let mut args: Vec<String> = params.iter().map(|&t| format!("{} {}", t.name(), self.val(t))).collect();
+        for (elem, len) in lent {
+            let p = self.lend(elem, len, arrays);
+            args.push(format!("ptr {p}"));
+        }
+        args.join(", ")
     }
 
     fn body(&mut self, most: usize) {
@@ -793,23 +935,54 @@ impl Gen {
     }
 
     fn function(&mut self, k: usize) {
-        let params: Vec<Ty> = (0..self.r.below(8)).map(|_| self.ty()).collect();
-        let ret = self.ty();
+        let mut params: Vec<Ty> = (0..self.r.below(8)).map(|_| self.ty()).collect();
+        let mut ret = self.ty();
+        // Parts of existing arrays: there is always one to give.
+        let mut lent: Vec<(Ty, usize)> = Vec::new();
+        for _ in 0..self.r.below(4) {
+            let g = self.r.below(self.globals.len());
+            let len = self.globals[g].len;
+            lent.push((self.globals[g].elem, if self.r.chance(50) { len } else { len / 2 }));
+        }
+        if k > 0 && self.r.chance(35) {
+            let s = &self.sigs[self.r.below(k)];
+            (params, lent, ret) = (s.params.clone(), s.arrays.clone(), s.ret);
+        }
         self.vals = params.iter().enumerate().map(|(i, &t)| (t, format!("%p{i}"))).collect();
+        self.arrays = self.globals.clone();
+        self.arrays.extend(lent.iter().enumerate().map(|(i, &(elem, len))| Global { name: format!("%q{i}"), elem, len }));
         self.budget = 30 + self.r.below(170) as i32;
         (self.cost, self.weight, self.depth, self.loops) = (5, 1, 0, 0);
-        let p: Vec<String> = params.iter().enumerate().map(|(i, t)| format!("{} %p{i}", t.name())).collect();
+        let mut p: Vec<String> = params.iter().enumerate().map(|(i, t)| format!("{} %p{i}", t.name())).collect();
+        p.extend((0..lent.len()).map(|i| format!("ptr %q{i}")));
         let attr = *self.r.pick(&["", "", " noinline", " alwaysinline"]);
         let link = *self.r.pick(&["internal ", "internal ", ""]);
         let _ = writeln!(self.out, "\ndefine {link}{} @f{k}({}){attr} {{", ret.name(), p.join(", "));
         self.open("entry");
+        for i in 0..self.r.below(3) {
+            let elem = if self.r.chance(60) { self.r.pick(&self.globals).elem } else { self.ty() };
+            let a = Global { name: format!("%a{i}"), elem, len: 1 << (1 + self.r.below(4)) };
+            self.line(&format!("{} = alloca [{} x {}]", a.name, a.len, elem.name()));
+            if a.plain() && self.r.chance(50) {
+                self.decls.insert("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)".into());
+                let v = self.val(I(8));
+                self.line(&format!("call void @llvm.memset.p0.i64(ptr {}, i8 {v}, i64 {}, i1 false)", a.name, a.bytes()));
+            } else {
+                for j in 0..a.len {
+                    let v = self.val(elem);
+                    let p = self.tmp(&format!("getelementptr inbounds {}, ptr {}, i64 {j}", elem.name(), a.name));
+                    self.line(&format!("store {} {v}, ptr {p}", elem.name()));
+                }
+            }
+            self.arrays.push(a);
+        }
         while self.budget > 0 {
             self.statement();
         }
         let v = self.val(ret);
         self.line(&format!("ret {} {v}", ret.name()));
         self.out.push_str("}\n");
-        self.sigs.push(Sig { name: format!("f{k}"), params, ret, cost: self.cost });
+        self.sigs.push(Sig { name: format!("f{k}"), params, arrays: lent, ret, cost: self.cost });
     }
 
     fn module(&mut self) -> String {
@@ -834,12 +1007,14 @@ impl Gen {
         self.open("entry");
         self.vals.clear();
         self.weight = 1;
+        self.arrays = self.globals.clone();
         let mut sum = "1".to_string();
         for k in 0..n {
             for _ in 0..1 + self.r.below(2) {
-                let (params, ret) = (self.sigs[k].params.clone(), self.sigs[k].ret);
-                let args: Vec<String> = params.iter().map(|&t| format!("{} {}", t.name(), self.constant(t))).collect();
-                let v = self.tmp(&format!("call {} @f{k}({})", ret.name(), args.join(", ")));
+                let (globals, ret) = (self.globals.clone(), self.sigs[k].ret);
+                self.vals.clear();
+                let args = self.arguments(k, &globals);
+                let v = self.tmp(&format!("call {} @f{k}({args})", ret.name()));
                 sum = self.mix(sum, ret, &v);
                 self.line(&format!("call i32 (ptr, ...) @printf(ptr @fmt, i64 {sum})"));
             }
@@ -853,6 +1028,10 @@ impl Gen {
             self.line(&format!("call i32 (ptr, ...) @printf(ptr @fmt, i64 {sum})"));
         }
         self.out.push_str("  ret i32 0\n}\n\ndeclare i32 @printf(ptr, ...)\n");
+        for (k, t) in self.tables.iter().enumerate() {
+            let v: Vec<String> = t.iter().map(|f| format!("ptr @f{f}")).collect();
+            let _ = writeln!(head, "@t{k} = internal constant [{} x ptr] [{}]", t.len(), v.join(", "));
+        }
         let d: Vec<String> = self.decls.iter().cloned().collect();
         format!("{head}{}{}\n", self.out, d.join("\n"))
     }
