@@ -124,6 +124,8 @@ pub struct Options {
     pub odd: bool,
     /// C++ exceptions: an int or a long thrown, caught by type or by anything, or let through.
     pub throws: bool,
+    /// Objects of some bytes, copied from variable to variable, read through pointers that come out of calls, with lives that end.
+    pub objects: bool,
 }
 
 struct Gen {
@@ -149,13 +151,18 @@ struct Gen {
     cost: u64,
     /// The current function lets an exception out.
     leaks: bool,
+    /// Variables for objects in the current function, `%z0`, `%z1`...: do they have marked lives?
+    slots: Vec<bool>,
 }
+
+/// Bytes of such a variable.
+const SLOT: usize = 48;
 
 /// A whole module for this seed.
 pub fn generate(seed: u64) -> String {
     let mut r = Rng::new(seed);
-    let o = Options { vectors: r.chance(55), floats: r.chance(60), odd: r.chance(30), throws: r.chance(35) };
-    let mut g = Gen { r, o, out: String::new(), decls: Default::default(), globals: Vec::new(), arrays: Vec::new(), sigs: Vec::new(), tables: Vec::new(), vals: Vec::new(), n: 0, label: String::new(), depth: 0, loops: 0, budget: 0, weight: 1, cost: 0, leaks: false };
+    let o = Options { vectors: r.chance(55), floats: r.chance(60), odd: r.chance(30), throws: r.chance(35), objects: r.chance(50) };
+    let mut g = Gen { r, o, out: String::new(), decls: Default::default(), globals: Vec::new(), arrays: Vec::new(), sigs: Vec::new(), tables: Vec::new(), vals: Vec::new(), n: 0, label: String::new(), depth: 0, loops: 0, budget: 0, weight: 1, cost: 0, leaks: false, slots: Vec::new() };
     g.module()
 }
 
@@ -326,6 +333,7 @@ impl Gen {
         let t = self.ty();
         match self.r.below(100) {
             0..=34 => self.arith(t),
+            43..=44 | 71..=72 if self.slots.len() >= 3 => self.relay(),
             35..=44 => self.compare(t),
             45..=48 if self.pun() => {}
             45..=54 => {
@@ -339,6 +347,7 @@ impl Gen {
             }
             64..=72 => self.intrinsic(t),
             73..=78 => self.vector(),
+            79..=80 if self.slots.len() >= 3 && self.r.chance(70) => self.relay(),
             79..=80 => self.block_copy(),
             81..=82 if self.o.throws => self.throw_sometimes(),
             83..=86 if self.o.throws => self.call_other(),
@@ -381,6 +390,128 @@ impl Gen {
             self.line(&format!("store {} {v}, ptr {p}, align 1", u.name()));
         }
         true
+    }
+
+    /// Bytes `0..n`, cut in pieces: type and place of each.
+    fn pieces(&mut self, n: usize) -> Vec<(Ty, usize)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < n {
+            let fit: Vec<Ty> = [I(64), I(64), I(32), I(32), F64, F32, V(4, 32), V(2, 64), I(16), I(8)]
+                .into_iter()
+                .filter(|t| (t.bits() * t.lanes().max(1) / 8) as usize <= n - at && (self.o.vectors || t.lanes() == 0) && (self.o.floats || !t.is_float()))
+                .collect();
+            let t = *self.r.pick(&fit);
+            out.push((t, at));
+            at += (t.bits() * t.lanes().max(1) / 8) as usize;
+        }
+        out
+    }
+    fn inside(&mut self, p: &str, at: usize) -> String {
+        if at == 0 { p.to_string() } else { self.tmp(&format!("getelementptr inbounds i8, ptr {p}, i64 {at}")) }
+    }
+    fn fill(&mut self, p: &str, n: usize) {
+        for (t, at) in self.pieces(n) {
+            let (v, q) = (self.val(t), self.inside(p, at));
+            self.line(&format!("store {} {v}, ptr {q}, align 1", t.name()));
+        }
+    }
+    fn copy(&mut self, to: &str, from: &str, n: usize) {
+        if self.r.chance(70) {
+            let f = if self.r.chance(80) { "memcpy" } else { "memmove" };
+            self.decls.insert(format!("declare void @llvm.{f}.p0.p0.i64(ptr, ptr, i64, i1)"));
+            self.line(&format!("call void @llvm.{f}.p0.p0.i64(ptr {to}, ptr {from}, i64 {n}, i1 false)"));
+            return;
+        }
+        // Integers only: a float may lose bits on the way.
+        for (t, at) in self.pieces(n) {
+            let t = if t.is_float() { I(t.bits()) } else { t };
+            let (q, r) = (self.inside(from, at), self.inside(to, at));
+            let v = self.tmp(&format!("load {}, ptr {q}, align 1", t.name()));
+            self.line(&format!("store {} {v}, ptr {r}, align 1", t.name()));
+        }
+    }
+    fn life(&mut self, k: usize, what: &str) {
+        if self.slots[k] {
+            self.decls.insert(format!("declare void @llvm.lifetime.{what}.p0(ptr)"));
+            self.line(&format!("call void @llvm.lifetime.{what}.p0(ptr %z{k})"));
+        }
+    }
+    /// `p`, as something that nobody can tell where it leads, or could once a call is in line.
+    fn hide(&mut self, p: &str) -> String {
+        match self.r.below(5) {
+            0 => p.to_string(),
+            1 => {
+                self.line(&format!("store ptr {p}, ptr %y"));
+                self.tmp("load ptr, ptr %y")
+            }
+            2 => {
+                self.line(&format!("store ptr {p}, ptr @hold"));
+                self.tmp("load ptr, ptr @hold")
+            }
+            k => self.tmp(&format!("call ptr @relay{}(ptr {p})", k - 3)),
+        }
+    }
+    /// `T x = f(y); T z = x;`: an object goes from variable to variable, some of which die on the way.
+    fn relay(&mut self) {
+        let mut order: Vec<usize> = (0..self.slots.len()).collect();
+        for i in (1..order.len()).rev() {
+            let j = self.r.below(i + 1);
+            order.swap(i, j);
+        }
+        let n = *self.r.pick(&[4, 8, 12, 16, 16, 20, 24, 24, 32, 40, 48]);
+        let mut alive: Vec<usize> = Vec::new();
+        let mut at = order[0];
+        self.life(at, "start");
+        alive.push(at);
+        self.fill(&format!("%z{at}"), n);
+        for &next in &order[1..] {
+            let from = format!("%z{at}");
+            let mut p = self.hide(&from);
+            if self.r.chance(20) && alive.len() > 1 {
+                // One of two.
+                let other = format!("%z{}", alive[alive.len() - 2]);
+                let c = self.val(I(64));
+                let c = self.tmp(&format!("trunc i64 {c} to i1"));
+                p = self.tmp(&format!("call ptr @relay2(ptr {p}, ptr {other}, i1 {c})"));
+            }
+            self.life(next, "start");
+            alive.push(next);
+            let to = format!("%z{next}");
+            let to = if self.r.chance(25) { self.hide(&to) } else { to };
+            self.copy(&to, &p, n);
+            // The first one changes, or dies.
+            if self.r.chance(35) {
+                let q = if self.r.chance(50) { p } else { from };
+                let cut = self.pieces(n);
+                let (t, off) = *self.r.pick(&cut);
+                let (v, q) = (self.val(t), self.inside(&q, off));
+                self.line(&format!("store {} {v}, ptr {q}, align 1", t.name()));
+            }
+            if self.r.chance(60) {
+                self.life(at, "end");
+                alive.retain(|&k| k != at);
+            }
+            if self.r.chance(15) {
+                // Not with the same variables.
+                let slots = std::mem::take(&mut self.slots);
+                self.body(3);
+                self.slots = slots;
+            }
+            at = next;
+        }
+        for _ in 0..1 + self.r.below(3) {
+            let k = *self.r.pick(&alive);
+            let t = *self.r.pick(&[I(8), I(16), I(32), I(32)]);
+            let t = if n >= 8 && self.r.chance(50) { I(64) } else { t };
+            let off = self.r.below(n - (t.bits() / 8) as usize + 1);
+            let q = self.inside(&format!("%z{k}"), off);
+            let q = if self.r.chance(20) { self.hide(&q) } else { q };
+            self.def(t, &format!("load {}, ptr {q}, align 1", t.name()));
+        }
+        for k in alive {
+            self.life(k, "end");
+        }
     }
 
     /// An array to give to a function that wants `len` elements of `elem`: all of one, or a part.
@@ -1088,6 +1219,14 @@ impl Gen {
         let pad = self.personality();
         let _ = writeln!(self.out, "\ndefine {link}{} @f{k}({}){attr}{pad} {{", ret.name(), p.join(", "));
         self.open("entry");
+        self.slots.clear();
+        if self.o.objects {
+            self.slots = (0..3 + self.r.below(3)).map(|_| self.r.chance(75)).collect();
+            self.line("%y = alloca ptr");
+            for i in 0..self.slots.len() {
+                self.line(&format!("%z{i} = alloca [{SLOT} x i8], align 8"));
+            }
+        }
         for i in 0..self.r.below(3) {
             let elem = if self.r.chance(60) { self.r.pick(&self.globals).elem } else { self.ty() };
             let a = Global { name: format!("%a{i}"), elem, len: 1 << (1 + self.r.below(4)) };
@@ -1110,6 +1249,7 @@ impl Gen {
         }
         let v = self.val(ret);
         self.line(&format!("ret {} {v}", ret.name()));
+        self.slots.clear();
         self.out.push_str("}\n");
         self.sigs.push(Sig { name: format!("f{k}"), params, arrays: lent, ret, throws: self.leaks, cost: self.cost });
     }
@@ -1139,6 +1279,21 @@ impl Gen {
         if self.o.throws {
             head.push_str("@_ZTIi = external constant ptr\n@_ZTIl = external constant ptr\n");
         }
+        if self.o.objects {
+            head.push_str("@hold = internal global ptr null\n");
+            for (k, body) in [
+                "relay0(ptr %p) ATTR {\n  ret ptr %p\n}",
+                "relay1(ptr %p) ATTR {\n  %s = alloca ptr\n  store ptr %p, ptr %s\n  %q = call ptr @relay0(ptr %p)\n  %r = load ptr, ptr %s\n  %c = icmp eq ptr %q, %r\n  %t = select i1 %c, ptr %q, ptr %r\n  ret ptr %t\n}",
+                "relay2(ptr %p, ptr %q, i1 %c) ATTR {\n  br i1 %c, label %a, label %b\na:\n  ret ptr %p\nb:\n  ret ptr %q\n}",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let attr = *self.r.pick(&["", "", "noinline", "alwaysinline"]);
+                let _ = writeln!(self.out, "{}define internal ptr @{}\n", if k == 0 { "\n" } else { "" }, body.replace("ATTR", attr));
+            }
+        }
+        self.slots.clear();
         let n = 1 + self.r.below(6);
         for k in 0..n {
             self.function(k);

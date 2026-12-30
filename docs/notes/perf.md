@@ -302,3 +302,9 @@ loop has settled (`known_on_edge`): the loop is a `memset` now. A load moved out
 **Rust's checks** (03:45; rs-lz4 0.93 to 1.02): `x < x + k` is a comparison with a constant; not 0 then not 1 is more than 1 (`learn_cmp`); what a branch has settled is a number on its edge
 (`Cx::settled`): together they make `copy` small enough to go in line, and the position in the output, a field of a local, lives in a register. `x * x + 0` is `x * x`.
 Tried: no copy of a loop without its counted tests when it goes on only while two bytes are equal (`fork.rs`): rs-lz4 +0.6 %, ss-spirit -2.1 %. Left.
+
+**A fast path must stay small** (ss-salsa20 0.83 to 1.07): `if (ptr == 0) refill();` in a function called in a loop. Its long and rare callee, called from there only, was put in line: too long then to go
+into the loop itself. `Shared::cg.again` (a call between a block and a jump back to it) makes `defers` true for these too. Not in a loop: left as it was, 3 % of compile time and 1 to 3 % of code for nothing.
+**Lanes of a vector just loaded** (`opt/lanes.rs`): integers and pointers taken from it in the same block are loads of their own. CPython's `sor`: two pointers pushed one by one, read together, 13 cycles
+of waiting each time: -4 %. `ld_blocks.store_forward` counts these.
+**Who loses, optimizer or x64?** `target/loops/who.sh` in the working folder: `llc` behind our IR next to clang and Zeus. CPython's interpreter loop: 7 to 12 % lost in x64 in some benchmarks.

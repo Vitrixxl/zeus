@@ -146,3 +146,6 @@ Work stopped on 2026-12-29 at 15:35, by the user's decision (load of the compute
 and fails. A test may say what it wants when clang cannot: `; wanted: 40`, `; wanted: exit 42`.
 Two builds that share one `CARGO_TARGET_DIR` can take each other's binary: one directory each.
 
+
+**Random programs, objects** (`irgen.rs::relay`, 2026-12-30, 04:00): objects of 4 to 48 bytes copied from variable to variable, by memcpy or in pieces, through pointers that come out of calls or of memory,
+some variables dying on the way. The bug of `opt_lifetime_through_unknown_pointer.ll`, there for weeks, shows in 90 seconds with it.

@@ -610,7 +610,8 @@ impl<S: Default> Worker<S> {
         };
         // A short function that seldom needs a long one is better off without it: it can then go into its own callers.
         let small = sh.opts.inline_limit;
-        let wanted = sh.cg.ncalls[me as usize] >= 2 && !f.attrs.any(FnAttr::NOINLINE | FnAttr::COLD);
+        // (Called from a single place, that is only worth something in a loop.)
+        let wanted = (sh.cg.ncalls[me as usize] >= 2 || sh.cg.again[me as usize] && !moves(sh, me)) && !f.attrs.any(FnAttr::NOINLINE | FnAttr::COLD);
         let defers = |left: u32| wanted && freq <= 0.6 && left > SMALL && size <= small && size + left > small;
         if s.size <= bound(s.size, s.blocks == 1) && !defers(s.size) {
             return Some(s.size);

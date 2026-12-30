@@ -132,6 +132,8 @@ pub struct Site {
     pub call: Val,
     /// Index in `Module::funcs`.
     pub callee: u32,
+    /// In a loop, as far as the order of the blocks tells.
+    pub again: bool,
 }
 
 /// Direct calls and references between the functions of a module. Indices are those of `Module::funcs`.
@@ -143,6 +145,8 @@ pub struct CallGraph {
     pub refs: Vec<Vec<u32>>,
     /// Number of direct calls to each function.
     pub ncalls: Vec<u32>,
+    /// One of them is in a loop.
+    pub again: Vec<bool>,
     /// The function may be called by something else than the direct calls listed here: visible, or its address is used.
     pub escapes: Vec<bool>,
 }
@@ -164,8 +168,11 @@ impl CallGraph {
         for (k, (sites, refs)) in new.into_iter().enumerate().filter_map(|(k, x)| Some((k, x?))) {
             (g.sites[k], g.refs[k]) = (sites, refs);
         }
-        (g.ncalls, g.escapes) = (vec![0; n], vec![false; n]);
-        g.sites.iter().flatten().for_each(|s| g.ncalls[s.callee as usize] += 1);
+        (g.ncalls, g.escapes, g.again) = (vec![0; n], vec![false; n], vec![false; n]);
+        for s in g.sites.iter().flatten() {
+            g.ncalls[s.callee as usize] += 1;
+            g.again[s.callee as usize] |= s.again;
+        }
         g.refs.iter().flatten().for_each(|&r| g.escapes[r as usize] = true);
         // What names a function outside of the bodies.
         let escapes = &mut g.escapes;
@@ -244,6 +251,36 @@ pub(crate) fn may_name(op: Op) -> bool {
 /// Longest table of functions worth a look.
 const TABLE: usize = 64;
 
+/// Marks the calls between a block and a jump back to it.
+fn loops(f: &Func, sites: &mut [Site]) {
+    if sites.is_empty() {
+        return;
+    }
+    let mut at = vec![0u32; f.blocks.len()];
+    for (k, b) in f.layout.iter().enumerate() {
+        at[b.ix()] = k as u32;
+    }
+    // How many such stretches start and stop at each block.
+    let mut edge = vec![0i32; f.layout.len() + 1];
+    for (k, &b) in f.layout.iter().enumerate() {
+        f.each_succ(f.term(b), |s| {
+            let h = at[s.ix()] as usize;
+            if h <= k {
+                edge[h] += 1;
+                edge[k + 1] -= 1;
+            }
+        });
+    }
+    let mut n = 0;
+    for e in &mut edge {
+        n += *e;
+        *e = n;
+    }
+    for s in sites {
+        s.again = edge[at[f.block_of(s.call).ix()] as usize] > 0;
+    }
+}
+
 fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
     let (mut sites, mut refs) = (Vec::new(), Vec::new());
     let body = |v: Val| {
@@ -277,7 +314,7 @@ fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
                 && let Some((sig, Some(callee), _)) = f.callee_sym(v).and_then(|s| func_kind(ctx, s))
                 && (sig.0 == i.c || same_shape(ctx.get_sig(sig), ctx.get_sig(SigId(i.c))))
             {
-                sites.push(Site { call: v, callee });
+                sites.push(Site { call: v, callee, again: false });
                 skip = true;
             }
             f.each_operand(v, |o| {
@@ -298,6 +335,7 @@ fn scan(ctx: &Ctx, f: &Func) -> (Vec<Site>, Vec<u32>) {
     }
     refs.sort_unstable();
     refs.dedup();
+    loops(f, &mut sites);
     (sites, refs)
 }
 
@@ -387,7 +425,7 @@ mod tests {
 
     #[test]
     fn order_and_components() {
-        let site = |callee| Site { call: Val(0), callee };
+        let site = |callee| Site { call: Val(0), callee, again: false };
         // 0 -> 1 -> 2 -> 1, 0 -> 3; 3 takes the address of 0.
         let g = CallGraph {
             sites: vec![vec![site(1), site(3)], vec![site(2)], vec![site(1)], vec![]],

@@ -3,6 +3,7 @@ pub mod alias;
 pub mod automaton;
 pub mod bits;
 mod borrow;
+mod lanes;
 mod leaves;
 pub mod clean;
 pub mod combine;
@@ -165,6 +166,9 @@ impl Opt {
         }
         if last && self.step("linear", ctx, f, |o, f| o.linear.run(ctx, f, &mut o.flow.tables)) {
             self.step("combine", ctx, f, |o, f| o.combine.run_many(ctx, f, opt, 1, &mut o.clean));
+        }
+        if last {
+            self.step("lanes", ctx, f, |_, f| lanes::run(f));
         }
         self.step("dce", ctx, f, |o, f| dce::dce(ctx, f, &mut o.uses, &mut o.stack));
         self.step("clean", ctx, f, |o, f| o.clean.run(f));
