@@ -1088,8 +1088,7 @@ impl<'a> Isel<'a> {
             Op::IConst => len(i.imm()),
             Op::ICmp | Op::FCmp => 1,
             Op::Param => {
-                let a = self.sig.attr(i.a as usize).attrs;
-                if n == 1 || a.has(ParamAttr::ZEXT) && n < 32 { n } else { 64 }
+                if n == 1 || n < 32 && self.comes_extended(i.a as usize) { n } else { 64 }
             }
             // An i1 is a byte 0 or 1 in memory.
             Op::Load => n,

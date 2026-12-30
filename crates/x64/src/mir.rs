@@ -111,7 +111,7 @@ impl std::fmt::Debug for R {
 pub type Mask = u32;
 pub const GPRS: Mask = 0x0000_ffff;
 pub const XMMS: Mask = 0xffff_0000;
-/// rbx, rbp, r12 to r15.
+/// rbx, rbp, r12 to r15: what a function of the C convention gives back as it was. (For the function being compiled: `MFunc::kept`.)
 pub const CALLEE_SAVED: Mask = 1 << 3 | 1 << 5 | 0xf000;
 
 /// rdi, rsi, rdx, rcx, r8, r9
@@ -794,6 +794,10 @@ pub struct MFunc {
     pub frame_pointer: bool,
     /// May be called with a stack that is not aligned: the prologue aligns it, arguments are read from rbp and locals from what is aligned.
     pub realign: bool,
+    /// The registers this function must give back as they were: its convention says which.
+    pub kept: Mask,
+    /// Its convention is not C's: the frame is set up at the top.
+    pub special: bool,
     pub calls_any: bool,
     /// Calls a function that may return twice: a slot keeps the same value all along.
     pub setjmp: bool,
@@ -805,6 +809,10 @@ pub struct MFunc {
 }
 
 impl MFunc {
+    /// A register for the prologue and for the checks before leaving: it holds nothing on the way in nor on the way out.
+    pub fn scratch(&self) -> Mask {
+        if self.kept & 1 << 3 == 0 { 1 << 3 } else { 1 << 11 }
+    }
     /// Its locals are addressed from rbx: rbp is not aligned and rsp moves.
     pub fn based(&self) -> bool {
         self.realign && (self.dynamic || self.args_align > 16)
@@ -833,6 +841,8 @@ impl MFunc {
         self.dynamic = false;
         self.frame_pointer = false;
         self.realign = false;
+        self.kept = CALLEE_SAVED;
+        self.special = false;
         self.calls_any = false;
         self.setjmp = false;
         self.sjlj = false;

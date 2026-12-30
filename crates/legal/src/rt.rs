@@ -262,12 +262,15 @@ fn legal_sig(ctx: &mut Ctx, i: usize, caps: Caps) -> Option<Sig> {
     for (k, &t) in s.params.iter().enumerate() {
         add_pieces(&ctx.types, caps, t, s.attr(k), &mut list);
     }
-    let list: Vec<Piece> = match arrange(&list) {
+    let list: Vec<Piece> = match arrange(&list, s.cc) {
         Some(order) => order.into_iter().map(|k| k.map_or(FILLER, |k| list[k])).collect(),
         None => list,
     };
     let params: Vec<Ty> = list.iter().map(|p| p.ty).collect();
-    let mut attrs: Vec<Param> = list.iter().map(|p| p.attr).collect();
+    // (Without fillers, the code generator must know the first half of an i128: its place on the stack is a multiple of 16.)
+    let half = Param { align: 4, ..Param::default() };
+    let own = matches!(s.cc, CallConv::PreserveNone | CallConv::RegCall);
+    let mut attrs: Vec<Param> = list.iter().map(|p| if own && p.pair { half } else { p.attr }).collect();
     // Attributes of variable arguments keep their distance from the fixed ones.
     attrs.extend(s.param_attrs.iter().skip(s.params.len()));
     let (ret, ret_attr) = match &ret[..] {
@@ -309,9 +312,9 @@ pub fn add_pieces(types: &Types, caps: Caps, t: Ty, attr: Param, out: &mut Vec<P
 
 /// An i128 is either in two registers or on the stack at a multiple of 16, and then leaves the last register to who comes next.
 /// Nothing says so to the code generator: put the arguments in an order, with fillers (`None`), that ends there by the
-/// usual rules. `None` when they are fine as they are.
-pub fn arrange(list: &[Piece]) -> Option<Vec<Option<usize>>> {
-    if !list.iter().any(|p| p.pair) {
+/// usual rules. `None` when they are fine as they are. (Conventions with their own registers have no such rule.)
+pub fn arrange(list: &[Piece], cc: CallConv) -> Option<Vec<Option<usize>>> {
+    if !list.iter().any(|p| p.pair) || matches!(cc, CallConv::PreserveNone | CallConv::RegCall | CallConv::Win64) {
         return None;
     }
     let (mut gpr, mut sse, mut stack) = (0u32, 0u32, 0u64);

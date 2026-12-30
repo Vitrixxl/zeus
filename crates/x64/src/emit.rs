@@ -26,6 +26,9 @@ struct Frame {
     incoming: i32,
     /// Registers pushed.
     saved: Mask,
+    /// Vector registers to give back, and where they are, 16 bytes each.
+    saved_xmm: Mask,
+    xmms: i32,
     /// There is a frame pointer: locals are addressed from rbp, unless the stack is realigned.
     fp: bool,
     /// What locals are addressed from.
@@ -38,8 +41,8 @@ struct Frame {
 /// What `-fstack-protector` puts under the return address: the C library chooses it when the program starts.
 const SECRET: Mem = Mem::abs(0x28).seg(Seg::Fs);
 
-/// Order in which callee-saved registers are pushed.
-const PUSH: [Reg; 6] = [RBP, R15, R14, R13, R12, RBX];
+/// Order in which the registers to give back are pushed. (After rbx: only for conventions that keep more of them than C's.)
+const PUSH: [Reg; 14] = [RBP, R15, R14, R13, R12, RBX, RDI, RSI, RDX, RCX, R8, R9, R10, RAX];
 
 struct Out<'a> {
     a: &'a mut Asm,
@@ -502,9 +505,8 @@ impl Out<'_> {
                 if self.m.ymm && !self.m.calls[i.imm as usize].ymm {
                     self.a.fixed(Fixed::Vzeroupper);
                 }
-                // (Where to go may be in r11.)
-                let taken = [i.a, i.base, i.idx].contains(&R::phys(R11.0));
-                self.check_guard(if taken { R10 } else { R11 });
+                // (Where to go, among them.)
+                self.check_guard(self.m.calls[i.imm as usize].uses | [i.a, i.base, i.idx].iter().filter(|r| r.is_p()).fold(0, |m, r| m | r.bit()));
                 self.epilogue(false, true);
                 if i.has(MFl::MEM) {
                     let m = self.mem(i);
@@ -521,7 +523,7 @@ impl Out<'_> {
                 if self.m.ymm && !i.has(MFl::Y) {
                     self.a.fixed(Fixed::Vzeroupper);
                 }
-                self.check_guard(R11);
+                self.check_guard(i.disp as Mask);
                 self.epilogue(true, true);
             }
             O::JMPR => {
@@ -644,17 +646,28 @@ impl Out<'_> {
         }
         if let Some(at) = self.m.guard {
             let m = self.mem_of(Addr::base(R::FRAME, at));
-            self.a.load(Size::Q, R11, SECRET);
-            self.a.store(Size::Q, m, R11);
+            let t = Reg(self.m.scratch().trailing_zeros() as u8);
+            self.a.load(Size::Q, t, SECRET);
+            self.a.store(Size::Q, m, t);
         }
+        self.xmms(true);
     }
-    /// The secret word is still the same, or the function does not return. `t`: a register that nobody reads any more.
-    fn check_guard(&mut self, t: Reg) {
+    /// The secret word is still the same, or the function does not return. `busy`: registers that somebody still reads.
+    fn check_guard(&mut self, busy: Mask) {
         if let Some(at) = self.m.guard {
             let m = self.mem_of(Addr::base(R::FRAME, at));
+            let t = [R11, R10, RBX].into_iter().find(|r| (busy | self.m.kept) >> r.0 & 1 == 0).unwrap_or(R11);
             self.a.load(Size::Q, t, m);
             self.a.alu(Alu::Cmp, Size::Q, t, SECRET);
             self.a.jcc(Cc::Ne, self.smashed);
+        }
+    }
+    /// Saves the vector registers to give back, or brings them back.
+    fn xmms(&mut self, save: bool) {
+        let base = self.fr.base;
+        for (k, r) in (0..16u8).filter(|r| self.fr.saved_xmm >> (16 + r) & 1 != 0).enumerate() {
+            let m = Mem::base(base, self.fr.xmms + 16 * k as i32);
+            if save { self.a.v_store(V::Movups, false, m, Reg::xmm(r)) } else { self.a.v2(V::Movups, false, Reg::xmm(r), m) }
         }
     }
     fn set_up(&mut self, probe: bool) {
@@ -698,11 +711,12 @@ impl Out<'_> {
                 }
             } else {
                 let l = self.a.label();
-                self.a.lea(Size::Q, R11, Mem::base(RSP, -(pages * 4096)));
+                let t = Reg(self.m.scratch().trailing_zeros() as u8);
+                self.a.lea(Size::Q, t, Mem::base(RSP, -(pages * 4096)));
                 self.a.bind(l);
                 self.a.alu_i(Alu::Sub, Size::Q, RSP, 4096);
                 self.a.store_i(Size::Q, Mem::base(RSP, 0), 0);
-                self.a.alu(Alu::Cmp, Size::Q, RSP, R11);
+                self.a.alu(Alu::Cmp, Size::Q, RSP, t);
                 self.a.jcc(Cc::Ne, l);
             }
             if rest != 0 {
@@ -722,6 +736,7 @@ impl Out<'_> {
             }
             return;
         }
+        self.xmms(false);
         let pushed = PUSH.iter().filter(|r| self.fr.saved >> r.0 & 1 != 0).count() as i32;
         let n = if self.fr.red_zone { 0 } else { self.fr.size };
         let touches = pushed != 0 || n != 0;
@@ -736,7 +751,7 @@ impl Out<'_> {
             }
         } else if n != 0 {
             // One byte instead of four; rsi never holds a result (rax, rdx and rcx can).
-            if n == 8 && ret { self.a.pop(RSI) } else { self.a.alu_i(Alu::Add, Size::Q, RSP, n) }
+            if n == 8 && ret && self.m.kept >> RSI.0 & 1 == 0 { self.a.pop(RSI) } else { self.a.alu_i(Alu::Add, Size::Q, RSP, n) }
             if self.cfi {
                 self.a.cfi(Cfi::CfaOffset(cfa));
             }
@@ -898,12 +913,13 @@ impl Emit {
         }
         let fp = (m.frame_pointer || m.dynamic) && !naked;
         let saved = saved | if fp { 1 << RBP.0 } else { 0 } | if m.based() { 1 << RBX.0 } else { 0 };
+        let (saved, saved_xmm) = (saved & GPRS, saved & XMMS);
         let pushed = saved.count_ones() as i32;
         let args = (m.args_size as i32 + 15) & !15;
         // From the bottom: outgoing arguments, slots (biggest first), allocas.
-        let locals = ((slots + 15) & !15) + m.alloca_size as i32;
+        let locals = ((slots + 15) & !15) + m.alloca_size as i32 + 16 * saved_xmm.count_ones() as i32;
         let mut size = args + locals;
-        let leaf = !m.calls_any && !m.dynamic && !m.realign && !f.attrs.has(FnAttr::NOREDZONE);
+        let leaf = !m.calls_any && !m.dynamic && !m.realign && !m.special && !f.attrs.has(FnAttr::NOREDZONE);
         let red_zone = leaf && size <= 128 - 8 && size > 0;
         // Keep rsp a multiple of 16 when something needs it.
         if size > 0 || m.calls_any && !naked {
@@ -920,6 +936,8 @@ impl Emit {
             size,
             slots: if from_rbp { -(8 * (pushed - 1)) - size + args } else { args } - if red_zone && !fp { size } else { 0 },
             allocas: 0,
+            saved_xmm,
+            xmms: 0,
             incoming: if fp { 16 } else { 8 + 8 * pushed + if red_zone { 0 } else { size } },
             saved,
             fp,
@@ -927,14 +945,15 @@ impl Emit {
             red_zone,
             args,
         };
-        let fr = Frame { allocas: fr.slots + ((slots + 15) & !15), ..fr };
+        let allocas = fr.slots + ((slots + 15) & !15);
+        let fr = Frame { allocas, xmms: allocas + m.alloca_size as i32, ..fr };
         let cfi = f.attrs.has(FnAttr::UWTABLE) || !f.attrs.has(FnAttr::NOUNWIND);
         a.vex = m.vex;
         a.uwtable = cfi;
         a.personality = f.personality;
 
         // (With a secret word, all the ways out go through the frame.)
-        let wrap = if fp || m.guard.is_some() || saved == 0 && (red_zone || size == 0) {
+        let wrap = if fp || m.special || m.guard.is_some() || saved == 0 && (red_zone || size == 0) {
             None
         } else {
             let under = red_zone && size + 8 * pushed <= 128;

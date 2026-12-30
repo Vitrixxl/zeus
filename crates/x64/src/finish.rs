@@ -387,7 +387,7 @@ impl Fin {
             None => self.home.extend(0..m.vregs.len() as u32),
         }
         self.scratch_slot = false;
-        self.usable = !CALLEE_SAVED | c.saved;
+        self.usable = !m.kept | c.saved;
         self.trace.clear();
         self.trace_block.clear();
         self.edge_late.clear();
@@ -505,7 +505,7 @@ impl Fin {
                 }
             }
             let points = 2 * bl.first as usize..2 * bl.end as usize;
-            let keeps = c.occ[points.clone()].iter().zip(&l.fixed[points]).fold(0, |a, (o, f)| a | o & !f) & CALLEE_SAVED;
+            let keeps = c.occ[points.clone()].iter().zip(&l.fixed[points]).fold(0, |a, (o, f)| a | o & !f) & m.kept;
             self.blocks[b] = FBlock {
                 first,
                 end: self.insts.len() as u32,

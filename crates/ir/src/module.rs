@@ -84,6 +84,9 @@ pub enum CallConv {
     PreserveAll,
     Win64,
     Tail,
+    /// Nothing is preserved but the frame pointer: arguments in as many registers as there are (interpreters that jump from one operation to the next).
+    PreserveNone,
+    RegCall,
     /// Any other: a code generator must refuse it.
     Other,
 }

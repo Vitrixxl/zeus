@@ -62,7 +62,8 @@ words! {
     LOCAL_UNNAMED_ADDR "local_unnamed_addr", ADDRSPACE "addrspace", EXTERNALLY_INITIALIZED "externally_initialized",
     GLOBAL "global", CONSTANT "constant", ALIAS "alias", IFUNC "ifunc", SECTION "section", PARTITION "partition", ALIGN "align",
     CODE_MODEL "code_model", GC "gc", DISTINCT "distinct", NULL "null",
-    CCC "ccc", FASTCC "fastcc", COLDCC "coldcc", TAILCC "tailcc", PRESERVE_MOSTCC "preserve_mostcc",
+    CCC "ccc", FASTCC "fastcc", COLDCC "coldcc", TAILCC "tailcc", PRESERVE_MOSTCC "preserve_mostcc", PRESERVE_NONECC "preserve_nonecc",
+    X86_REGCALLCC "x86_regcallcc",
     PRESERVE_ALLCC "preserve_allcc", WIN64CC "win64cc", X86_64_SYSVCC "x86_64_sysvcc", CC "cc",
 }
 
@@ -946,6 +947,8 @@ impl<'a> Reader<'a> {
             PRESERVE_MOSTCC => CallConv::PreserveMost,
             PRESERVE_ALLCC => CallConv::PreserveAll,
             WIN64CC => CallConv::Win64,
+            PRESERVE_NONECC => CallConv::PreserveNone,
+            X86_REGCALLCC => CallConv::RegCall,
             CC => {
                 self.next();
                 return Ok(match self.number()? {
@@ -955,7 +958,9 @@ impl<'a> Reader<'a> {
                     14 => CallConv::PreserveMost,
                     15 => CallConv::PreserveAll,
                     18 => CallConv::Tail,
+                    21 => CallConv::PreserveNone,
                     79 => CallConv::Win64,
+                    92 => CallConv::RegCall,
                     _ => CallConv::Other,
                 });
             }

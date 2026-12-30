@@ -185,11 +185,12 @@ impl Isel<'_> {
         let mut ops = vec![AsmOp::Imm(0); cons.len()];
         // Outputs, inputs, then the addresses of memory operands.
         let sp = 1u32 << 4 | if self.m.frame_pointer || self.m.dynamic { 1 << 5 } else { 0 } | (self.m.realign as u32) << 3;
+        let kept = self.m.kept;
         let pick = |class: Mask, avoid: Mask, soft: Mask| -> Res<u8> {
             let all = class & !avoid & !sp;
             let free = if all & !soft != 0 { all & !soft } else { all };
             // Those that need no saving first.
-            let best = if free & !CALLEE_SAVED != 0 { free & !CALLEE_SAVED } else { free };
+            let best = if free & !kept != 0 { free & !kept } else { free };
             if best == 0 { Err("x64: inline assembly needs too many registers".into()) } else { Ok(best.trailing_zeros() as u8) }
         };
         let immediate = |this: &Self, v: Val| -> Option<AsmOp> {

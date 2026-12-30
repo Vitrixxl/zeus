@@ -47,6 +47,8 @@ pub struct Live {
     pub weight: Vec<f32>,
     /// Registers never used by values.
     pub reserved: Mask,
+    /// Registers that some instruction writes by name.
+    pub written: Mask,
     /// Blocks that run without the frame: no callee-saved register there.
     bare: Vec<u32>,
     stack: Vec<(u32, u32)>,
@@ -222,6 +224,7 @@ impl Live {
     pub fn build(&mut self, m: &MFunc, reserved: Mask, mut spill: Option<&mut Spill>) {
         self.reserved = reserved;
         let nv = m.vregs.len();
+        self.written = 0;
         self.head.clear();
         self.head.resize(nv, NONE);
         self.weight.clear();
@@ -234,7 +237,7 @@ impl Live {
         if spill.is_some() {
             for &b in &self.bare {
                 let bl = &m.blocks[b as usize];
-                self.fixed[2 * bl.first as usize..2 * bl.end as usize].iter_mut().for_each(|f| *f |= CALLEE_SAVED);
+                self.fixed[2 * bl.first as usize..2 * bl.end as usize].iter_mut().for_each(|f| *f |= m.kept);
             }
         }
         self.room.clear();
@@ -273,6 +276,7 @@ impl Live {
                 if late_m && i.idx.is_p() {
                     f1 |= i.idx.bit();
                 }
+                self.written |= ic | d;
                 self.fixed[2 * n as usize + 1] |= f1;
                 pl = pl & !d | u;
                 self.fixed[2 * n as usize] |= pl;
@@ -360,6 +364,12 @@ impl Live {
     /// function), not having it costs a store and reloads around calls. Forbids the others, and all of them in the blocks that run
     /// without the frame.
     pub fn budget(&mut self, m: &MFunc, reserved: Mask, cost: f32, framed: Option<&[bool]>) {
+        if m.kept & 1 << 3 == 0 {
+            // Nothing to give back: they cost nothing.
+            self.reserved = reserved;
+            self.bare.clear();
+            return;
+        }
         const ORDER: [Mask; 6] = [1 << 3, 1 << 14, 1 << 15, 1 << 12, 1 << 13, 1 << 5];
         let most = self.calls.iter().map(|c| c.1).max().unwrap_or(0);
         let mut n = 6;
@@ -386,7 +396,7 @@ impl Live {
         self.reserved = reserved | extra;
         self.bare.clear();
         if let Some(on) = framed {
-            let left = CALLEE_SAVED & !self.reserved;
+            let left = m.kept & GPRS & !self.reserved;
             for (b, bl) in m.blocks.iter().enumerate() {
                 if !on[b] {
                     self.bare.push(b as u32);

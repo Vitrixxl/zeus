@@ -411,7 +411,11 @@ pub fn transfer(ctx: &Ctx, f: &Func, i: &Inst, mut g: impl FnMut(Val) -> Bits) -
             }
             sub(&g(i.va()), &g(i.vb()), i.flags, w)
         }
-        Mul => mul(&g(i.va()), &g(i.vb()), i.flags, w),
+        Mul => {
+            let r = mul(&g(i.va()), &g(i.vb()), i.flags, w);
+            // A square.
+            if i.a == i.b && i.flags.has(Fl::NSW) { r.meet(Bits { slo: 0, ..t }.tidy(w), w) } else { r }
+        }
         UDiv => {
             let (a, b) = (g(i.va()), g(i.vb()));
             Bits::range(a.lo / b.hi.max(1), a.hi / b.lo.max(1), w)

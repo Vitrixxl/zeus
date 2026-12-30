@@ -457,6 +457,8 @@ impl<'a> Printer<'a> {
             CallConv::PreserveAll => "preserve_allcc ",
             CallConv::Win64 => "win64cc ",
             CallConv::Tail => "tailcc ",
+            CallConv::PreserveNone => "preserve_nonecc ",
+            CallConv::RegCall => "x86_regcallcc ",
             // LLVM refuses to generate code for it on x86-64, as anyone should.
             CallConv::Other => "cc 1023 ",
         });

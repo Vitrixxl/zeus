@@ -47,7 +47,7 @@ impl Lg<'_> {
         let list = self.pieces_of(self.f.sig, demoted);
         // Where each piece went.
         let mut place: Vec<Val> = (0..list.len() as u32).map(Val).collect();
-        for (i, k) in rt::arrange(&list).into_iter().flatten().enumerate() {
+        for (i, k) in rt::arrange(&list, self.ctx.get_sig(self.f.sig).cc).into_iter().flatten().enumerate() {
             if let Some(k) = k {
                 place[k] = Val(i as u32);
             }
@@ -230,7 +230,7 @@ impl Lg<'_> {
         for (k, &a) in args.iter().enumerate().skip(fixed) {
             rt::add_pieces(&self.ctx.types, self.c, self.ty(a), self.ctx.get_sig(old).attr(k), &mut list);
         }
-        if let Some(order) = rt::arrange(&list) {
+        if let Some(order) = rt::arrange(&list, self.ctx.get_sig(old).cc) {
             let s = self.ctx.get_sig(old);
             if s.vararg && (order.iter().take(first_variable).enumerate().any(|(i, k)| *k != Some(i)) || s.param_attrs.iter().skip(fixed).any(|a| a.attrs.has(ParamAttr::BYVAL))) {
                 return self.unsupported(v, "variable arguments around an i128");
@@ -293,7 +293,7 @@ impl Lg<'_> {
         for &t in s.params.iter() {
             self.to_abi(t, &mut rest, &mut vals);
         }
-        debug_assert!(rt::arrange(&self.pieces_of(sig, false)).is_none(), "a runtime function with too many arguments");
+        debug_assert!(rt::arrange(&self.pieces_of(sig, false), CallConv::C).is_none(), "a runtime function with too many arguments");
         let callee = self.f.sym_addr(sym, 0);
         let a = self.f.add_extra_vals(&[callee]);
         self.f.add_extra_vals(&vals);

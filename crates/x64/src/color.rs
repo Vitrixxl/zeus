@@ -64,6 +64,8 @@ pub struct Color {
     stuck: u32,
     /// Registers that must be saved on entry, in use so far.
     pub saved: Mask,
+    /// What the function must give back.
+    kept: Mask,
     saved_cost: f32,
 }
 
@@ -98,7 +100,7 @@ impl Color {
             h = r.next;
         }
         self.loc[v] = reg;
-        self.saved |= 1 << reg & CALLEE_SAVED;
+        self.saved |= 1 << reg & self.kept;
     }
 
     fn affinities(&mut self, m: &MFunc, l: &Live) {
@@ -272,11 +274,14 @@ impl Color {
             let mut s = score[r];
             if r < 16 {
                 s -= 1e-5 * ORDER[r] as f32 + if r >= 8 { 0.03 * hot } else { 0.0 };
-                if 1 << r & CALLEE_SAVED & !self.saved != 0 {
+                if 1 << r & self.kept & !self.saved != 0 {
                     s -= self.saved_cost;
                 }
             } else {
                 s -= 1e-5 * r as f32 + if r >= 24 { 0.01 * hot } else { 0.0 };
+                if 1 << r & self.kept & !self.saved != 0 {
+                    s -= self.saved_cost;
+                }
             }
             if s > best.0 {
                 best = (s, r);
@@ -310,9 +315,10 @@ impl Color {
         self.piece_at.clear();
         self.piece_at.resize(nv, (0, 0));
         self.split.clear();
-        self.saved = if m.sjlj { CALLEE_SAVED } else { 0 };
+        self.kept = m.kept;
+        self.saved = if m.sjlj { m.kept } else { l.written & m.kept };
         for a in &m.asms {
-            self.saved |= (a.uses | a.defs | a.clobbers) & CALLEE_SAVED;
+            self.saved |= (a.uses | a.defs | a.clobbers) & m.kept;
         }
         self.saved_cost = saved_cost;
         for k in (0..self.urgent.len()).rev() {
@@ -408,7 +414,7 @@ impl Color {
             return self.cut(m, l, v, class_mask(m, v));
         }
         // A cold value is not worth a push and a pop on every call of the function: in memory across what overwrites its register.
-        let unsaved = CALLEE_SAVED & !self.saved;
+        let unsaved = self.kept & !self.saved;
         if free & !unsaved == 0 && 4.0 * hot < self.saved_cost && self.urgent.is_empty() {
             if self.cut(m, l, v, class_mask(m, v) & !unsaved).is_ok() {
                 return Ok(());
@@ -573,7 +579,7 @@ impl Color {
                     _ => self.pieces.push(Piece { s: c.s, e: c.e, reg }),
                 }
             }
-            self.saved |= 1 << reg & CALLEE_SAVED;
+            self.saved |= 1 << reg & self.kept;
             start = end;
         }
         self.piece_at[v] = (first, self.pieces.len() as u32);

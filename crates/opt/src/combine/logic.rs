@@ -880,6 +880,17 @@ impl Cx<'_> {
                     let k = self.f.iconst(vt, k & !d);
                     return Some(To::Inst(Inst::icmp(p, r, k)));
                 }
+                // Or a power of two apart: ((x - a) & ~d) == 0.
+                let low = if k.wrapping_sub(l) & fold::mask(w) as u64 <= l.wrapping_sub(k) & fold::mask(w) as u64 { l } else { k };
+                let d = (k ^ l ^ low).wrapping_sub(low) & fold::mask(w) as u64;
+                if d.is_power_of_two() {
+                    let by = self.f.iconst(vt, low.wrapping_neg());
+                    let r = self.bin(Op::Add, x.va(), by);
+                    let m = self.f.iconst(vt, !d);
+                    let r = self.bin(Op::And, r, m);
+                    let zero = self.f.zero(vt);
+                    return Some(To::Inst(Inst::icmp(p, r, zero)));
+                }
             }
             // (x & m) == 0 && (x & n) == 0
             if p == eq

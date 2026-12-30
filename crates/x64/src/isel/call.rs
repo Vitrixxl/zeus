@@ -1,7 +1,16 @@
-//! The System V calling convention: arguments, calls, returns, tail calls, variadic functions.
+//! Calling conventions: arguments, calls, returns, tail calls, variadic functions. System V, and what differs from it: Windows' (`ms_abi`), `preserve_none`, `preserve_most`,
+//! `regcall`.
 use super::*;
 
 const GP: [u8; 6] = [7, 6, 2, 1, 8, 9];
+/// Windows: the n-th argument is in the n-th of these, or in xmm n.
+const WIN: [u8; 4] = [1, 2, 8, 9];
+/// Bytes that a caller leaves there for the callee to put its register arguments in.
+const HOME: i32 = 32;
+/// `preserve_none`: first those that ordinary functions give back, so that calling them destroys no argument. Not rbx (nobody's), r10 (`nest`) nor rbp.
+const NONE_GP: [u8; 12] = [12, 13, 14, 15, 7, 6, 2, 1, 8, 9, 11, 0];
+/// `regcall`, for arguments and for results.
+const REG_GP: [u8; 11] = [0, 1, 2, 7, 6, 8, 9, 12, 13, 14, 15];
 
 /// Where an argument goes.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -15,16 +24,21 @@ enum Loc {
 
 /// Hands out argument registers in order.
 struct Assign {
+    cc: CallConv,
+    /// Integer registers given.
+    taken: Mask,
     gp: usize,
     fp: u8,
+    /// Arguments so far, on Windows.
+    n: usize,
     stack: i32,
     /// Largest alignment asked for.
     align: i32,
 }
 
 impl Assign {
-    fn new() -> Assign {
-        Assign { gp: 0, fp: 0, stack: 0, align: 16 }
+    fn new(cc: CallConv) -> Assign {
+        Assign { cc, taken: 0, gp: 0, fp: 0, n: 0, stack: if cc == CallConv::Win64 { HOME } else { 0 }, align: 16 }
     }
     fn stack(&mut self, size: i32, align: i32) -> i32 {
         self.align = self.align.max(align);
@@ -32,26 +46,49 @@ impl Assign {
         self.stack = at + ((size + 7) & !7);
         at
     }
-    fn next(&mut self, ty: Ty, p: Param, next: Option<Param>) -> Loc {
+    fn first_of(&mut self, regs: &[u8]) -> Option<Loc> {
+        let &r = regs.iter().find(|&&r| self.taken >> r & 1 == 0)?;
+        self.taken |= 1 << r;
+        Some(Loc::Reg(r))
+    }
+    fn next(&mut self, ty: Ty, p: Param) -> Loc {
+        if p.attrs.has(ParamAttr::NEST) {
+            return Loc::Reg(10);
+        }
+        let (xmm, size) = class_of(ty);
+        if self.cc == CallConv::Win64 {
+            let n = self.n;
+            self.n += 1;
+            if n >= 4 {
+                return Loc::Stack(self.stack(8, 8));
+            }
+            return Loc::Reg(if xmm { 16 + n as u8 } else { WIN[n] });
+        }
         if p.attrs.has(ParamAttr::BYVAL) {
             let align = (1i32 << p.align).max(8);
             return Loc::ByVal(self.stack(p.size as i32, align), p.size);
         }
-        if p.attrs.has(ParamAttr::NEST) {
-            return Loc::Reg(10);
-        }
-        let _ = next;
-        let (xmm, size) = class_of(ty);
         if ty == Ty::F80 {
             return Loc::Stack(self.stack(16, 16));
         }
         if xmm {
-            if self.fp < 8 {
+            if self.fp < if self.cc == CallConv::RegCall { 16 } else { 8 } {
                 self.fp += 1;
                 return Loc::Reg(15 + self.fp);
             }
             let n = (1i32 << size).max(8);
             return Loc::Stack(self.stack(n, n));
+        }
+        // The first half of an i128.
+        let align = if ty == Ty::I64 && p.align == 4 { 16 } else { 8 };
+        match self.cc {
+            // (Narrower ones are extended first, and then go by the rules of C among the registers left.)
+            CallConv::PreserveNone => {
+                let list = if ty.is_ptr() || ty.bits() >= 32 { &NONE_GP[..] } else { &GP[..] };
+                return self.first_of(list).unwrap_or_else(|| Loc::Stack(self.stack(8, align)));
+            }
+            CallConv::RegCall => return self.first_of(&REG_GP).unwrap_or_else(|| Loc::Stack(self.stack(8, align))),
+            _ => {}
         }
         // An i128 in two halves: both in registers, or both on the stack at a multiple of 16.
         if ty == Ty::I64 && p.align == 4 && self.gp >= 5 {
@@ -67,7 +104,7 @@ impl Assign {
 }
 
 /// Registers for the fields of a result, in order.
-fn result_regs(types: &Types, ty: Ty) -> Res<Vec<(Ty, u8)>> {
+fn result_regs(types: &Types, cc: CallConv, ty: Ty) -> Res<Vec<(Ty, u8)>> {
     let mut out = Vec::new();
     if ty.is_void() {
         return Ok(out);
@@ -85,9 +122,9 @@ fn result_regs(types: &Types, ty: Ty) -> Res<Vec<(Ty, u8)>> {
             15 + fp
         } else {
             gp += 1;
-            [0, 2, 1].get(gp - 1).copied().ok_or("x64: result of more than 3 integer registers")?
+            (if cc == CallConv::RegCall { &REG_GP[..] } else { &[0, 2, 1] }).get(gp - 1).copied().ok_or("x64: result of more than 3 integer registers")?
         };
-        if fp > 4 || st > 2 {
+        if fp > if cc == CallConv::RegCall { 16 } else { 4 } || st > 2 {
             return Err("x64: result too big for registers".into());
         }
         out.push((t, r));
@@ -95,37 +132,82 @@ fn result_regs(types: &Types, ty: Ty) -> Res<Vec<(Ty, u8)>> {
     Ok(out)
 }
 
-fn check_cc(cc: CallConv) -> Res {
-    match cc {
-        CallConv::C | CallConv::Fast | CallConv::Cold | CallConv::Tail | CallConv::PreserveMost => Ok(()),
-        cc => Err(format!("x64: calling convention {cc:?}")),
+/// The conventions that hand out arguments as C does.
+fn like_c(cc: CallConv) -> bool {
+    matches!(cc, CallConv::C | CallConv::Fast | CallConv::Cold | CallConv::Tail | CallConv::PreserveMost)
+}
+fn check_cc(sig: &Sig, args: impl Iterator<Item = Ty>) -> Res {
+    if like_c(sig.cc) {
+        return Ok(());
     }
+    match sig.cc {
+        CallConv::Win64 => {
+            for (k, ty) in args.enumerate() {
+                if ty == Ty::F80 || ty.is_vec() || ty == Ty::F128 || sig.attr(k).attrs.has(ParamAttr::BYVAL) {
+                    return Err(format!("x64: ms_abi with an argument of type {ty:?}"));
+                }
+            }
+        }
+        CallConv::PreserveNone | CallConv::RegCall if !sig.vararg => {}
+        cc => return Err(format!("x64: calling convention {cc:?}")),
+    }
+    Ok(())
+}
+/// The registers that a function gives back as they were.
+fn kept(types: &Types, sig: &Sig) -> Res<Mask> {
+    const WIN_XMMS: Mask = 0xffc0_0000;
+    let mut own = match sig.cc {
+        CallConv::PreserveNone => return Ok(1 << 5),
+        CallConv::Win64 => CALLEE_SAVED | 1 << 7 | 1 << 6 | WIN_XMMS,
+        // All but r11, and the result.
+        CallConv::PreserveMost => GPRS & !(1 << 4 | 1 << 11),
+        // Its arguments are its own.
+        CallConv::RegCall => {
+            let mut a = Assign::new(sig.cc);
+            let mine = (sig.params.iter().enumerate()).fold(0, |m, (k, &ty)| if let Loc::Reg(r) = a.next(ty, sig.attr(k)) { m | 1 << r } else { m });
+            (CALLEE_SAVED | 0xff00_0000) & !mine
+        }
+        _ => return Ok(CALLEE_SAVED),
+    };
+    for (_, r) in result_regs(types, sig.cc, sig.ret)? {
+        own &= !(1u32.checked_shl(r as u32).unwrap_or(0));
+    }
+    Ok(own)
 }
 
 impl Isel<'_> {
     // ---- callee side ----
 
+    /// Does parameter `k` come zero-extended? (Windows and `regcall` pass a small number in a small register: nothing is said of what is above.)
+    pub(super) fn comes_extended(&self, k: usize) -> bool {
+        self.sig.attr(k).attrs.has(ParamAttr::ZEXT) && !matches!(self.sig.cc, CallConv::Win64 | CallConv::RegCall)
+    }
+
     /// Places the parameters: which registers come in, what is on the stack.
     pub(super) fn arguments(&mut self) -> Res {
-        check_cc(self.sig.cc)?;
-        if self.sig.cc == CallConv::PreserveMost {
-            return Err("x64: function with the preserve_most convention".into());
-        }
+        check_cc(self.sig, self.sig.params.iter().copied())?;
+        self.m.kept = kept(&self.ctx.types, self.sig)?;
+        self.m.special = !like_c(self.sig.cc) && self.sig.cc != CallConv::PreserveNone || self.sig.cc == CallConv::PreserveMost;
         let mut live = 0;
-        let mut a = Assign::new();
+        let mut a = Assign::new(self.sig.cc);
         for (k, &ty) in self.sig.params.iter().enumerate() {
-            if let Loc::Reg(r) = a.next(ty, self.sig.attr(k), None) {
+            if let Loc::Reg(r) = a.next(ty, self.sig.attr(k)) {
                 live |= 1 << r;
             }
         }
         // (A naked function saves nothing: what it does with its arguments is up to its assembly.)
         let vararg = self.sig.vararg && !self.f.attrs.has(FnAttr::NAKED);
-        if vararg {
+        let win = self.sig.cc == CallConv::Win64;
+        if vararg && win {
+            live |= WIN.iter().fold(0, |m, r| m | 1 << r);
+        } else if vararg {
             live |= 1 | ARG_GPRS | ARG_XMMS;
         }
         let entry = self.s.mb[self.f.entry().ix()] as usize;
         self.s.blocks[entry].live_in = live;
-        if vararg {
+        if vararg && win {
+            self.va = Some(VaInfo { save: NONE as i32, gp: 0, fp: 0, stack: 8 * a.n as i32 });
+        } else if vararg {
             let save = self.m.alloca_size as i32;
             self.m.alloca_size += 176;
             self.va = Some(VaInfo { save, gp: 8 * a.gp as u32, fp: 48 + 16 * a.fp as u32, stack: a.stack });
@@ -134,18 +216,23 @@ impl Isel<'_> {
     }
     /// The code that receives them, at the top of the entry block.
     pub(super) fn entry(&mut self) -> Res {
-        if let Some(va) = self.va {
+        if self.va.is_some() && self.sig.cc == CallConv::Win64 {
+            // Register arguments next to those on the stack: a va_list is a pointer that walks. (A float came in both kinds of registers.)
+            for (k, r) in WIN.into_iter().enumerate() {
+                self.emit(MInst::new(O::ST, Size::Q).a(R::phys(r)).mem(Addr::base(R::INARG, 8 * k as i32)));
+            }
+        } else if let Some(va) = self.va {
             let mut i = MInst::new(O::VASAVE, Size::Q);
             (i.disp, i.imm) = (va.save, 1);
             self.emit(i);
         }
-        let mut a = Assign::new();
+        let mut a = Assign::new(self.sig.cc);
         let mut pairs = Vec::new();
         let mut fix = Vec::new();
         let mut loads = Vec::new();
         for (k, &ty) in self.sig.params.iter().enumerate() {
             let p = self.sig.attr(k);
-            let loc = a.next(ty, p, None);
+            let loc = a.next(ty, p);
             let r = self.s.vmap[k];
             if ty == Ty::F80 {
                 if self.s.uses[k] > 0 {
@@ -159,7 +246,7 @@ impl Isel<'_> {
             }
             match loc {
                 Loc::Reg(p0) => {
-                    if ty == Ty::I1 && !p.attrs.has(ParamAttr::ZEXT) {
+                    if ty == Ty::I1 && !self.comes_extended(k) {
                         let t = self.gpr(Size::D);
                         pairs.push((t, R::phys(p0)));
                         fix.push(MInst::new(O::AND, Size::D).d(r).a(t).i(1));
@@ -186,7 +273,7 @@ impl Isel<'_> {
                 let i = self.load_op(ty, true).d(r).mem(m);
                 self.remat(r, i);
                 self.emit(i);
-            } else if ty == Ty::I1 && self.sig.attr(k).attrs.has(ParamAttr::ZEXT) {
+            } else if ty == Ty::I1 && self.comes_extended(k) {
                 self.emit(MInst::new(O::MOVZX, Size::B).d(r).mem(m));
             } else if ty == Ty::I1 {
                 let t = self.gpr(Size::D);
@@ -204,6 +291,12 @@ impl Isel<'_> {
     pub(super) fn va_start(&mut self, list: Val) -> Res {
         let va = self.va.ok_or("x64: va_start in a function without variable arguments")?;
         let a = self.addr(list)?;
+        if self.sig.cc == CallConv::Win64 {
+            let t = self.gpr(Size::Q);
+            self.emit(MInst::new(O::LEA, Size::Q).d(t).mem(Addr::base(R::INARG, va.stack)));
+            self.emit(MInst::new(O::ST, Size::Q).a(t).mem(a));
+            return Ok(());
+        }
         self.emit(MInst::new(O::ST, Size::D).mem(a).i(va.gp as i32));
         self.emit(MInst::new(O::ST, Size::D).mem(a.offset(4)).i(va.fp as i32));
         let (t, u) = (self.gpr(Size::Q), self.gpr(Size::Q));
@@ -219,7 +312,7 @@ impl Isel<'_> {
         let mut ymm = false;
         if i.va().is_some() {
             let mut fields = Vec::new();
-            let regs = result_regs(&self.ctx.types, self.f.ty(i.va()))?;
+            let regs = result_regs(&self.ctx.types, self.sig.cc, self.f.ty(i.va()))?;
             self.fields_of(i.va(), regs.len(), &mut fields)?;
             let mut pairs = Vec::new();
             let mut consts = Vec::new();
@@ -379,9 +472,9 @@ impl Isel<'_> {
     pub(super) fn call_with(&mut self, v: Val, unwind: u32, action: u32) -> Res {
         let i = *self.f.inst(v);
         let sig = self.ctx.get_sig(SigId(i.c));
-        check_cc(sig.cc)?;
         let args = self.f.args(v);
-        let mut a = Assign::new();
+        check_cc(sig, args.iter().map(|&x| self.f.ty(x)))?;
+        let mut a = Assign::new(sig.cc);
         let mut pairs = Vec::new();
         let mut consts = Vec::new();
         let mut stack: Vec<(Val, i32, Param)> = Vec::new();
@@ -390,11 +483,19 @@ impl Isel<'_> {
         for (k, &x) in args.iter().enumerate() {
             let ty = self.f.ty(x);
             let p = sig.attr(k);
-            match a.next(ty, p, None) {
+            match a.next(ty, p) {
                 Loc::Reg(r) => {
                     uses |= 1 << r;
                     ymm |= class_of(ty).1 == 5;
                     self.pass_extended(x, p, R::phys(r), &mut pairs, &mut consts)?;
+                    if sig.vararg && sig.cc == CallConv::Win64 && r >= 16 {
+                        // The callee does not know that it is a float: in both.
+                        let (from, t) = (self.reg(x)?, self.gpr(Size::Q));
+                        self.emit(MInst::new(O::v(Shape::Store, V::MovqG), Size::Q).d(t).a(from));
+                        let g = WIN[r as usize - 16];
+                        uses |= 1 << g;
+                        pairs.push((R::phys(g), t));
+                    }
                 }
                 Loc::Stack(at) | Loc::ByVal(at, _) => stack.push((x, at, p)),
             }
@@ -406,12 +507,12 @@ impl Isel<'_> {
         }
         self.m.calls_any = true;
         self.stack_args(v, &stack)?;
-        if sig.vararg {
+        if sig.vararg && sig.cc != CallConv::Win64 {
             // al: at least the number of vector registers used.
             consts.push(MInst::movi(R::phys(0), a.fp as u64));
             uses |= 1;
         }
-        let results = result_regs(&self.ctx.types, i.ty)?;
+        let results = result_regs(&self.ctx.types, sig.cc, i.ty)?;
         let mut defs = 0;
         for &(ty, r) in &results {
             if r < 32 {
@@ -433,8 +534,9 @@ impl Isel<'_> {
             attrs |= FnAttr(fa.0 & (FnAttr::NOUNWIND.0 | FnAttr::RETURNS_TWICE.0));
         }
         let mut clobbers = (GPRS & !CALLEE_SAVED & !(1 << 4)) | XMMS;
-        if sig.cc == CallConv::PreserveMost {
-            clobbers = 1 << 11 | 1 | defs | uses & 1 | XMMS;
+        if sig.cc != CallConv::C {
+            // (rax is free for whoever wants it, `__zeus_copy` for one.)
+            clobbers = !kept(&self.ctx.types, sig)? & !(1 << 4) | defs | if sig.cc == CallConv::PreserveMost { 1 } else { 0 };
         }
         self.m.calls.push(CallInfo { uses, defs, clobbers, stack: a.stack as u32, attrs, unwind, action, popped: 0, ymm });
         c.imm = self.m.calls.len() as i32 - 1;
@@ -509,8 +611,8 @@ impl Isel<'_> {
     /// Reads the results of a call that something wants.
     pub(super) fn results(&mut self, v: Val) -> Res {
         let ty = self.f.ty(v);
-        let regs = result_regs(&self.ctx.types, ty)?;
         let sig = self.ctx.get_sig(SigId(self.f.inst(v).c));
+        let regs = result_regs(&self.ctx.types, sig.cc, ty)?;
         let mut pairs = Vec::new();
         let mut fix = Vec::new();
         for (k, &(t, r)) in regs.iter().enumerate() {
@@ -616,7 +718,9 @@ impl Isel<'_> {
         if self.m.dynamic && !must || self.sig.vararg && !must || sig.vararg && !must {
             return no("in a function with variable arguments");
         }
-        if check_cc(sig.cc).is_err() || sig.cc == CallConv::PreserveMost {
+        // (What one gives back would be put back over the arguments of the other.)
+        let same = sig.cc == self.sig.cc && matches!(sig.cc, CallConv::PreserveNone | CallConv::Win64) || like_c(sig.cc) && like_c(self.sig.cc);
+        if !same || sig.cc == CallConv::PreserveMost || self.sig.cc == CallConv::PreserveMost {
             return no("with another convention");
         }
         // It returns exactly what we return.
@@ -640,11 +744,12 @@ impl Isel<'_> {
             return Ok(false);
         }
         let args = self.f.args(v);
-        let mut a = Assign::new();
-        let locs: Vec<Loc> = args.iter().enumerate().map(|(k, &x)| a.next(self.f.ty(x), sig.attr(k), None)).collect();
-        let mut mine = Assign::new();
+        check_cc(sig, args.iter().map(|&x| self.f.ty(x)))?;
+        let mut a = Assign::new(sig.cc);
+        let locs: Vec<Loc> = args.iter().enumerate().map(|(k, &x)| a.next(self.f.ty(x), sig.attr(k))).collect();
+        let mut mine = Assign::new(self.sig.cc);
         for (k, &ty) in self.sig.params.iter().enumerate() {
-            mine.next(ty, self.sig.attr(k), None);
+            mine.next(ty, self.sig.attr(k));
         }
         if a.stack > 0 && (!must || a.stack > (mine.stack + 15) & !15) {
             return no("with more stack arguments than the caller");
@@ -701,9 +806,10 @@ impl Isel<'_> {
         } else {
             // Out of the registers that the epilogue restores.
             let r = self.reg(callee)?;
-            pairs.push((R::phys(11), r));
-            uses |= 1 << 11;
-            j.a = R::phys(11);
+            let to = if uses & 1 << 11 == 0 { 11 } else { 3 };
+            pairs.push((R::phys(to), r));
+            uses |= 1 << to;
+            j.a = R::phys(to);
         }
         if sig.vararg {
             if self.sig.vararg && must {
@@ -724,9 +830,9 @@ impl Isel<'_> {
         Ok(true)
     }
     fn own_byval(&self, k: usize) -> Option<i32> {
-        let mut a = Assign::new();
+        let mut a = Assign::new(self.sig.cc);
         for (n, &ty) in self.sig.params.iter().enumerate() {
-            if let (Loc::ByVal(at, _), true) = (a.next(ty, self.sig.attr(n), None), n == k) {
+            if let (Loc::ByVal(at, _), true) = (a.next(ty, self.sig.attr(n)), n == k) {
                 return Some(at);
             }
         }
