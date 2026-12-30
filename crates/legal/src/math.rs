@@ -86,6 +86,20 @@ impl Lg<'_> {
                 self.replace(v, r);
                 return Ok(());
             }
+            // C's FLT_ROUNDS: 1 nearest, 3 down, 2 up, 0 towards zero, for 0 to 3 in bits 13 and 14 of the control word.
+            GetRounding => {
+                let p = self.stack(4, 2);
+                let a = self.f.add_extra_vals(&[p]);
+                self.emit(Inst { sub: X86Stmxcsr as u16, ..Inst::new(Op::Intrin, Ty::VOID, a, 1, 0) });
+                let w = self.emit(Inst::load(Ty::I32, p, Mem::plain(2)));
+                let w = self.shift(Op::LShr, w, 12);
+                let w = self.and_imm(w, 6);
+                let all = self.int(Ty::I32, 0x2d);
+                let r = self.bin(Op::LShr, all, w);
+                let r = self.and_imm(r, 3);
+                self.replace(v, r);
+                return Ok(());
+            }
             PtrMask => {
                 let x = self.bitcast(args[0], Ty::I64);
                 let bits = self.ty(args[1]).bits();

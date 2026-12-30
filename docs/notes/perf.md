@@ -264,9 +264,25 @@ calls), they are copied. -3.5 to -5 % of all instructions, same code to the byte
 1.031 to 1.020 of clang's; js-richards 2.2 % fewer instructions and 2.5 % fewer cycles, lodepng 2.0 %, zstd-19 2.1 %, lz4 1.9 %. Lost: zlib +2 % instructions (`inflate_fast`; its cycles are the same), coremark +1 %.
 
 **Loads that wait for stores, loop ends that wait for jumps** (x64, 2026-12-30, 2:50; `tests/ll/x64_copy_of_fresh_fields.ll`, `search_with_two_ways_out.ll`). These programs had as many instructions as
-clang's, or fewer, and took longer: it was their back end (`llc` on our IR did better). @@T2@@
+clang's, or fewer, and took longer: it was their back end (`llc` on our IR did better). Cycles against clang's (lower is better), 0392b4a and with this, one run:
+
+| Program | Before | After | |
+|---|---|---|---|
+| ss-ray | 0.99 | 0.73 | a structure returned, then copied |
+| ms-08-main | 1.09 | 0.81 | the same |
+| ms-em3d | 1.15 | 0.90 | the end of a loop of 7 instructions |
+| js-richards, js-storage, js-json, js-deltablue, js-nbody | 1.05, 0.98, 1.02, 1.02, 1.01 | 0.98, 0.90, 0.96, 0.98, 0.96 | the 16-byte values of JavaScript, written in two halves: what was "not explained" above. And the registers around inner loops |
+| ss-mandel-text | 1.10 | 1.01 | `2 * x` is `x + x`: a cycle less on the chain that goes from turn to turn |
+| rs-syn, ss-st-puzzle | 1.08, 0.98 | 1.02, 0.94 | copies; the end of a short loop |
+
+Slower: ms-mpeg2dec 0.81 to 0.85, ss-sphereflake 0.95 to 0.99 (a phi kept in memory pays for jumps to the blocks that store it, which the spiller's costs do not count). rs-markdown takes 235 or 250 M
+cycles from one build to the next, whatever is changed. Tried: copying by words and not by halves: ms-voronoi +6 %.
 
 **Rust through the linker** (`zeus-ld`, 02:50; the mode of `cargo` with `-Clinker-plugin-lto`; times clang -O3 of the program alone, same std): 1.140 to 1.182 with Zeus's memory allocator, 1.045 to 1.077
 without; clang's LTO 1.071. rs-spectral 1.05 to 1.80: a function has 64 alias scopes, and `main` had spent them on the parts of std that came in first; `Func::tidy_scopes` gives back those that keep no two
 accesses apart any more, when a body would not find room. And `posix_memalign` with an alignment of 8 is `malloc` (`combine/calls.rs`): Rust's allocator chose between the two at each allocation.
 Left there: rs-chess 0.91, rs-lz4 0.93, rs-regex 0.94, rs-collections 0.95, rs-sha2 0.95 (1.02 file by file).
+
+**ss-dry 0.78 to 1.47** (small core; 03:00): an access at a constant distance inside an object (`gep inbounds`) cannot be in a variable too small to hold it (`alias.rs::before`): `p->field` no longer
+hides that `static int` or a global of 4 bytes is constant in a loop. And two stores of 32-bit constants side by side are one of 64 bits, even when that number takes a register (`merge.rs`).
+Tried: functions and hot loops aligned to 32 bytes instead of 16: 1.155 before and after, some 5 % up and some 5 % down. Left at 16.

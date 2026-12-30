@@ -293,6 +293,11 @@ intrinsics! {
 }
 
 impl Intrinsic {
+    /// Speaks of the function it is in: its numbers of exception types, its frame. Code that has one stays there.
+    pub fn is_bound(self) -> bool {
+        use Intrinsic::*;
+        matches!(self, EhTypeid | FrameAddress | ReturnAddress | AddressOfReturnAddress | StackSave | StackRestore | VaStart | SetJmp)
+    }
     #[inline]
     pub const fn from(n: u16) -> Intrinsic {
         TABLE[n as usize].0

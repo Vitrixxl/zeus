@@ -405,7 +405,7 @@ impl Isel<'_> {
             self.m.frame_pointer = true;
         }
         self.m.calls_any = true;
-        self.stack_args(&stack)?;
+        self.stack_args(v, &stack)?;
         if sig.vararg {
             // al: at least the number of vector registers used.
             consts.push(MInst::movi(R::phys(0), a.fp as u64));
@@ -445,7 +445,7 @@ impl Isel<'_> {
         }
         Ok(())
     }
-    fn stack_args(&mut self, stack: &[(Val, i32, Param)]) -> Res {
+    fn stack_args(&mut self, v: Val, stack: &[(Val, i32, Param)]) -> Res {
         for &(x, at, p) in stack {
             let to = Addr::base(R::ARGS, at);
             if p.attrs.has(ParamAttr::BYVAL) {
@@ -453,8 +453,9 @@ impl Isel<'_> {
                 let from = self.addr(x)?;
                 let max = self.vec_bytes();
                 if bytes <= 8 * max {
-                    for (o, n) in self.pieces(bytes, max) {
-                        let r = self.chunk_load(from.offset(o), n);
+                    let within = self.just_written(v, x, bytes as u64);
+                    for (o, n) in within.map_or_else(|| self.pieces(bytes, max), |w| self.halves(bytes, w)) {
+                        let r = self.chunk_load_as(from.offset(o), n, within.is_some());
                         self.chunk_store(to.offset(o), r, n);
                     }
                 } else {

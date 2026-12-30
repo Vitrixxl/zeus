@@ -80,7 +80,13 @@ pub struct Spill {
     phi_turn: Vec<f32>,
     /// What each loop header keeps in registers, chosen before the walk.
     kept: Lists,
+    /// By loop: what its header keeps, and what the end of a turn hands over for it; then the share of its turns that come back.
+    wanted: Vec<(Vec<u32>, f32)>,
     crowd: Vec<[f32; 17]>,
+    /// By loop header: the share of its turns that enter the loop.
+    enter: Vec<f32>,
+    /// `kept` is known.
+    chosen: bool,
     /// Block and rank of each phi, by vreg.
     place: Vec<(u32, u32)>,
     pub active: bool,
@@ -219,7 +225,7 @@ impl Spill {
                         self.acc[v as usize] = (0.0, 0.0);
                         list.push((0.0, v));
                     }
-                    let d = if back { self.at_header(e.to, v) } else { self.dist[k] };
+                    let d = if back { self.at_header(e.to, v) } else { self.through(e.to, self.dist[k]) };
                     let a = &mut self.acc[v as usize];
                     a.0 += e.prob * d;
                     a.1 += e.prob;
@@ -235,7 +241,7 @@ impl Spill {
                         self.acc[v] = (0.0, 0.0);
                         list.push((0.0, v as u32));
                     }
-                    let d = if back { self.at_header(e.to, m.phis[n as usize].v() as u32) } else { self.phi_dist[n as usize].min(FAR) };
+                    let d = if back { self.at_header(e.to, m.phis[n as usize].v() as u32) } else { self.through(e.to, self.phi_dist[n as usize].min(FAR)) };
                     self.acc[v].0 += e.prob * d;
                     self.acc[v].1 += e.prob;
                 }
@@ -305,6 +311,14 @@ impl Spill {
         if self.kept.of(h as usize).contains(&v) { 0.0 } else { FAR }
     }
 
+    /// Distance `d` from the start of block `b`, seen by who comes from outside: what one turn of a loop has little chance to read, because it is after the loop, all
+    /// the turns together read for sure.
+    #[inline]
+    fn through(&self, b: u32, d: f32) -> f32 {
+        let once = self.enter[b as usize];
+        if once == 0.0 || self.chosen || !(0.5 * FAR..FAR).contains(&d) { d } else { FAR * (1.0 - ((1.0 - d / FAR) / once).min(0.999)) }
+    }
+
     /// By number of values kept in registers through the loop of header `h`: the share of turns on which one of them loses its
     /// register, `all` values wanting one.
     fn crowds(&mut self, m: &MFunc, l: &Live, h: usize, x: usize, all: usize) -> [f32; 17] {
@@ -333,6 +347,11 @@ impl Spill {
             }
             let fits = (all as i32 + l.room[b][x]).clamp(0, 16) as usize;
             r[fits + 1..].fill(1.0);
+            if b != h && m.blocks[b].header {
+                // All the turns of a loop inside.
+                let turns = 1.0 / self.enter[b].max(1e-6);
+                r.iter_mut().filter(|r| **r > 0.0 && **r < 1.0).for_each(|r| *r = 1.0 - (1.0 - *r).powf(turns));
+            }
             self.crowd[b] = r;
         }
         self.crowd[h]
@@ -368,6 +387,9 @@ impl Spill {
         self.phi_dist.fill(FAR);
         self.crowd.clear();
         self.crowd.resize(m.blocks.len(), [0.0; 17]);
+        self.wanted.clear();
+        self.wanted.resize(m.loops.len(), (Vec::new(), 0.0));
+        self.has.fill(0.0);
         let mut cand = std::mem::take(&mut self.cand);
         for &b in &l.rpo {
             let b = b as usize;
@@ -375,14 +397,40 @@ impl Spill {
             if !bl.header {
                 continue;
             }
+            // What the loop around keeps in registers must be there at the end of its turn, read or not: brought back after this loop if it is not kept here.
+            let around = m.loops[bl.lp as usize].parent;
+            let outer = if around == NONE { (Vec::new(), 0.0) } else { std::mem::take(&mut self.wanted[around as usize]) };
+            let once = self.enter[b];
+            for &v in &outer.0 {
+                self.has[v as usize] = outer.1;
+            }
+            // (Read after this loop, it comes back there and stays.) And one that has just been made costs a store too, if it leaves its register now.
+            let after = |s: &Self, v: u32, d: f32| {
+                let used = 1.0 - (d / FAR).min(1.0);
+                let made = if m.vregs[v as usize].remat != 0 { 0.0 } else { (m.blocks[l.def_block[v as usize] as usize].freq / (once * bl.freq).max(1e-9)).min(1.0) };
+                let more = once * (s.has[v as usize] * (1.0 - (used / once).min(1.0)) + 0.9 * made);
+                (used + more).min(1.0)
+            };
             let mut keep: Vec<u32> = Vec::new();
+            let mut wanted: Vec<u32> = Vec::new();
             for x in 0..2 {
                 cand.clear();
                 for p in bl.phis.0..bl.phis.1 {
                     let v = m.phis[p as usize].v() as u32;
                     let d = self.phi_turn[p as usize];
                     if class(m, v) == x && d.is_finite() {
-                        cand.push((d, v));
+                        // Left in memory, it is stored by the turns that change it.
+                        let mut change = 0.0;
+                        for &e in m.pred_edges(b) {
+                            let e = &m.edges[e as usize];
+                            if l.order[e.from as usize] >= l.order[b] {
+                                let a = m.args[(e.args + self.place[v as usize].1) as usize];
+                                change += e.prob * m.blocks[e.from as usize].freq / bl.freq * self.changes(m, R::virt(v), a, 3);
+                            }
+                        }
+                        let (used, change) = (1.0 - (d / FAR).min(1.0), change.min(1.0));
+                        self.acc[v as usize] = (used, change);
+                        cand.push((-used, v));
                     }
                 }
                 let mut n = self.dist_at[b] as usize;
@@ -392,7 +440,9 @@ impl Spill {
                         let v = l.globals[w * 64 + bits.trailing_zeros() as usize];
                         bits &= bits - 1;
                         if class(m, v) == x {
-                            cand.push((self.turn[n], v));
+                            let used = after(self, v, self.turn[n]);
+                            self.acc[v as usize] = (used, 0.0);
+                            cand.push((-used, v));
                         }
                         n += 1;
                     }
@@ -400,26 +450,33 @@ impl Spill {
                 cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
                 let crowd = self.crowds(m, l, b, x, cand.len());
                 let most = 16 - count(l.fixed[2 * bl.first as usize], x);
-                for (k, &(d, v)) in cand.iter().take(most).enumerate() {
+                for (k, &(_, v)) in cand.iter().take(most).enumerate() {
                     // Brought back by the turns that take its register, and stored if it changed, against brought back by those that use
                     // it, and stored by those that change it. When all is equal, one that stays the same gains nothing in a register.
-                    let mut change = 0.0;
-                    if self.place[v as usize].0 == b as u32 && crowd[k + 1] > 0.0 {
-                        for &e in m.pred_edges(b) {
-                            let e = &m.edges[e as usize];
-                            if l.order[e.from as usize] >= l.order[b] {
-                                let a = m.args[(e.args + self.place[v as usize].1) as usize];
-                                change += e.prob * m.blocks[e.from as usize].freq / bl.freq * self.changes(m, R::virt(v), a, 3);
-                            }
-                        }
-                    }
-                    let (used, change) = (1.0 - d / FAR, change.min(1.0));
+                    let (used, change) = self.acc[v as usize];
                     if used + change < (1.02 - 0.04 * change) * crowd[k + 1] * (1.0 + change) {
                         continue;
                     }
                     keep.push(v);
+                    wanted.push(v);
+                    if self.place[v as usize].0 == b as u32 {
+                        for &e in m.pred_edges(b) {
+                            let e = &m.edges[e as usize];
+                            let a = m.args[(e.args + self.place[v as usize].1) as usize];
+                            if l.order[e.from as usize] >= l.order[b] && a.is_v() && a.v() != v as usize {
+                                wanted.push(a.v() as u32);
+                            }
+                        }
+                    }
                 }
             }
+            for &v in &outer.0 {
+                self.has[v as usize] = 0.0;
+            }
+            if around != NONE {
+                self.wanted[around as usize] = outer;
+            }
+            self.wanted[bl.lp as usize] = (wanted, 1.0 - once);
             self.kept.set(b, keep.into_iter());
         }
         self.cand = cand;
@@ -602,14 +659,15 @@ impl Spill {
             for &v in self.kept.of(b) {
                 chosen[class(m, v)].push(v);
             }
-            // Hardly used in there, and not in a register before: it stays where it is.
+            // Not in a register before, and hardly read more often in there than it would be brought back on the way in: it stays where it is.
+            let few = 1.5 * self.enter[b];
             let mut n = self.dist_at[b] as usize;
             for (w, &bits) in l.row(b).iter().enumerate() {
                 let mut bits = bits;
                 while bits != 0 {
                     let v = l.globals[w * 64 + bits.trailing_zeros() as usize];
                     bits &= bits - 1;
-                    if self.turn[n] > 0.5 * FAR && self.has[v as usize] < 0.5 * total {
+                    if 1.0 - self.turn[n] / FAR < few && self.has[v as usize] < 0.5 * total {
                         let c = &mut chosen[class(m, v)];
                         let n = c.len();
                         c.retain(|&c| c != v);
@@ -812,7 +870,7 @@ impl Spill {
                     nx = [DEAD, if i.a.is_v() { nx[if old.a == i.a { 1 } else { 2 }] } else { DEAD }, DEAD, DEAD, DEAD];
                 }
                 // An operand that is not in a register may be read from memory by the instruction itself: worth it when it is not
-                // needed again before anything kept.
+                // needed again before anything kept, or probably not before it loses that register.
                 for k in 1..5 {
                     let r = [i.d, i.a, i.b, i.base, i.idx][k];
                     if !r.is_v() || self.inw[r.v()] {
@@ -820,7 +878,7 @@ impl Spill {
                     }
                     let x = class(m, r.v() as u32);
                     let full = self.w[x].len() >= 16 - count(f0, x);
-                    let far = nx[k] == DEAD || full && self.w[x].iter().all(|&o| self.cur[o as usize] <= nx[k]);
+                    let far = nx[k] == DEAD || nx[k] as f32 > 0.3 * FAR || full && self.w[x].iter().all(|&o| self.cur[o as usize] <= nx[k]);
                     if far && let Some(swapped) = fold(m, &mut i, k, r) {
                         self.in_slot[r.v()] |= m.vregs[r.v()].remat == 0;
                         m.insts[n as usize] = i;
@@ -912,10 +970,20 @@ impl Spill {
     pub fn run(&mut self, m: &mut MFunc, l: &Live) -> Result<(), String> {
         self.begin(m, l);
         // Distances: within one turn of each loop, which tells what its header keeps, then for good.
+        self.chosen = false;
+        self.enter.clear();
+        self.enter.resize(m.blocks.len(), 0.0);
         let rounds = if m.loops.is_empty() { 1 } else { 2 };
+        if rounds == 2 {
+            for (b, bl) in m.blocks.iter().enumerate().filter(|b| b.1.header && l.order[b.0] != NONE) {
+                let from = m.pred_edges(b).iter().map(|&e| &m.edges[e as usize]).filter(|e| l.order[e.from as usize] < l.order[b]);
+                self.enter[b] = (from.map(|e| e.prob * m.blocks[e.from as usize].freq).sum::<f32>() / bl.freq.max(1e-9)).clamp(1e-6, 1.0);
+            }
+        }
         for r in 0..rounds {
             if r > 0 {
                 self.headers(m, l);
+                self.chosen = true;
             }
             for &b in l.rpo.iter().rev() {
                 self.scan(m, l, b as usize);

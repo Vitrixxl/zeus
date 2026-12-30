@@ -206,7 +206,7 @@ fn cut(f: &Func, cfg: &Cfg, head: Block, cold: bool) -> Option<Cut> {
                 Op::Alloca if !i.flags.has(Fl::DYNAMIC) => return None,
                 Op::Call if i.flags.has(Fl::MUSTTAIL) => return None,
                 Op::IndirectBr => return None,
-                Op::Intrin if matches!(Intrinsic::from(i.sub), Intrinsic::VaStart | Intrinsic::StackRestore | Intrinsic::SetJmp) => return None,
+                Op::Intrin if Intrinsic::from(i.sub).is_bound() => return None,
                 _ => {}
             }
             f.each_operand(v, &mut need);

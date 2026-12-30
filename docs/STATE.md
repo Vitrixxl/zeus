@@ -1,64 +1,65 @@
-# Where the work stands (2026-12-29, 15:45)
+# Where the work stands (2026-12-30, 03:00)
 
-First day of work, one afternoon with ten agents. Zeus compiles C, C++ and Rust from end to end. The details are in `docs/notes/`, one page per crate with a
-section "State and next steps".
+Zeus compiles C, C++, Rust and Crystal programs from end to end, as a compiler of LLVM IR (`zeus`), as a compiler driver (`zeus cc`, `zeus c++`), as a linker that takes bitcode (`zeus ld`) and as a
+drop-in `libLLVM.so` (C API, `docs/notes/capi.md`). The details are in `docs/notes/`, one page per crate; `docs/notes/perf.md` tells what made what faster, and `docs/notes/bugs.md` every bug with its test.
 
 ## What works
 
 | Check | Result |
 |---|---|
-| `bench/zeus-gate`: SQLite, Lua, zlib, zstd at -O1, -O3, whole program with and without the allocator, x86-64-v3 | all right |
-| c-testsuite, at every level | 220 of 220 |
-| gcc's torture tests at -O3 | 1644 of 1647, nothing wrong, 3 refused by name (asm goto, an initializer) |
-| C++ exceptions, Rust with threads and panics, with rustc's std or std compiled by Zeus | right |
-| Random programs (csmith, yarpgen, own generators) | still find bugs: see `docs/notes/bugs.md` |
+| `bench/zeus-gate` (before each publication): SQLite, Lua, zlib, zstd in five configurations, c-testsuite | all right |
+| `tests/ll`: one small file per bug ever found | 172 of 172, at -O0, -O1, -O3, whole program, `-march=native` (one needs more stack than there is at -O0, with clang too) |
+| c-testsuite; gcc's torture; LLVM's unit tests | 220 of 220; 1644 of 1647, 1743 of 1744, nothing wrong, the others refused by name |
+| The 341 programs of the bench, -O1, -O3 | right |
+| `tests/driver/run`: what a compiler driver must know (shared libraries, TLS, exceptions across libraries, static, sanitizers...) next to clang | 79 of 83; the others are known and written in their folder |
+| Real projects, built by `zeus cc`, with their own tests | zlib, lz4, libpng, libjpeg-turbo, libsodium, serde_json: all pass. More are being tried |
+| Crystal 1.22.3, not modified, on Zeus's library | same output as with LLVM, debug and release |
+| Random programs | see `docs/notes/bugs.md`. Since 02:20 our generator of IR writes what it left out before: in half an hour it found two kinds of wrong results and a crash, all in the compiler since the first day, all fixed |
 
-`zeus cc`, `zeus c++` and `zeus ld` stand in for clang and the linker. As rustc's linker with `-Clinker-plugin-lto`, Zeus also optimizes the standard library.
+## Speed: 341 programs, times `clang -O3`, 02:25, loaded machine
 
-## Speed: `bench/zeus-bench --config O3,zeus`, 60 programs, build of 15:21, loaded machine
+| Family | One file at a time |
+|---|---|
+| Integer code (C) | 1.02 |
+| C++ | 1.03 |
+| Rust | 1.04 |
+| Floating-point loops | 1.43 |
+| Vectors | 1.22 |
+| All | **1.155** |
 
-Ratio to `clang -O3`, more than 1 is faster.
+- Whole program (`--exe`, 324 programs, 01:05): 1.256; clang's LTO 1.055. Rust through the linker with Zeus's allocator (02:50): 1.18; clang's LTO 1.07.
+- 63 programs are still slower than clang by more than 2 %, 182 faster. Worst: ss-dry 0.78, ss-salsa20 0.83, ss-st-bubblesort 0.87, ms-em3d 0.87, ss-sh-sieve 0.87, rs-regex 0.90, ss-sh-hash 0.90,
+  ms-yacr2 0.90, ss-mandel-text 0.91. Ten of them lose in x64: `llc` on Zeus's own IR is level with clang or faster (table in `perf.md`).
+- One processor (Lion Cove) was measured. On its small cores the mean is lower, 1.05: they remember fewer jumps.
 
-| Family | Per file | Whole program | clang -flto |
-|---|---|---|---|
-| Floating-point loops | 1.42 | 1.52 | 1.03 |
-| Vectors, hand-written or not | 1.03 | 0.97 (5 programs) | 1.03 |
-| Integer code | 0.94 | 0.95 | 1.01 |
-| C++ | 0.92 | 0.92 | 1.03 |
-| Rust | 0.83 | not measured | 1.07 |
-| All | **1.02** | 1.08 (46 programs) | 1.03 |
-| Compile speed | **6.1 times** | 6.2 times | 1.1 |
+## Compile time
 
-Worst: rs-skia 0.65, tramp3d 0.66, rs-nbody 0.70, coremark 0.77, tsvc-packing 0.77, map-tree 0.79, himeno 0.80, fhourstones 0.84.
-The machine was at a load of 35 to 40: most rows are uncertain by more than 1 %. **Measure again on a quiet machine before concluding.**
-SQLite at -O3 compiled in 2.9 s with 4 threads on a loaded machine (clang -O2: 8.4 s on one core, quiet). The goal is 1 s.
+SQLite at -O3, loaded machine: about 2.1 s on one thread, 0.5 s on all cores; clang -O3 18 s. Over the bench, 6.2 times faster than clang one file at a time. `--time-passes` and `target/loops/areas.sh`
+say where the time goes: it is flat now, `combine` 13 %.
+
+## Refused by name, or not done
+
+- `asm goto` (`callbr`): the Linux kernel. No other project tried needs it.
+- Constrained floating point (`-frounding-math`, `FENV_ACCESS`), scalable vectors, AMX, i256 to float.
+- `-fstack-protector` has no effect yet, and that is said nowhere: being done. `stackrealign`, `preserve_none`, `preserve_most`, `ms_abi`: being done.
+- Debug information is dropped. Then AArch64. `-S` (use `objdump -d`).
+- Profiles: `--instrument` and `--profile` exist, a pass through `zeus cc -fprofile-generate` was never tried.
 
 ## Next, by value
 
 1. The open rows of `docs/notes/bugs.md`. Wrong code first.
-2. A quiet reference run of `zeus-bench --all`, kept in `bench/results/`.
-3. Integer code, C++ and Rust up to clang: 14 to 26 % more instructions than LLVM. Method: hot functions with perf (`bench/zeus-hot`), both assemblies
-   side by side, a cause, a small `.ll` in `tests/perf/`, one line in `docs/notes/perf.md`, then the owner of the crate fixes it. To tell the optimizer from
-   the code generator: `--emit-ll`, then `llc -O2` on that IR against Zeus's own code. This had just been started.
-4. Never slower than clang on loops: syrk, syr2k, himeno, trisolv, packing. When the cost model is unsure, keep the plain version.
-5. Code size (2 to 3 times clang's on loops, 1.35 times on integer code).
-6. Whole-program Rust in the benchmark (`zeus ld`), profiles (`-fprofile-generate`, `-fprofile-use`: written, not tried with the whole chain), `-S`.
-7. LLVM's C API with a real compiler on top (`docs/notes/capi.md`).
-8. Debug information (line tables first), then AArch64.
-
-## How the work was organized
-
-One agent per crate, all in this folder, each with its own `CARGO_TARGET_DIR=target/<crate>`, writing its API in `docs/notes/<crate>.md`; one agent for tests and
-benchmarks, who also sorts the bugs by crate; a coordinator who owns `crates/driver` and `crates/rt`, runs the whole chain, forwards bugs and publishes.
-It works, but ten agents testing at once load the computer several times over: five processes at most each, `nice -n 19`, sweeps on the other machines.
+2. x64: the ten programs above, compare with a spilled value, lz4, salsa20 (registers).
+3. More real projects with their tests, and their own benchmarks.
+4. Teach the generators exceptions, structures by value, several files in whole-program mode.
+5. Debug information (line tables first).
 
 ## Traps that cost time
 
-- **Sources move while others edit.** A red result may be somebody's half-finished edit: rebuild before accusing. `bench/publish` tests a frozen copy.
-- **Finding the crate at fault**: `--passes=N` gives the pass that triggers a bug, not always the culprit. Compile the IR after it with LLVM
-  (`--emit-ll`, `clang -O0`): right means legal or x64 (`crates/legal/examples/legal` tells which), wrong means that pass.
-- **Isolating a function** with `llvm-extract` destroys block addresses (computed gotos): always keep a control where LLVM compiles the same function.
-- **Test cases must be deterministic**: a reduced program that prints garbage or uninitialized data proves nothing. Check that its reference output does not change.
-- **Timings on a loaded machine lie**, by a factor of 2 on programs limited by memory. Alternate the versions and compare pairs; cores 0-7 only.
-- LLVM has bugs too: `longjmp` through a buffer on the stack (gcc's pr64242) crashes because of LLVM itself.
-- The allocator must be linked after the main optimizations: until then `malloc` is the libc's, which the optimizer knows.
+- **Sources move while others edit.** `bench/publish FILES` commits these files only, tested over the last commit; `FROM=folder` takes them from a copy already checked.
+- **Finding the crate at fault**: `bench/zeus-bisect FILE.ll` gives the pass. By hand: `--passes=N` (the copies for AVX2 count as a pass), then the IR after it (`--emit-ll`) through `clang -O0`: right means legal or
+  x64, wrong means that pass. `llc -O2` on Zeus's IR tells whose loss a slow program is.
+- **A reduction can go astray**: calls that do not match their function, uninitialized memory. Forbid `llvm-reduce` to touch the arguments, and check that clang -O0 and -O2 agree on the result.
+- **A test must fail before the fix.** Run it with the last published binary: twice tonight it passed there and proved nothing.
+- **Tests that are never used**: `zeus-check --suite ll` says `NOT USED` for a file that clang refuses.
+- **Timings on a loaded machine lie**: alternate the versions in the same run, compare pairs, cores 0-7 only. The place of the code in memory alone moves a short loop by 13 %.
+- LLVM has bugs too: `longjmp` through a buffer on the stack (gcc's pr64242) crashes because of LLVM itself; `-O0 -flto` with an ifunc crashes clang 23.

@@ -269,10 +269,6 @@ fn write(ctx: &Ctx, f: &mut Func, run: &[Piece], last: Val, back: bool) -> bool 
                 k |= c << (8 * at);
                 at += p.size;
             }
-            // A 64-bit number that is no sign-extended 32-bit one takes a register and a long instruction: two stores are as good.
-            if size == 8 && k as i64 != k as i32 as i64 && run.len() == 2 {
-                return false;
-            }
             f.iconst(ty, k)
         }
         What::Part { of, at } => {

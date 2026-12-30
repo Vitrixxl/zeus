@@ -94,6 +94,14 @@ impl Isel<'_> {
                 (x, y, kind) = (y, z, Op::FSub);
             }
         }
+        if kind == Op::FMul && (self.is_two(x) || self.is_two(y)) {
+            // x * 2 is x + x, for every x: a cycle less, and no constant.
+            let a = self.reg(if self.is_two(y) { x } else { y })?;
+            let op = pick(i.ty, [V::Addss, V::Addsd, V::Addps, V::Addpd]);
+            let add = self.with_y(MInst::new(O::v(Shape::V3, op), Size::Q).d(d).a(a).b(a), i.ty);
+            self.emit(add);
+            return Ok(());
+        }
         let op = match kind {
             Op::FAdd => pick(i.ty, [V::Addss, V::Addsd, V::Addps, V::Addpd]),
             Op::FSub => pick(i.ty, [V::Subss, V::Subsd, V::Subps, V::Subpd]),
@@ -120,6 +128,15 @@ impl Isel<'_> {
         Ok(())
     }
 
+    /// 2.0, in every lane.
+    fn is_two(&self, v: Val) -> bool {
+        self.f.op(v).is_const()
+            && self.f.const_bytes(v).is_some_and(|b| match self.f.ty(v).scalar() {
+                Ty::F64 => b.chunks(8).all(|x| x == 2f64.to_le_bytes()),
+                Ty::F32 => b.chunks(4).all(|x| x == 2f32.to_le_bytes()),
+                _ => false,
+            })
+    }
     /// a * b + c in one instruction, when both operations allow it.
     fn fused(&mut self, v: Val, d: R) -> Res<bool> {
         let i = *self.f.inst(v);

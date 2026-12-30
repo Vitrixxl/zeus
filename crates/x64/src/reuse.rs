@@ -121,7 +121,58 @@ fn answers(i: &MInst, c: &MInst) -> Option<Same> {
     }
 }
 
+/// The end of a short loop that may also be left in the middle, `add i, 16; jne`, where i is an address too: a `test i, i` in between. A processor adds a small constant for nothing, but not when the addition
+/// and the jump are one operation: that one waits for the unit that takes jumps, and the loads of the next turn wait for it. Measured on a loop of 7 instructions: 1.8
+/// cycles a turn without the test, 1.2 with it. In a longer one, the instruction costs more than it gives.
+fn short_turn(m: &MFunc, b: usize) -> Option<u32> {
+    let bl = &m.blocks[b];
+    if bl.lp == NONE || !matches!(bl.term, Term::If(Cc::E | Cc::Ne | Cc::S | Cc::Ns)) {
+        return None;
+    }
+    let h = m.succs(b).iter().map(|e| e.to as usize).find(|&h| m.blocks[h].header && m.blocks[h].lp == bl.lp && h <= b && b - h < 6)?;
+    let add = (bl.first..bl.end).rev().find(|&n| m.insts[n as usize].op.flags().any(OFl::SETS | OFl::READS))?;
+    let i = &m.insts[add as usize];
+    if !matches!(i.op, O::ADD | O::SUB) || !i.has(MFl::IMM) || i.has(MFl::MEM) || !i.has(MFl::FLAGS) || i.size() != Size::Q || !i.a.is_v() || !i.d.is_v() {
+        return None;
+    }
+    let (mut size, mut jumps, mut address) = (0, 0, false);
+    for x in &m.blocks[h..=b] {
+        if x.lp != bl.lp {
+            return None;
+        }
+        for j in &m.insts[x.first as usize..x.end as usize] {
+            size += !matches!(j.op, O::NOP | O::COPY) as u32;
+            address |= (j.has(MFl::MEM) || j.op.flags().has(OFl::STORES)) && [j.base, j.idx].iter().any(|&r| r.is_v() && (r == i.a || r == i.d));
+        }
+        jumps += matches!(x.term, Term::If(_) | Term::IfOeq) as u32;
+    }
+    // Every jump out in the middle wants the same unit. (Without one, the loads or the arithmetic are the limit in real loops: nothing won, 4 % lost on poly-trisolv.)
+    (address && jumps > 1 && size + jumps <= 5 + 2 * jumps).then_some(add)
+}
+
 impl Reuse {
+    /// See `short_turn`.
+    fn turns(&self, m: &mut MFunc) {
+        let found: Vec<(usize, u32)> = (0..m.blocks.len()).filter_map(|b| short_turn(m, b).map(|n| (b, n))).collect();
+        if found.is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut m.insts);
+        m.insts.reserve(old.len() + found.len());
+        let mut k = 0;
+        for (b, bl) in m.blocks.iter_mut().enumerate() {
+            let first = m.insts.len() as u32;
+            m.insts.extend_from_slice(&old[bl.first as usize..bl.end as usize]);
+            if let Some(&(_, n)) = found.get(k).filter(|f| f.0 == b) {
+                k += 1;
+                let i = &mut m.insts[(first + n - bl.first) as usize];
+                i.fl = i.fl.without(MFl::FLAGS);
+                let (d, sz) = (i.d, i.size());
+                m.insts.push(MInst::new(O::TEST, sz).a(d).b(d));
+            }
+            (bl.first, bl.end) = (first, m.insts.len() as u32);
+        }
+    }
     pub fn run(&mut self, m: &mut MFunc) {
         // Most functions have nothing here: the counts are only made when they are needed.
         let mut counted = false;
@@ -168,6 +219,7 @@ impl Reuse {
                 last = n;
             }
         }
+        self.turns(m);
     }
 
     pub(crate) fn count(&mut self, m: &MFunc) {

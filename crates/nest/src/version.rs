@@ -253,7 +253,7 @@ fn movable(f: &Func, cfg: &Cfg, loops: &Loops, l: u32) -> Option<Vec<(Block, Blo
                 Op::Call | Op::Invoke | Op::Asm | Op::LandingPad | Op::VaArg | Op::Alloca | Op::CmpXchg | Op::AtomicRmw | Op::Fence => false,
                 Op::Intrin => {
                     let n = Intrinsic::from(i.sub);
-                    n.is_removable() || matches!(n, Intrinsic::Assume | Intrinsic::NoAliasScope | Intrinsic::Prefetch)
+                    !n.is_bound() && (n.is_removable() || matches!(n, Intrinsic::Assume | Intrinsic::NoAliasScope | Intrinsic::Prefetch))
                 }
                 _ => true,
             };

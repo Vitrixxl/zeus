@@ -938,7 +938,7 @@ impl Cx<'_> {
     fn icmp_intrin(&mut self, p: IPred, a: Val, k: u128, w: u32) -> R {
         use Intrinsic::*;
         let (n, args) = as_intrin(self.f, a)?;
-        let x = args[0];
+        let x = *args.first()?;
         let y = args.get(1).copied().unwrap_or(Val::NONE);
         let vt = self.f.ty(a);
         let xt = self.f.ty(x);

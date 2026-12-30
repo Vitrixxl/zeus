@@ -460,9 +460,9 @@ impl Alias {
             if self.apart(ctx, f, (a.root, x.at), (b.root, y.at)) {
                 return Rel::No;
             }
-            // An access that does not fit in an object is not in it.
-            let small = |o: u32, n: u64| n != UNKNOWN && self.object_size(ctx, f, o).is_some_and(|s| s < n);
-            if small(a.root, y.size) || small(b.root, x.size) {
+            // An access that does not fit in an object is not in it, nor is a field with more bytes before it.
+            let small = |o: u32, l: &Loc| l.size != UNKNOWN && self.object_size(ctx, f, o).is_some_and(|s| s < l.size || s < l.size + self.before(f, l));
+            if small(a.root, y) || small(b.root, x) {
                 return Rel::No;
             }
         } else if a.base == b.base
@@ -492,6 +492,32 @@ impl Alias {
             return Rel::No;
         }
         Rel::May
+    }
+
+    /// How many bytes of its object come before what a load or a store accesses, at least: from a pointer that is inside of it too.
+    fn before(&self, f: &Func, l: &Loc) -> u64 {
+        let i = f.inst(l.at);
+        let mut p = match i.op {
+            Op::Load => i.va(),
+            Op::Store => i.vb(),
+            _ => return 0,
+        };
+        let (mut from, mut most) = (0i64, 0i64);
+        for _ in 0..8 {
+            let g = f.inst(p);
+            if g.op != Op::Gep || !g.flags.has(Fl::INBOUNDS) {
+                break;
+            }
+            let index = if g.vb().is_none() { Some(0) } else { f.as_sconst(g.vb()).and_then(|k| k.checked_mul(g.sub as i64)) };
+            from = from.saturating_add(g.disp() as i64).saturating_add(index.unwrap_or(0));
+            most = most.max(from);
+            // Past the index, still in the object.
+            if index.is_none() {
+                break;
+            }
+            p = g.va();
+        }
+        most as u64
     }
 
     /// Named by the same value during the whole run of the function.

@@ -266,7 +266,7 @@ fn intrinsic(f: &Func, c: Caps, v: Val) -> bool {
         | Exp | Exp2 | Exp10 | Log | Log2 | Log10 | Ldexp | Frexp | SinCos | IsFpClass | FpToSiSat | FpToUiSat | Canonicalize | ReduceAdd
         | ReduceMul | ReduceAnd | ReduceOr | ReduceXor | ReduceSMin | ReduceSMax | ReduceUMin | ReduceUMax | ReduceFAdd | ReduceFMul
         | ReduceFMin | ReduceFMax | ReduceFMinimum | ReduceFMaximum | MaskedLoad | MaskedStore | MaskedGather | MaskedScatter | Assume
-        | Expect | IsConstant | ObjectSize | LaunderInvariant | StripInvariant | PtrMask | ThreadLocalAddress | TypeTest | NoAliasScope => true,
+        | GetRounding | Expect | IsConstant | ObjectSize | LaunderInvariant | StripInvariant | PtrMask | ThreadLocalAddress | TypeTest | NoAliasScope => true,
         _ => false,
     }
 }

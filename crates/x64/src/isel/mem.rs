@@ -1,6 +1,9 @@
 //! Addresses, loads, stores, atomics, block copies.
 use super::*;
 
+/// Bytes: copies that may go by eight at a time, see `just_written`.
+const SMALL_COPY: u64 = 64;
+
 impl Isel<'_> {
     // ---- addresses ----
 
@@ -904,6 +907,17 @@ impl Isel<'_> {
         self.emit(i.d(r).mem(a));
         r
     }
+    /// The same, but 16 bytes that were written as two halves (see `just_written`) come as two halves: no more operations than two loads and two stores, and one store
+    /// that any later load can be served from.
+    pub(super) fn chunk_load_as(&mut self, a: Addr, bytes: u32, halves: bool) -> R {
+        if !halves || bytes != 16 {
+            return self.chunk_load(a, bytes);
+        }
+        let (low, r) = (self.xmm(), self.xmm());
+        self.emit(self.load_op(Ty::F64, false).d(low).mem(a));
+        self.v3(V::Movhps, r, low, a.offset(8));
+        r
+    }
     pub(super) fn chunk_store(&mut self, a: Addr, r: R, bytes: u32) {
         self.emit(match bytes {
             32 => MInst::new(O::v(Shape::Store, V::Movups), Size::Q).fl(MFl::Y),
@@ -914,6 +928,56 @@ impl Isel<'_> {
         .mem(a));
     }
 
+    /// The pieces of a small copy whose source was written just before in pieces of 8 bytes: 16 bytes at a time, loaded as two halves, each inside one field, and
+    /// stored whole: the next copy, that only sees this one, will read it whole. The payload of a Rust enum starts after its tag: a head up to the next field.
+    pub(super) fn halves(&self, n: u32, at: u32) -> Vec<(i32, u32)> {
+        let head = (at.wrapping_neg() % 8).min(n);
+        let mut out = if head == 0 { Vec::new() } else { self.pieces(head, 4) };
+        out.extend(self.pieces(n - head, 16).into_iter().map(|(o, b)| (o + head as i32, b)));
+        out
+    }
+    /// Were the bytes at `from`, that `v` copies, written just before in pieces of 8 bytes? By a call that received the address (a result), or by stores. A load that
+    /// needs two stores still on their way waits for both to reach the cache, some 15 cycles; one inside a single store does not. Returns where `from` is in its field.
+    pub(super) fn just_written(&self, v: Val, from: Val, bytes: u64) -> Option<u32> {
+        if !(16..=SMALL_COPY).contains(&bytes) || self.f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE) {
+            return None;
+        }
+        let root = |mut p: Val| {
+            while self.f.op(p) == Op::Gep && self.f.inst(p).vb().is_none() {
+                p = self.f.inst(p).va();
+            }
+            p
+        };
+        let (mut at, mut p) = (0i32, from);
+        while self.f.op(p) == Op::Gep && self.f.inst(p).vb().is_none() {
+            at = at.wrapping_add(self.f.inst(p).disp());
+            p = self.f.inst(p).va();
+        }
+        let (at, from) = (Some(at as u32 % 8), p);
+        let (mut b, mut x) = (self.f.block_of(v), self.f.prev(v));
+        for _ in 0..40 {
+            if x.is_none() {
+                let &[p] = self.s.cfg.preds(b) else { return None };
+                (b, x) = (p, self.f.term(p));
+            }
+            let i = self.f.inst(x);
+            match i.op {
+                Op::Call | Op::Invoke => {
+                    let (mut given, callee) = (false, self.f.callee(x));
+                    self.f.each_operand(x, |o| given |= o != callee && root(o) == from);
+                    if given {
+                        // (Aligned to 8, it is made of fields of 8 bytes. With less or more, eight at a time would not be how they were written.)
+                        return if self.f.op(from) == Op::Alloca && 1 << self.f.inst(from).sub == 8 { at } else { None };
+                    }
+                }
+                Op::Store if root(i.vb()) == from => return if self.f.ty(i.va()).store_bytes() == 8 { at } else { None },
+                Op::MemSet | Op::MemMove | Op::MemCpy if root(i.va()) == from => return None,
+                _ => {}
+            }
+            x = self.f.prev(x);
+        }
+        None
+    }
     pub(super) fn memcpy(&mut self, v: Val) -> Res {
         let i = *self.f.inst(v);
         let (to, from, len) = (i.va(), i.vb(), i.vc());
@@ -926,12 +990,13 @@ impl Isel<'_> {
             let small = self.f.attrs.any(FnAttr::OPTSIZE | FnAttr::MINSIZE);
             let limit = max as u64 * if small { 2 } else { 8 };
             if n <= limit {
-                let p = self.pieces(n as u32, max);
+                let at = if i.op == Op::MemCpy { self.just_written(v, from, n) } else { None };
+                let p = at.map_or_else(|| self.pieces(n as u32, max), |at| self.halves(n as u32, at));
                 let (s, d) = (self.addr(from)?, self.addr(to)?);
                 // Few registers at a time, unless the areas may overlap: then everything is read first.
                 let batch = if i.op == Op::MemMove { p.len() } else { 2 };
                 for c in p.chunks(batch) {
-                    let regs: Vec<R> = c.iter().map(|&(o, b)| self.chunk_load(s.offset(o), b)).collect();
+                    let regs: Vec<R> = c.iter().map(|&(o, b)| self.chunk_load_as(s.offset(o), b, at.is_some())).collect();
                     for (&(o, b), r) in c.iter().zip(regs) {
                         self.chunk_store(d.offset(o), r, b);
                     }
