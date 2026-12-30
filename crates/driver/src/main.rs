@@ -3,8 +3,10 @@
 mod ar;
 mod cc;
 mod elf;
+mod jobs;
 mod link;
 mod pipeline;
+mod profdata;
 
 use pipeline::{Emit, Options, Seen};
 use std::path::PathBuf;
@@ -16,6 +18,7 @@ zeus: optimizing compiler for LLVM IR
   zeus [options] <file.bc | file.ll>... -o <output>   compile (several files: as one program)
   zeus cc <arguments>                                 like clang, with Zeus as optimizer and linker (also: zeus c++)
   zeus ld <arguments>                                 like ld: compiles the bitcode among its inputs
+  zeus profdata merge -o <output> <profile>...        like llvm-profdata, for the profiles of --instrument
 
 Options:
   -O0 -O1 -O2 -O3        optimization level (default -O3)
@@ -28,8 +31,8 @@ Options:
   --exe                  the inputs are a whole executable: only main and --keep=<name,...> stay visible
   --alloc                link Zeus's memory allocator in (automatic when linking an executable with zeus ld or zeus cc)
   --profile=<file>       use a profile
-  --instrument           make a program that writes a profile when it ends (zeus.prof, or $ZEUS_PROFILE)
-  --threads=<n>          default: all cores
+  --instrument           make a program that writes a profile when it ends (zeus.prof, or $ZEUS_PROFILE, or $LLVM_PROFILE_FILE)
+  --threads=<n>          default: all cores, or what make -j lends
   --time                 print the time spent in each step
   --time-passes          the same for each pass (with --threads=1 to add up)
   --verify               check the IR after each pass
@@ -38,6 +41,12 @@ Options:
 ";
 
 fn main() -> ExitCode {
+    // A compiler bug ends the process on the spot: make would miss its tokens.
+    let say = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        jobs::give_back();
+        say(p);
+    }));
     let mut args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     let program = args.first().map(|a| a.rsplit('/').next().unwrap_or_default().to_string()).unwrap_or_default();
     args.drain(..1.min(args.len()));
@@ -45,6 +54,7 @@ fn main() -> ExitCode {
         "ld" | "ld.zeus" | "zeus-ld" => "ld",
         "zeus-cc" | "zeus-clang" => "cc",
         "zeus-c++" | "zeus-clang++" => "c++",
+        "llvm-profdata" | "zeus-profdata" => "profdata",
         _ => match args.first().map(String::as_str) {
             Some("ld") => {
                 args.remove(0);
@@ -58,11 +68,16 @@ fn main() -> ExitCode {
                 args.remove(0);
                 "c++"
             }
+            Some("profdata") => {
+                args.remove(0);
+                "profdata"
+            }
             _ => "",
         },
     };
     let result = match mode {
         "ld" => link::run(args),
+        "profdata" => profdata::run(args),
         "" => compile(args),
         cc => cc::run(args, cc == "c++"),
     };

@@ -1,6 +1,7 @@
 //! Profiles: counts how often each branch is taken and where indirect calls go, and gives it back to the next compilation.
 //!
-//! An instrumented program appends one record to `zeus.prof` (or `$ZEUS_PROFILE`) when it exits: the [`MAGIC`], the size of the
+//! An instrumented program appends one record to `zeus.prof` (or `$ZEUS_PROFILE`, or `$LLVM_PROFILE_FILE`, which build systems made for
+//! clang set; `%p` in a name is the number of the process, `%m` that of the program) when it exits: the [`MAGIC`], the size of the
 //! record, the number of functions, then for each one: hash of its name, hash of its control flow, address, number of counters
 //! and of indirect calls (32 bits each), counters, and [`TARGETS`] (address, count) pairs and one count of the others for each
 //! indirect call.
@@ -98,7 +99,7 @@ fn name_hash(ctx: &Ctx, s: Sym) -> u64 {
     h ^ h >> 32
 }
 
-/// Adds the counters, and the code that writes them at exit. `path` is used when `$ZEUS_PROFILE` is not set.
+/// Adds the counters, and the code that writes them at exit. `path` is used when no variable of the environment gives one.
 pub fn instrument(m: &mut Module, path: &str) {
     let threads = par::threads();
     let ctx = &m.ctx;
@@ -137,7 +138,8 @@ pub fn instrument(m: &mut Module, path: &str) {
             add_counters(f, p, blob, hit, at[k]);
         }
     });
-    let dump = dump_function(m, blob, size, path);
+    let program = data.chunks_exact(8).fold(size, |h, w| mix(h, u64::from_le_bytes(w.try_into().unwrap())));
+    let dump = dump_function(m, blob, size, path, (program ^ program >> 32) as u32 >> 1);
     m.ctx.dtors.push((65535, dump, None));
 }
 
@@ -215,32 +217,121 @@ fn libc(m: &mut Module, name: &[u8], ret: Ty, params: &[Ty], vararg: bool) -> (S
     (m.ctx.add_sym(Symbol::new(name, SymKind::Func { sig, body: None, attrs: FnAttr::NOUNWIND })), sig)
 }
 
-fn dump_function(m: &mut Module, blob: Sym, size: u64, path: &str) -> Sym {
+fn alloca(size: u32) -> Inst {
+    Inst { sub: 4, ..Inst::new(Op::Alloca, Ty::PTR, size, 0, Ty::I8.0) }
+}
+
+/// Longest name of a profile, once written out.
+const NAME: i32 = 4096;
+
+fn dump_function(m: &mut Module, blob: Sym, size: u64, path: &str, program: u32) -> Sym {
     let getenv = libc(m, b"getenv", Ty::PTR, &[Ty::PTR], false);
+    let getpid = libc(m, b"getpid", Ty::I32, &[], false);
+    let snprintf = libc(m, b"snprintf", Ty::I32, &[Ty::PTR, Ty::I64, Ty::PTR], true);
     let open = libc(m, b"open", Ty::I32, &[Ty::PTR, Ty::I32], true);
     let write = libc(m, b"write", Ty::I64, &[Ty::I32, Ty::PTR, Ty::I64], false);
     let close = libc(m, b"close", Ty::I32, &[Ty::I32], false);
-    let var = variable(&mut m.ctx, b"__zeus_prof_env", b"ZEUS_PROFILE\0", &[], true, 0);
+    let ours = variable(&mut m.ctx, b"__zeus_prof_env", b"ZEUS_PROFILE\0", &[], true, 0);
+    let llvm = variable(&mut m.ctx, b"__zeus_prof_env_llvm", b"LLVM_PROFILE_FILE\0", &[], true, 0);
+    let number = variable(&mut m.ctx, b"__zeus_prof_number", b"%d\0", &[], true, 0);
     let file = variable(&mut m.ctx, b"__zeus_prof_path", format!("{path}\0").as_bytes(), &[], true, 0);
     let (sym, mut f) = new_function(m, b"__zeus_prof_dump", &[]);
-    let [start, put, end] = std::array::from_fn(|_| f.add_block());
+    let [start, next, mark, digit, mark_digit, pid, copy, step, name, put, end] = std::array::from_fn(|_| f.add_block());
     let call = |f: &mut Func, b: Block, (s, sig): (Sym, SigId), ret: Ty, args: &[Val]| {
         let mut run = vec![f.sym_addr(s, 0)];
         run.extend_from_slice(args);
         let a = f.add_extra_vals(&run);
         f.push(b, Inst::new(Op::Call, ret, a, args.len() as u32, sig.0))
     };
-    let (var, file, blob) = (f.sym_addr(var, 0), f.sym_addr(file, 0), f.sym_addr(blob, 0));
+    let byte = Mem::plain(0);
+    let [ours, llvm, number, file, blob] = [ours, llvm, number, file, blob].map(|s| f.sym_addr(s, 0));
     let null = f.iconst(Ty::PTR, 0);
-    let set = call(&mut f, start, getenv, Ty::PTR, &[var]);
-    let c = f.push(start, Inst::icmp(IPred::Eq, set, null));
-    let name = f.push(start, Inst::select(Ty::PTR, c, file, set));
+    let (zero, one) = (f.iconst(Ty::I64, 0), f.iconst(Ty::I64, 1));
+
+    // The name, or the pattern of one.
+    let buf = f.push(start, alloca(NAME as u32 + 32));
+    let (i, j) = (f.push(start, alloca(8)), f.push(start, alloca(8)));
+    let a = call(&mut f, start, getenv, Ty::PTR, &[ours]);
+    let b = call(&mut f, start, getenv, Ty::PTR, &[llvm]);
+    let c = f.push(start, Inst::icmp(IPred::Eq, b, null));
+    let b = f.push(start, Inst::select(Ty::PTR, c, file, b));
+    let c = f.push(start, Inst::icmp(IPred::Eq, a, null));
+    let from = f.push(start, Inst::select(Ty::PTR, c, b, a));
+    f.push(start, Inst::store(zero, i, WORD));
+    f.push(start, Inst::store(zero, j, WORD));
+    f.push(start, Inst::br(next));
+
+    // Character by character: `%p`, `%m`, and `%4m`, which shares files between processes: ours are always shared.
+    let is = |f: &mut Func, b: Block, c: Val, k: u8| {
+        let k = f.iconst(Ty::I8, k as u64);
+        f.push(b, Inst::icmp(IPred::Eq, c, k))
+    };
+    let at = f.push(next, Inst::load(Ty::I64, i, WORD));
+    let p = f.push(next, Inst::gep(from, at, 1, 0));
+    let ch = f.push(next, Inst::load(Ty::I8, p, byte));
+    let [ends, marks] = [0, b'%'].map(|k| is(&mut f, next, ch, k));
+    let to = f.push(next, Inst::load(Ty::I64, j, WORD));
+    let most = f.iconst(Ty::I64, NAME as u64);
+    let full = f.push(next, Inst::icmp(IPred::Uge, to, most));
+    let ends = f.push(next, Inst::bin(Op::Or, Ty::I1, ends, full));
+    let more = f.add_block();
+    f.push(next, Inst::cond_br(ends, name, more));
+    f.push(more, Inst::cond_br(marks, mark, copy));
+
+    let q = f.push(mark, Inst::offset(p, 1));
+    let k = f.push(mark, Inst::load(Ty::I8, q, byte));
+    let [is_p, is_m] = [b'p', b'm'].map(|x| is(&mut f, mark, k, x));
+    let known = f.push(mark, Inst::bin(Op::Or, Ty::I1, is_p, is_m));
+    f.push(mark, Inst::cond_br(known, pid, digit));
+    let (low, nine) = (f.iconst(Ty::I8, b'1' as u64), f.iconst(Ty::I8, 9));
+    let d = f.push(digit, Inst::bin(Op::Sub, Ty::I8, k, low));
+    let d = f.push(digit, Inst::icmp(IPred::Ult, d, nine));
+    f.push(digit, Inst::cond_br(d, mark_digit, copy));
+    let q = f.push(mark_digit, Inst::offset(p, 2));
+    let k = f.push(mark_digit, Inst::load(Ty::I8, q, byte));
+    let c = is(&mut f, mark_digit, k, b'm');
+    f.push(mark_digit, Inst::cond_br(c, pid, copy));
+
+    let two = f.iconst(Ty::I64, 2);
+    let three = f.iconst(Ty::I64, 3);
+    let skip = f.phi(Ty::I64, &[(two, mark), (three, mark_digit)]);
+    let skip = f.push(pid, skip);
+    let no = f.iconst(Ty::I1, 0);
+    let process = f.phi(Ty::I1, &[(is_p, mark), (no, mark_digit)]);
+    let process = f.push(pid, process);
+    let id = call(&mut f, pid, getpid, Ty::I32, &[]);
+    let program = f.iconst(Ty::I32, program as u64);
+    let id = f.push(pid, Inst::select(Ty::I32, process, id, program));
+    let place = f.push(pid, Inst::gep(buf, to, 1, 0));
+    let room = f.iconst(Ty::I64, 32);
+    let n = call(&mut f, pid, snprintf, Ty::I32, &[place, room, number, id]);
+    let n = f.push(pid, Inst::un(Op::SExt, Ty::I64, n));
+    f.push(pid, Inst::br(step));
+
+    let place = f.push(copy, Inst::gep(buf, to, 1, 0));
+    f.push(copy, Inst::store(ch, place, byte));
+    f.push(copy, Inst::br(step));
+
+    let read = f.phi(Ty::I64, &[(skip, pid), (one, copy)]);
+    let read = f.push(step, read);
+    let wrote = f.phi(Ty::I64, &[(n, pid), (one, copy)]);
+    let wrote = f.push(step, wrote);
+    let at = f.push(step, Inst::bin(Op::Add, Ty::I64, at, read));
+    let to = f.push(step, Inst::bin(Op::Add, Ty::I64, to, wrote));
+    f.push(step, Inst::store(at, i, WORD));
+    f.push(step, Inst::store(to, j, WORD));
+    f.push(step, Inst::br(next));
+
+    let to = f.push(name, Inst::load(Ty::I64, j, WORD));
+    let place = f.push(name, Inst::gep(buf, to, 1, 0));
+    let nul = f.iconst(Ty::I8, 0);
+    f.push(name, Inst::store(nul, place, byte));
     // O_WRONLY | O_CREAT | O_APPEND, rw-r--r--: one write appends one record whole.
     let (flags, mode) = (f.iconst(Ty::I32, 0o2101), f.iconst(Ty::I32, 0o644));
-    let fd = call(&mut f, start, open, Ty::I32, &[name, flags, mode]);
-    let zero = f.iconst(Ty::I32, 0);
-    let c = f.push(start, Inst::icmp(IPred::Slt, fd, zero));
-    f.push(start, Inst::cond_br(c, end, put));
+    let fd = call(&mut f, name, open, Ty::I32, &[buf, flags, mode]);
+    let none = f.iconst(Ty::I32, 0);
+    let c = f.push(name, Inst::icmp(IPred::Slt, fd, none));
+    f.push(name, Inst::cond_br(c, end, put));
     let n = f.iconst(Ty::I64, size);
     call(&mut f, put, write, Ty::I64, &[fd, blob, n]);
     call(&mut f, put, close, Ty::I32, &[fd]);
@@ -376,6 +467,91 @@ impl Profile {
         }
         Ok(p)
     }
+}
+
+/// Whether a file is one of our profiles.
+pub fn is_profile(data: &[u8]) -> bool {
+    data.starts_with(&MAGIC.to_le_bytes())
+}
+
+/// One profile for several, or for one of many runs: the runs of one program become one record, their counts added.
+pub fn merge(files: &[&[u8]]) -> Result<Vec<u8>, String> {
+    let word = |b: &[u8], at: usize| -> Result<u64, String> {
+        let w = b.get(at..at + 8).ok_or("profile: record cut short")?;
+        Ok(u64::from_le_bytes(w.try_into().unwrap()))
+    };
+    let mut records: Vec<Vec<u8>> = Vec::new();
+    // By what does not change from a run to the next: the functions, their control flow, their numbers of counters.
+    let mut known: Map<u64, usize> = Map::default();
+    for file in files {
+        let mut rest = *file;
+        while !rest.is_empty() {
+            let size = word(rest, 8)? as usize;
+            if word(rest, 0)? != MAGIC || size < 24 || size > rest.len() {
+                return Err("profile: not a zeus profile, or cut short".into());
+            }
+            let (new, after) = rest.split_at(size);
+            rest = after;
+            // (start, counters, calls) of each function.
+            let mut heads = Vec::new();
+            let (mut at, mut shape) = (24usize, size as u64);
+            for _ in 0..word(new, 16)? {
+                let counts = word(new, at.saturating_add(24))?;
+                let (counters, calls) = (counts as u32 as usize, (counts >> 32) as usize);
+                shape = mix(mix(mix(shape, word(new, at)?), word(new, at + 8)?), counts);
+                heads.push((at, counters, calls));
+                at = (at + 32).saturating_add(8 * counters + SITE * calls);
+            }
+            if at > size {
+                return Err("profile: record cut short".into());
+            }
+            let Some(&sum) = known.get(&shape) else {
+                known.insert(shape, records.len());
+                records.push(new.to_vec());
+                continue;
+            };
+            let sum = &mut records[sum];
+            // Programs are loaded at another place each time: a target is moved to where the first run had it.
+            let places: Map<u64, usize> = heads.iter().enumerate().map(|(k, h)| (word(new, h.0 + 16).unwrap_or(0), k)).collect();
+            let put = |b: &mut [u8], at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            for &(at, counters, calls) in &heads {
+                for c in (0..counters).map(|k| at + 32 + 8 * k) {
+                    let v = word(sum, c)?.saturating_add(word(new, c)?);
+                    put(sum, c, v);
+                }
+                for site in (0..calls).map(|k| at + 32 + 8 * counters + SITE * k) {
+                    let mut others = word(sum, site + 16 * TARGETS)?.saturating_add(word(new, site + 16 * TARGETS)?);
+                    let mut list: Vec<(u64, u64)> = Vec::with_capacity(2 * TARGETS);
+                    for t in 0..TARGETS {
+                        list.push((word(sum, site + 16 * t)?, word(sum, site + 16 * t + 8)?));
+                    }
+                    for t in 0..TARGETS {
+                        let (to, count) = (word(new, site + 16 * t)?, word(new, site + 16 * t + 8)?);
+                        match places.get(&to) {
+                            Some(&k) if count > 0 => {
+                                let to = word(sum, heads[k].0 + 16)?;
+                                match list.iter_mut().find(|x| x.0 == to) {
+                                    Some(x) => x.1 = x.1.saturating_add(count),
+                                    None => list.push((to, count)),
+                                }
+                            }
+                            _ => others = others.saturating_add(count),
+                        }
+                    }
+                    list.retain(|x| x.1 > 0);
+                    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                    others = list.iter().skip(TARGETS).fold(others, |n, x| n.saturating_add(x.1));
+                    list.resize(TARGETS, (0, 0));
+                    for (t, (to, count)) in list.into_iter().enumerate() {
+                        put(sum, site + 16 * t, to);
+                        put(sum, site + 16 * t + 8, count);
+                    }
+                    put(sum, site + 16 * TARGETS, others);
+                }
+            }
+        }
+    }
+    Ok(records.concat())
 }
 
 /// What [`apply`] did.

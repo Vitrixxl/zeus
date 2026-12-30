@@ -1,4 +1,5 @@
 //! From bitcode to an object: which passes run, in what order.
+use crate::jobs;
 use zeus_ir::util::Set;
 use zeus_ir::{Ctx, Feat, Func, Linkage, Module, Op, Sym, SymKind, Target, Val, Visibility};
 use zeus_loops::{self as loops, LoopOpt};
@@ -34,6 +35,8 @@ pub struct Options {
     pub only_func: Option<String>,
     pub profile: Option<String>,
     pub instrument: bool,
+    /// Where the program with counters writes its profile, unless $ZEUS_PROFILE says otherwise.
+    pub profile_to: String,
     /// Link Zeus's memory allocator in.
     pub alloc: bool,
     /// Options given through a linker, parsed late.
@@ -60,6 +63,7 @@ impl Default for Options {
             only_func: None,
             profile: None,
             instrument: false,
+            profile_to: "zeus.prof".into(),
             alloc: false,
             extra: Vec::new(),
             wrap: Vec::new(),
@@ -94,7 +98,12 @@ impl Options {
             }
             "--only-func" => self.only_func = Some(text()?),
             "--profile" => self.profile = Some(text()?),
-            "--instrument" => self.instrument = true,
+            "--instrument" => {
+                self.instrument = true;
+                if let Some(v) = value {
+                    self.profile_to = v.into();
+                }
+            }
             "--alloc" => self.alloc = true,
             "--no-alloc" => self.alloc = false,
             _ => return Err(format!("unknown option {a}")),
@@ -338,24 +347,23 @@ pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -
         o.option(e)?;
     }
     let target = o.target()?;
-    let threads = match o.threads {
-        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
-        n => n,
-    };
+    let _loan = jobs::Loan;
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = || if o.threads == 0 { jobs::threads(cores) } else { o.threads };
     let now = Instant::now();
     let mut clock = Clock { on: o.time, start: now, last: now };
 
-    let mut modules = read(inputs, threads)?;
+    let mut modules = read(inputs, threads())?;
     if !o.wrap.is_empty() {
         wrap(&mut modules, &o.wrap);
         // Two names of one module may have become the same: only the merge puts them together.
         modules.push(Module::default());
     }
     clock.step("read");
-    let mut m = if modules.len() == 1 { modules.pop().unwrap() } else { zeus_ipo::link(modules, threads, seen.native)? };
+    let mut m = if modules.len() == 1 { modules.pop().unwrap() } else { zeus_ipo::link(modules, threads(), seen.native)? };
     clock.step("link modules");
     if o.instrument {
-        zeus_ipo::profile::instrument(&mut m, "zeus.prof");
+        zeus_ipo::profile::instrument(&mut m, &o.profile_to);
     } else if let Some(p) = &o.profile {
         let data = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
         zeus_ipo::profile::apply(&mut m, &zeus_ipo::profile::Profile::read(&data)?);
@@ -365,14 +373,14 @@ pub fn whole_program(inputs: &[(&str, &[u8])], options: &Options, seen: &Seen) -
 
     let guard = Guard { o: &o, runs: AtomicU64::new(0), failure: Mutex::new(None), times: Mutex::default() };
     if o.level > 0 {
-        optimize(&mut m, &o, &target, threads, &guard, &mut clock)?;
+        optimize(&mut m, &o, &target, &threads, &guard, &mut clock)?;
     } else {
         zeus_ipo::drop_copies(&mut m);
     }
     if o.emit == Emit::Ll {
         return Ok(zeus_ir::print(&m).into_bytes());
     }
-    emit(&mut m, &o, &target, threads, &mut clock)
+    emit(&mut m, &o, &target, threads(), &mut clock)
 }
 
 fn read(inputs: &[(&str, &[u8])], threads: usize) -> Result<Vec<Module>, String> {
@@ -411,11 +419,11 @@ fn optimize(
     m: &mut Module,
     o: &Options,
     target: &Target,
-    threads: usize,
+    threads: &dyn Fn() -> usize,
     guard: &Guard,
     clock: &mut Clock,
 ) -> Result<(), String> {
-    let ipo = zeus_ipo::Options { level: o.level, threads, whole: o.whole, ..Default::default() };
+    let ipo = zeus_ipo::Options { level: o.level, threads: threads(), whole: o.whole, ..Default::default() };
     let early = |ctx: &Ctx, f: &mut Func, s: &mut Scratch| {
         guard.pass(ctx, f, "opt early", |f| {
             guard.opt(ctx, f, &mut s.opt, opt::Phase::Early);
@@ -453,7 +461,7 @@ fn optimize(
         if guard.on_module("copies for AVX2") {
             zeus_nest::multiversion(m, target);
         }
-        zeus_ipo::for_each_func(m, threads, |ctx, f, s: &mut Scratch| {
+        zeus_ipo::for_each_func(m, threads(), |ctx, f, s: &mut Scratch| {
             let mut changed = false;
             guard.pass(ctx, f, "nest", |f| changed = s.nest.run(ctx, f, target));
             if changed {
@@ -466,10 +474,10 @@ fn optimize(
         clock.step("vectorize");
     }
     if o.alloc {
-        add_allocator(m, &ipo, threads)?;
+        add_allocator(m, &ipo, threads())?;
         clock.step("allocator");
     }
-    let pending = zeus_ipo::map_funcs(m, threads, |ctx, f, s: &mut Scratch| {
+    let pending = zeus_ipo::map_funcs(m, threads(), |ctx, f, s: &mut Scratch| {
         if o.level > 1 {
             guard.pass(ctx, f, "loops unroll", |f| {
                 s.loops.run(ctx, f, target, loops::Phase::Unroll);
@@ -484,7 +492,7 @@ fn optimize(
         opt::add_pending(m, i, tables);
     }
     // Once the tables are real symbols: the loop passes look them up.
-    zeus_ipo::for_each_func(m, threads, |ctx, f, s: &mut Scratch| {
+    zeus_ipo::for_each_func(m, threads(), |ctx, f, s: &mut Scratch| {
         guard.pass(ctx, f, "loops final", |f| {
             s.loops.run(ctx, f, target, loops::Phase::Final);
         });

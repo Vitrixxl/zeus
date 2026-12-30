@@ -461,6 +461,10 @@ impl Cx<'_> {
                 if ka == Some(1.0) {
                     return Some(To::Inst(Inst::bin(Op::FAdd, ty, b, c).with(fl)));
                 }
+                // Nothing added: -0 changes nothing, and 0 only turns -0 into 0, which a square is not.
+                if fold::as_f64(self.f, c).is_some_and(|k| k == 0.0 && (k.is_sign_negative() || a == b || fl.has(Fl::NSZ))) {
+                    return Some(To::Inst(Inst::bin(Op::FMul, ty, a, b).with(fl)));
+                }
                 let (x, y) = (is_op(self.f, a, Op::FNeg), is_op(self.f, b, Op::FNeg));
                 if let (Some(x), Some(y)) = (x, y) {
                     return Some(To::Inst(self.intrin(n, ty, &[x.va(), y.va(), c]).with(fl)));

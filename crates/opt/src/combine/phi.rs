@@ -1,6 +1,5 @@
 //! Phis.
 use super::*;
-use crate::simplify::as_not;
 
 impl Cx<'_> {
     pub(super) fn visit_phi(&mut self, v: Val) {
@@ -102,6 +101,38 @@ impl Cx<'_> {
     }
 
     /// What the branch from `p` to `b` says of `x`, when it makes it a constant.
+    /// What `x` is worth when the test `c` is known to be `truth`: one arm of a choice, a number made from it.
+    fn settled(&mut self, x: Val, c: Val, truth: bool, depth: u32) -> Option<Val> {
+        let x = self.s.fwd.get(x);
+        if x == c {
+            return Some(self.f.iconst(Ty::I1, truth as u64));
+        }
+        if crate::simplify::as_not(self.f, c) == Some(x) {
+            return Some(self.f.iconst(Ty::I1, !truth as u64));
+        }
+        let mut i = *self.f.inst(x);
+        if depth == 0 || i.op.is_const() {
+            return None;
+        }
+        if i.op == Op::Select {
+            let k = self.settled(i.va(), c, truth, depth - 1)?;
+            let arm = if self.f.as_iconst(k)? != 0 { i.vb() } else { i.vc() };
+            let arm = self.s.fwd.get(arm);
+            return Some(self.settled(arm, c, truth, depth - 1).unwrap_or(arm));
+        }
+        if !i.ty.is_int() {
+            return None;
+        }
+        if matches!(i.op, Op::ZExt | Op::SExt | Op::Trunc) {
+            i.a = self.settled(i.va(), c, truth, depth - 1)?.0;
+        } else if i.op.is_int_bin() && self.f.as_iconst(i.vb()).is_some() {
+            i.a = self.settled(i.va(), c, truth, depth - 1)?.0;
+        } else {
+            return None;
+        }
+        self.f.as_iconst(i.va())?;
+        fold::inst(self.ctx, self.f, &i)
+    }
     fn known_on_edge(&mut self, x: Val, p: Block, b: Block) -> Option<Val> {
         let t = self.f.term(p);
         if t.is_none() {
@@ -115,14 +146,9 @@ impl Cx<'_> {
                 if c == x {
                     return Some(self.f.iconst(Ty::I1, yes as u64));
                 }
-                // A choice this branch has settled.
-                let d = *self.f.inst(x);
-                if d.op == Op::Select {
-                    let s = self.s.fwd.get(d.va());
-                    let truth = if s == c { Some(yes) } else if as_not(self.f, c) == Some(s) || as_not(self.f, s) == Some(c) { Some(!yes) } else { None };
-                    if let Some(truth) = truth {
-                        return Some(self.s.fwd.get(if truth { d.vb() } else { d.vc() }));
-                    }
+                // What the branch has settled.
+                if let Some(k) = self.settled(x, c, yes, 4) {
+                    return Some(k);
                 }
                 let q = *self.f.inst(c);
                 let p = if yes { IPred::Eq } else { IPred::Ne };

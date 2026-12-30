@@ -128,8 +128,18 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     let mut linker_options = Vec::new();
     for a in &args {
         let (name, value) = a.split_once('=').unwrap_or((a, "zeus.prof"));
+        // `-fprofile-generate=folder` and `-fprofile-use=folder`, as clang and gcc have them, or a file.
+        let folder = || PathBuf::from(value).join("zeus.prof").display().to_string();
+        let value = &match name {
+            "-fprofile-generate" if a.contains('=') => {
+                let _ = std::fs::create_dir_all(value);
+                folder()
+            }
+            "-fprofile-use" | "-fprofile-instr-use" if std::path::Path::new(value).is_dir() => folder(),
+            _ => value.to_string(),
+        };
         match name {
-            "-fprofile-generate" | "-fprofile-instr-generate" => linker_options.push("--instrument".to_string()),
+            "-fprofile-generate" | "-fprofile-instr-generate" => linker_options.push(format!("--instrument={value}")),
             // The linker that finishes the work.
             "-fuse-ld" => linker_options.push(format!("--linker={value}")),
             "-fprofile-use" | "-fprofile-instr-use" => linker_options.push(format!("--profile={value}")),

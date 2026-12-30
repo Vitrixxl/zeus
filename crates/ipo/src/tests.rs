@@ -543,6 +543,14 @@ fn profile_round_trip() {
     assert_eq!((a.matched, a.stale, a.promoted), (2, 0, 1), "{}", print(&m));
     has(&show(&m, "f"), &["call i32 @t(", "icmp eq ptr"]);
     assert!(profile::Profile::read(&data[..60]).is_err());
+    // A second run, with the program elsewhere in memory: @t is where @f was. The two become one record.
+    let mut other = data.clone();
+    let mut set = |at: usize, v: u64| other[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    (set(40, 0x5000), set(56 + 16, 0x1000), set(56 + 24, 7), set(t + 16, 0x1000));
+    let sum = profile::merge(&[&data, &other, &data]).unwrap();
+    let at = |at: usize| u64::from_le_bytes(sum[at..at + 8].try_into().unwrap());
+    assert_eq!((sum.len(), at(40), at(56), at(64), at(56 + 16), at(56 + 24)), (data.len(), 0x1000, 300, 30, 0x2000, 187));
+    assert!(profile::is_profile(&sum) && profile::merge(&[&data[..60]]).is_err());
     let mut m = read(&text.replace("br label %e\n         b:", "ret i32 0\n         b:").replace("[ 1, %a ], ", ""));
     assert_eq!(profile::apply(&mut m, &p).stale, 1);
 }

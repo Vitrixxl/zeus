@@ -234,6 +234,8 @@ impl Ex {
 enum O {
     R(Reg, Size),
     V(Reg, bool),
+    /// An MMX register.
+    Mm(u8),
     St(u8),
     Seg(u8),
     /// Control (true) or debug register.
@@ -278,6 +280,8 @@ struct Asmr<'a> {
     func: bool,
     /// The address just read has a ymm index.
     wide_index: bool,
+    /// Sizes of the registers of the current instruction's address: 32 bits, 64 bits.
+    address: [bool; 2],
     /// Intel: `ymmword ptr`.
     wide_mem: bool,
     /// First reading: only where labels are.
@@ -431,6 +435,9 @@ fn register(n: &[u8]) -> Option<O> {
     if let Some(k) = num("ymm", 16) {
         return Some(O::V(Reg::xmm(k), true));
     }
+    if let Some(k) = num("mm", 8) {
+        return Some(O::Mm(k));
+    }
     if let Some(k) = num("cr", 16) {
         return Some(O::Cr(true, k));
     }
@@ -450,6 +457,7 @@ impl<'a> Asmr<'a> {
             intel,
             func: false,
             wide_index: false,
+            address: [false; 2],
             wide_mem: false,
             dry: false,
             known: Map::default(),
@@ -1289,6 +1297,15 @@ impl<'a> Asmr<'a> {
         }
         register(n).ok_or(format!("assembly: register %{} is not supported", text(n)))
     }
+    /// Whether a register of this size can be in an address, which takes note of it.
+    fn addresses(&mut self, z: Size) -> bool {
+        match z {
+            Size::D => self.address[0] = true,
+            Size::Q => self.address[1] = true,
+            _ => return false,
+        }
+        true
+    }
     fn att_operand(&mut self, p: &mut P, jump: bool) -> Res<O> {
         let star = p.eat(b'*');
         let mut seg = Seg::None;
@@ -1337,7 +1354,7 @@ impl<'a> Asmr<'a> {
         let (mut base, mut index, mut scale, mut rip) = (Reg::NONE, Reg::NONE, 1, false);
         if p.peek() == b'%' {
             match self.att_register(p)? {
-                O::R(r, Size::Q) => base = r,
+                O::R(r, z) if self.addresses(z) => base = r,
                 O::Imm(_) => rip = true,
                 _ => return Err("assembly: bad base register".into()),
             }
@@ -1345,7 +1362,7 @@ impl<'a> Asmr<'a> {
         if p.eat(b',') {
             if p.peek() == b'%' {
                 match self.att_register(p)? {
-                    O::R(r, Size::Q) => index = r,
+                    O::R(r, z) if self.addresses(z) => index = r,
                     O::V(r, y) => {
                         index = r;
                         self.wide_index |= y;
@@ -1468,7 +1485,7 @@ impl<'a> Asmr<'a> {
                 }
                 let from = p.i;
                 let reg = match register(p.word()) {
-                    Some(O::R(r, Size::Q)) => Some(r),
+                    Some(O::R(r, z)) if self.addresses(z) => Some(r),
                     Some(O::V(r, y)) => {
                         self.wide_index |= y;
                         Some(r)
@@ -1510,7 +1527,7 @@ impl<'a> Asmr<'a> {
                         && p.eat(b'*')
                     {
                         scaled = match register(p.word()) {
-                            Some(O::R(r, Size::Q)) => Some((r, k)),
+                            Some(O::R(r, z)) if self.addresses(z) => Some((r, k)),
                             Some(O::V(r, y)) => {
                                 self.wide_index |= y;
                                 Some((r, k))
@@ -1583,7 +1600,7 @@ impl<'a> Asmr<'a> {
                 _ => {
                     let jump = name.starts_with('j') || name.starts_with("call") || name.starts_with("loop") || name.starts_with("xbegin");
                     let mut ops = Vec::new();
-                    (self.wide_index, self.wide_mem) = (false, false);
+                    (self.wide_index, self.wide_mem, self.address) = (false, false, [false; 2]);
                     while !p.end() {
                         ops.push(if self.intel { self.intel_operand(p, jump)? } else { self.att_operand(p, jump)? });
                         if !p.eat(b',') {
@@ -1593,6 +1610,12 @@ impl<'a> Asmr<'a> {
                     self.done(p)?;
                     if !self.intel {
                         ops.reverse();
+                    }
+                    match self.address {
+                        [true, true] => return Err("assembly: registers of 32 and 64 bits in one address".into()),
+                        // The address is computed on 32 bits.
+                        [true, false] => self.a().raw(&[0x67]),
+                        _ => {}
                     }
                     return self.encode(&name, &ops);
                 }
@@ -1610,9 +1633,22 @@ impl<'a> Asmr<'a> {
         if r? { Ok(()) } else { Err(format!("assembly: instruction '{name}' is not supported (or not with these operands)")) }
     }
     fn encode_any(&mut self, name: &str, ops: &[O]) -> Res<bool> {
+        if ops.iter().any(|o| matches!(o, O::Mm(_))) {
+            return self.mmx(name, ops);
+        }
         // Vector names win over sized integer ones when a vector register is there.
         let vector = ops.iter().any(|o| matches!(o, O::V(..)));
+        // `movd %rax, %xmm0`: the old name of `movq` between register files.
+        let name = match name {
+            "movd" if vector && ops.iter().any(|o| matches!(o, O::R(_, Size::Q))) => "movq",
+            "vmovd" if vector && ops.iter().any(|o| matches!(o, O::R(_, Size::Q))) => "vmovq",
+            n => n,
+        };
         if vector && self.vector(name, ops, None)? {
+            return Ok(true);
+        }
+        if name == "femms" && ops.is_empty() {
+            self.a().raw(&[0x0f, 0x0e]);
             return Ok(true);
         }
         if self.integer(name, ops, None)? || self.x87(name, ops)? {
@@ -2331,6 +2367,114 @@ impl<'a> Asmr<'a> {
             _ => {}
         }
         Ok(false)
+    }
+
+    /// Instructions of the MMX registers: those of SSE2 without their 0x66 prefix, on half the bytes. Only older hand-written code has some.
+    fn mmx(&mut self, name: &str, ops: &[O]) -> Res<bool> {
+        // (name, opcode after 0f): register, register or memory.
+        const PLAIN: &[(&str, u8)] = &[
+            ("punpcklbw", 0x60), ("punpcklwd", 0x61), ("punpckldq", 0x62), ("packsswb", 0x63), ("pcmpgtb", 0x64), ("pcmpgtw", 0x65),
+            ("pcmpgtd", 0x66), ("packuswb", 0x67), ("punpckhbw", 0x68), ("punpckhwd", 0x69), ("punpckhdq", 0x6a), ("packssdw", 0x6b),
+            ("movq", 0x6f), ("pcmpeqb", 0x74), ("pcmpeqw", 0x75), ("pcmpeqd", 0x76), ("psrlw", 0xd1), ("psrld", 0xd2), ("psrlq", 0xd3),
+            ("paddq", 0xd4), ("pmullw", 0xd5), ("psubusb", 0xd8), ("psubusw", 0xd9), ("pminub", 0xda), ("pand", 0xdb), ("paddusb", 0xdc),
+            ("paddusw", 0xdd), ("pmaxub", 0xde), ("pandn", 0xdf), ("pavgb", 0xe0), ("psraw", 0xe1), ("psrad", 0xe2), ("pavgw", 0xe3),
+            ("pmulhuw", 0xe4), ("pmulhw", 0xe5), ("psubsb", 0xe8), ("psubsw", 0xe9), ("pminsw", 0xea), ("por", 0xeb), ("paddsb", 0xec),
+            ("paddsw", 0xed), ("pmaxsw", 0xee), ("pxor", 0xef), ("psllw", 0xf1), ("pslld", 0xf2), ("psllq", 0xf3), ("pmuludq", 0xf4),
+            ("pmaddwd", 0xf5), ("psadbw", 0xf6), ("psubb", 0xf8), ("psubw", 0xf9), ("psubd", 0xfa), ("psubq", 0xfb), ("paddb", 0xfc),
+            ("paddw", 0xfd), ("paddd", 0xfe),
+        ];
+        // The same after 0f 38.
+        const SSSE3: &[(&str, u8)] = &[
+            ("pshufb", 0x00), ("phaddw", 0x01), ("phaddd", 0x02), ("phaddsw", 0x03), ("pmaddubsw", 0x04), ("phsubw", 0x05), ("phsubd", 0x06),
+            ("phsubsw", 0x07), ("psignb", 0x08), ("psignw", 0x09), ("psignd", 0x0a), ("pmulhrsw", 0x0b), ("pabsb", 0x1c), ("pabsw", 0x1d),
+            ("pabsd", 0x1e),
+        ];
+        // 3DNow!: 0f 0f, and the operation in the last byte.
+        const NOW: &[(&str, u8)] = &[
+            ("pi2fw", 0x0c), ("pi2fd", 0x0d), ("pf2iw", 0x1c), ("pf2id", 0x1d), ("pfnacc", 0x8a), ("pfpnacc", 0x8e), ("pfcmpge", 0x90),
+            ("pfmin", 0x94), ("pfrcp", 0x96), ("pfrsqrt", 0x97), ("pfsub", 0x9a), ("pfadd", 0x9e), ("pfcmpgt", 0xa0), ("pfmax", 0xa4),
+            ("pfrcpit1", 0xa6), ("pfrsqit1", 0xa7), ("pfsubr", 0xaa), ("pfacc", 0xae), ("pfcmpeq", 0xb0), ("pfmul", 0xb4), ("pfrcpit2", 0xb6),
+            ("pmulhrw", 0xb7), ("pswapd", 0xbb), ("pavgusb", 0xbf),
+        ];
+        let find = |t: &[(&str, u8)]| t.iter().find(|x| x.0 == name).map(|x| x.1);
+        let rm = |o: &O| match o {
+            O::Mm(k) => Some(Rm::R(Reg(*k))),
+            O::M(m, _) => Some(Rm::M(*m)),
+            _ => None,
+        };
+        let byte = |o: &O| if let O::Imm(e) = o { e.constant().map(|v| v as u8) } else { None };
+        // (opcode, 64 bits, register field, the other operand, last byte)
+        let (o, w, reg, rm, tail) = match (name, ops) {
+            // Between register files. The assembler also takes `movd` for 64 bits.
+            ("movd" | "movq", [O::Mm(d), O::R(s, z)]) => (opc(0, 1, 0x6e), *z == Size::Q, *d, Rm::R(*s), None),
+            ("movd" | "movq", [O::R(d, z), O::Mm(s)]) => (opc(0, 1, 0x7e), *z == Size::Q, *s, Rm::R(*d), None),
+            ("movd", [O::Mm(d), O::M(m, _)]) => (opc(0, 1, 0x6e), false, *d, Rm::M(*m), None),
+            ("movd", [O::M(m, _), O::Mm(s)]) => (opc(0, 1, 0x7e), false, *s, Rm::M(*m), None),
+            ("movq", [O::M(m, _), O::Mm(s)]) => (opc(0, 1, 0x7f), false, *s, Rm::M(*m), None),
+            ("movntq", [O::M(m, _), O::Mm(s)]) => (opc(0, 1, 0xe7), false, *s, Rm::M(*m), None),
+            ("movq2dq", [O::V(d, _), O::Mm(s)]) => (opc(0xf3, 1, 0xd6), false, d.0, Rm::R(Reg(*s)), None),
+            ("movdq2q", [O::Mm(d), O::V(s, _)]) => (opc(0xf2, 1, 0xd6), false, *d, Rm::R(*s), None),
+            ("cvtpi2ps" | "cvtpi2pd", [O::V(d, _), O::Mm(s)]) => (opc(if name.ends_with('d') { 0x66 } else { 0 }, 1, 0x2a), false, d.0, Rm::R(Reg(*s)), None),
+            ("cvtps2pi" | "cvttps2pi" | "cvtpd2pi" | "cvttpd2pi", [O::Mm(d), s]) => {
+                let s = match s {
+                    O::V(r, _) => Rm::R(*r),
+                    O::M(m, _) => Rm::M(*m),
+                    _ => return Ok(false),
+                };
+                let op = if name.starts_with("cvtt") { 0x2c } else { 0x2d };
+                (opc(if name.contains("pd") { 0x66 } else { 0 }, 1, op), false, *d, s, None)
+            }
+            ("pmovmskb", [O::R(d, _), O::Mm(s)]) => (opc(0, 1, 0xd7), false, d.0, Rm::R(Reg(*s)), None),
+            ("maskmovq", [O::Mm(d), O::Mm(s)]) => (opc(0, 1, 0xf7), false, *d, Rm::R(Reg(*s)), None),
+            ("pinsrw", [O::Mm(d), s, i]) => {
+                let s = match s {
+                    O::R(r, _) => Rm::R(*r),
+                    O::M(m, _) => Rm::M(*m),
+                    _ => return Ok(false),
+                };
+                (opc(0, 1, 0xc4), false, *d, s, byte(i))
+            }
+            ("pextrw", [O::R(d, _), O::Mm(s), i]) => (opc(0, 1, 0xc5), false, d.0, Rm::R(Reg(*s)), byte(i)),
+            ("pshufw" | "palignr", [O::Mm(d), s, i]) => {
+                let Some(s) = rm(s) else { return Ok(false) };
+                (if name == "pshufw" { opc(0, 1, 0x70) } else { opc(0, 3, 0x0f) }, false, *d, s, byte(i))
+            }
+            // Shifts by a number.
+            (_, [O::Mm(d), O::Imm(_)]) => {
+                let (op, n) = match name {
+                    "psrlw" => (0x71, 2),
+                    "psraw" => (0x71, 4),
+                    "psllw" => (0x71, 6),
+                    "psrld" => (0x72, 2),
+                    "psrad" => (0x72, 4),
+                    "pslld" => (0x72, 6),
+                    "psrlq" => (0x73, 2),
+                    "psllq" => (0x73, 6),
+                    _ => return Ok(false),
+                };
+                (opc(0, 1, op), false, n, Rm::R(Reg(*d)), byte(&ops[1]))
+            }
+            (_, [O::Mm(d), s]) => {
+                let (o, last) = match (find(PLAIN), find(SSSE3), find(NOW)) {
+                    (Some(op), ..) => (opc(0, 1, op), None),
+                    (_, Some(op), _) => (opc(0, 2, op), None),
+                    (.., Some(op)) => (opc(0, 1, 0x0f), Some(op)),
+                    _ => return Ok(false),
+                };
+                let Some(s) = rm(s) else { return Ok(false) };
+                (o, false, *d, s, last)
+            }
+            _ => return Ok(false),
+        };
+        // A number was wanted, and is not one.
+        if tail.is_none() && ops.iter().any(|o| matches!(o, O::Imm(_))) {
+            return Err("assembly: constant expected".into());
+        }
+        self.a().enc(o, w, false, reg, rm, tail.is_some() as u8);
+        if let Some(b) = tail {
+            self.a().u8(b);
+        }
+        Ok(true)
     }
 
     /// Vector instructions, from the table: the row whose operands fit.

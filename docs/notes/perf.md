@@ -298,3 +298,7 @@ zstd: level 3 1.03, level 16 1.15, decompression 1.11.
 **Keys compared in trees** (awfy-cd, C++'s and Rust's `cmp`): what compares gives -1, 0 or 1 and its caller reads the sign. `Cx::into_select` does the operation with a constant on the two arms, `!(x == y)`
 joins with other tests (`test_of`): six instructions less at each level of a search. **`for _ in 0..n` of Rust**: a boolean that went through a number (`trunc (zext b ^ 1)`), and a choice the branch of the
 loop has settled (`known_on_edge`): the loop is a `memset` now. A load moved out of a loop next to the same one: the phi between them no longer looks like a first turn to peel (`licm.rs::earlier`).
+
+**Rust's checks** (03:45; rs-lz4 0.93 to 1.02): `x < x + k` is a comparison with a constant; not 0 then not 1 is more than 1 (`learn_cmp`); what a branch has settled is a number on its edge
+(`Cx::settled`): together they make `copy` small enough to go in line, and the position in the output, a field of a local, lives in a register. `x * x + 0` is `x * x`.
+Tried: no copy of a loop without its counted tests when it goes on only while two bytes are equal (`fork.rs`): rs-lz4 +0.6 %, ss-spirit -2.1 %. Left.

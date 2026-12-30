@@ -436,6 +436,8 @@ pub fn not_neg_zero(f: &Func, v: Val) -> bool {
     let i = f.inst(v);
     match i.op {
         Op::UiToFp | Op::SiToFp => true,
+        // A square.
+        Op::FMul => i.a == i.b,
         Op::FAdd => i.flags.has(Fl::NSZ) || fold::as_f64(f, i.vb()).is_some_and(|c| c.to_bits() != 1 << 63),
         Op::Intrin => Intrinsic::from(i.sub) == Intrinsic::Fabs,
         _ => fold::as_f64(f, v).is_some_and(|c| c.to_bits() != 1 << 63),

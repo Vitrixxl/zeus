@@ -1,5 +1,5 @@
 //! Comparisons of integers and pointers.
-use super::int::as_add_const;
+use super::int::{as_add_const, with_const};
 use super::*;
 use crate::simplify::{as_intrin, as_neg, as_not, icmp as known_cmp, is_const, is_num};
 
@@ -48,6 +48,27 @@ impl Cx<'_> {
         }
         if is_const(self.f, b) {
             return None;
+        }
+        // x < x + k says if the sum went past the end: x < -k, or for signed numbers x < min - k.
+        if !eq && vt.is_int() {
+            for (x, y, p) in [(a, b, p), (b, a, p.swapped())] {
+                if let Some((v, k)) = with_const(self.f, y, Op::Add)
+                    && v == x
+                    && k != 0
+                {
+                    let w = vt.bits();
+                    let from = if p.is_signed() { 1 << (w - 1) } else { 0u128 };
+                    let n = self.int(vt, from.wrapping_sub(k) & fold::mask(w));
+                    let less = matches!(p, IPred::Ult | IPred::Ule | IPred::Slt | IPred::Sle);
+                    let q = match (p.is_signed(), less) {
+                        (false, true) => IPred::Ult,
+                        (false, false) => IPred::Uge,
+                        (true, true) => IPred::Slt,
+                        (true, false) => IPred::Sge,
+                    };
+                    return self.cmp(q, x, n);
+                }
+            }
         }
         // Equal but for the order: known bits may settle signedness.
         if p.is_signed() && bits::width(vt).is_some() {
@@ -845,6 +866,11 @@ impl Cx<'_> {
             if c == min && k == 0 {
                 let z = self.f.zero(vt);
                 return self.cmp(if p == IPred::Eq { IPred::Sge } else { IPred::Slt }, v, z);
+            }
+            // High bits all ones: x >= 11110000.
+            if k == c && c != 0 && c.wrapping_neg() & m == 1 << c.trailing_zeros() {
+                let n = self.int(vt, c);
+                return self.cmp(if p == IPred::Eq { IPred::Uge } else { IPred::Ult }, v, n);
             }
             // High bits all zero: x < 2^n.
             if k == 0 && c != 0 && c.wrapping_neg() & m == 1 << c.trailing_zeros() {

@@ -515,6 +515,22 @@ impl<'a> Cx<'a> {
                 {
                     self.learn_range(i.va(), Bits::mask(0, m, w), scope, depth + 1);
                 }
+                // An end of what is known already: not 0, then not 1.
+                let (x, t, sk) = (self.bits(a), Bits::top(w), sext(k, w));
+                let mut r = t;
+                if x.lo == k && x.lo < x.hi {
+                    r.lo = k + 1;
+                } else if x.hi == k && x.lo < x.hi {
+                    r.hi = k - 1;
+                }
+                if x.slo == sk && x.slo < x.shi {
+                    r.slo = sk + 1;
+                } else if x.shi == sk && x.slo < x.shi {
+                    r.shi = sk - 1;
+                }
+                if r != t {
+                    return self.learn_range(a, r.tidy(w), scope, depth);
+                }
             }
             return self.learn_range(a, Bits::from_cmp(p, k, w), scope, depth);
         }
