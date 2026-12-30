@@ -1804,6 +1804,15 @@ impl<'a> Asmr<'a> {
                         "monitor" => &[0x0f, 0x01, 0xc8],
                         "mwait" => &[0x0f, 0x01, 0xc9],
                         "serialize" => &[0x0f, 0x01, 0xe8],
+                        "monitorx" => &[0x0f, 0x01, 0xfa],
+                        "mwaitx" => &[0x0f, 0x01, 0xfb],
+                        "clzero" => &[0x0f, 0x01, 0xfc],
+                        "rdpru" => &[0x0f, 0x01, 0xfd],
+                        "rdpkru" => &[0x0f, 0x01, 0xee],
+                        "wrpkru" => &[0x0f, 0x01, 0xef],
+                        "wbnoinvd" => &[0xf3, 0x0f, 0x09],
+                        "xsusldtrk" => &[0xf2, 0x0f, 0x01, 0xe8],
+                        "xresldtrk" => &[0xf2, 0x0f, 0x01, 0xe9],
                         "vmcall" => &[0x0f, 0x01, 0xc1],
                         "vmmcall" => &[0x0f, 0x01, 0xd9],
                         "xlatb" | "xlat" => &[0xd7],
@@ -2107,6 +2116,13 @@ impl<'a> Asmr<'a> {
                     _ => return Err("assembly: call to a number".into()),
                 }
             }
+            // Where to go if the transaction fails.
+            ("xbegin", [O::To(e)]) => {
+                let r = e.plus.clone().filter(|_| e.minus.is_none()).ok_or("assembly: xbegin to a number")?;
+                let t = self.target(&r);
+                self.a().raw(&[0xc7, 0xf8]);
+                self.a().reloc(RelKind::Plt32, t, e.off - 4);
+            }
             ("jmp", [o]) if rm(o).is_some() => self.a().jmp_rm(rm(o).unwrap()),
             ("call", [o]) if rm(o).is_some() => self.a().call_rm(rm(o).unwrap()),
             ("jrcxz" | "loop" | "loope" | "loopne" | "jecxz", [O::To(e)]) => {
@@ -2180,6 +2196,13 @@ impl<'a> Asmr<'a> {
                 };
                 self.a().enc(opc(0xf3, 1, 0xae), *sz == Size::Q, false, n, Rm::R(*r), 0);
             }
+            // Waiting for a write: an address, or how deep to sleep.
+            ("umonitor", [O::R(r, Size::Q)]) => self.a().enc(opc(0xf3, 1, 0xae), false, false, 6, Rm::R(*r), 0),
+            ("umwait", [O::R(r, Size::D)]) => self.a().enc(opc(0xf2, 1, 0xae), false, false, 6, Rm::R(*r), 0),
+            ("tpause", [O::R(r, Size::D)]) => self.a().enc(opc(0x66, 1, 0xae), false, false, 6, Rm::R(*r), 0),
+            ("ptwrite", [O::R(r, sz)]) => self.a().enc(opc(0xf3, 1, 0xae), *sz == Size::Q, false, 4, Rm::R(*r), 0),
+            ("movdiri", [O::M(m, _), O::R(r, sz)]) => self.a().enc(opc(0, 2, 0xf9), *sz == Size::Q, false, r.0, Rm::M(*m), 0),
+            ("movdir64b", [O::R(r, Size::Q), O::M(m, _)]) => self.a().enc(opc(0x66, 2, 0xf8), false, false, r.0, Rm::M(*m), 0),
             ("rdpid", [O::R(r, _)]) => self.a().enc(opc(0xf3, 1, 0xc7), false, false, 7, Rm::R(*r), 0),
             ("mov_cr", _) => return Ok(false),
             (_, [O::M(m, _)]) => {
@@ -2485,6 +2508,19 @@ impl<'a> Asmr<'a> {
             }
             m
         });
+        // The one instruction whose AVX form has a bit (W) that the other has not.
+        if let ("vgf2p8affineqb" | "vgf2p8affineinvqb", [O::V(d, y), O::V(a, _), b, O::Imm(e)]) = (name, ops) {
+            let b = match b {
+                O::V(r, _) => Rm::R(*r),
+                O::M(m, _) => Rm::M(*m),
+                _ => return Ok(false),
+            };
+            let k = e.constant().ok_or("assembly: constant expected")?;
+            let op = if name == "vgf2p8affineqb" { 0xce } else { 0xcf };
+            self.a().enc_vex(opc(0x66, 3, op), true, *y, d.0, a.0, b, 1);
+            self.a().u8(k as u8);
+            return Ok(true);
+        }
         let mut name = name;
         // cmpltps and the like: the predicate is in the name.
         const PREDS: [&str; 8] = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"];

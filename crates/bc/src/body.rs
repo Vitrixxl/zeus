@@ -1236,6 +1236,7 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
             Some(Item::Global(Global::Intrinsic(n))) => {
                 let (kind, name) = &sh.intrinsics[n as usize];
                 match kind {
+                    Some(IntrinKind::Asm(k)) => asm = Some(zeus_ir::asm_intrinsics::asm(*k)),
                     Some(k) => intrinsic = Some((*k, name)),
                     None => return bad(format!("the intrinsic {name} is not supported")),
                 }
@@ -1278,6 +1279,8 @@ impl<'s, 'a, 'i> Worker<'s, 'a, 'i> {
                     scopes = self.scopes(self.next.wrapping_sub(x as u32), true)?;
                 } else if matches!(intrinsic, Some((IntrinKind::Register, _))) {
                     scopes = self.register(self.next.wrapping_sub(x as u32))?;
+                } else if matches!(intrinsic, Some((IntrinKind::Strict(_), _))) {
+                    scopes |= self.strict_text(self.next.wrapping_sub(x as u32));
                 } else if intrinsic.is_none() {
                     return bad("metadata given to a function is not supported");
                 }

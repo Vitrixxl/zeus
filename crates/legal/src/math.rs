@@ -113,6 +113,8 @@ impl Lg<'_> {
             ReduceAnd | ReduceOr | ReduceXor | ReduceAdd | ReduceMul | ReduceSMin | ReduceSMax | ReduceUMin | ReduceUMax | ReduceFAdd
             | ReduceFMul | ReduceFMin | ReduceFMax | ReduceFMinimum | ReduceFMaximum => return self.reduce(v, which, &args),
             MaskedLoad | MaskedStore | MaskedGather | MaskedScatter => return self.masked(v, which, &args),
+            X86Sha256rnds2 => return self.strings(v, which, &args),
+            _ if crate::strings::kind(which).is_some() => return self.strings(v, which, &args),
             _ => {}
         }
         if is_overflow(which) {
@@ -174,7 +176,7 @@ impl Lg<'_> {
         }
         let float = std && (e == Ty::F32 || e == Ty::F64);
         if (float || std && e == Ty::F16) && i.ty == t {
-            let whole = is_rounding(which) || is_minmax(which) || matches!(which, Fabs | Sqrt | Copysign | Round | FMulAdd | Canonicalize) || which == Fma && self.c.fma;
+            let whole = is_rounding(which) || is_minmax(which) || matches!(which, Fabs | Sqrt | Copysign | Round | FMulAdd | Canonicalize | FpBarrier) || which == Fma && self.c.fma;
             if whole {
                 if !float && matches!(which, Fabs | Copysign) {
                     return self.each_lane(v, args, |l, a| l.scalar_intrinsic(v, which, e, e, a, i.flags));
@@ -273,6 +275,7 @@ impl Lg<'_> {
         match i {
             Sqrt if from != Ty::F128 => return Ok(vec![self.intrin(Sqrt, ty, &x)]),
             FMulAdd | Canonicalize => return Ok(vec![self.float_op(i, &x, fl)?]),
+            FpBarrier => return Ok(vec![self.intrin(FpBarrier, ty, &x)]),
             Fma if native && self.c.fma => return Ok(vec![self.intrin(Fma, ty, &x)]),
             Round if native => return Ok(vec![self.float_op(i, &x, fl)?]),
             _ if native && is_rounding(i) || is_minmax(i) => return Ok(vec![self.float_op(i, &x, fl)?]),
@@ -408,7 +411,7 @@ impl Lg<'_> {
         let e = ty.scalar();
         let native = e == Ty::F32 || e == Ty::F64;
         Ok(match i {
-            Fabs | Sqrt | Copysign | Fma => self.intrin(i, ty, a),
+            Fabs | Sqrt | Copysign | Fma | FpBarrier => self.intrin(i, ty, a),
             Canonicalize => {
                 let one = self.number(ty, 1.0);
                 self.fop_any(Op::FMul, a[0], one, fl)?

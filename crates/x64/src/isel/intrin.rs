@@ -410,7 +410,7 @@ impl Isel<'_> {
                 return self.vec_intrinsic(v, k);
             }
             X86Rcpss | X86Rsqrtss => return self.vec_intrinsic(v, k),
-            Canonicalize => return self.renamed(v, args[0]),
+            Canonicalize | FpBarrier => return self.renamed(v, args[0]),
             GetRounding => return Err("x64: llvm.get.rounding".into()),
             _ => return self.libcall(v, k),
         }

@@ -251,6 +251,10 @@ impl Worker<'_, '_, '_> {
     }
 
     /// !{!"rsp"}: see [`zeus_ir::lower::register`].
+    /// See `lower::strict_text`.
+    pub fn strict_text(&self, text: u32) -> u64 {
+        zeus_ir::lower::strict_text(self.string(text + 1))
+    }
     pub fn register(&mut self, node: u32) -> R<u64> {
         Ok(self.operands(node)?.first().map_or(0, |&name| zeus_ir::lower::register(self.string(name))))
     }

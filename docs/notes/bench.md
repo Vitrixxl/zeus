@@ -149,3 +149,7 @@ Two builds that share one `CARGO_TARGET_DIR` can take each other's binary: one d
 
 **Random programs, objects** (`irgen.rs::relay`, 2026-12-30, 04:00): objects of 4 to 48 bytes copied from variable to variable, by memcpy or in pieces, through pointers that come out of calls or of memory,
 some variables dying on the way. The bug of `opt_lifetime_through_unknown_pointer.ll`, there for weeks, shows in 90 seconds with it.
+
+**Intel's intrinsics** (`bench/fuzz/intrinsics.py`, 2026-12-30, 04:35): the 1,010 functions of `immintrin.h` up to AVX2, SHA and AES included, one by one (`each`), then random chains of 20 to 160 of them
+(`chains N`), against clang -O0; `--sse` without AVX; `reduce` shortens a wrong one. Results that are not numbers are replaced by 7: which bits they have is nobody's promise. State: none refused, none wrong,
+3,000 chains right. The first run had 30 refused (rounding, dot products, string comparisons, half floats, SHA).

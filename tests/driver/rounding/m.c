@@ -2,8 +2,15 @@
 #include <math.h>
 #include <stdio.h>
 #pragma STDC FENV_ACCESS ON
-__attribute__((noinline)) double dv(double a, double b) { return a / b; }
-int main(void) {
-  fesetround(FE_UPWARD); double u = dv(1, 3); fesetround(FE_DOWNWARD); double d = dv(1, 3); fesetround(FE_TONEAREST);
-  feclearexcept(FE_ALL_EXCEPT); volatile double z = dv(1, 0); printf("%d %d %d\n", u > d, fetestexcept(FE_DIVBYZERO) != 0, isinf(z)); return 0;
-}
+#define N __attribute__((noinline))
+N double add(double a, double b) { return a + b; } N double dv(double a, double b) { return a / b; } N float mulf(float a, float b) { return a * b; } N int toi(double a) { return (int)a; } N unsigned long tou(double a) { return (unsigned long)a; } N long tol(float a) { return (long)a; }
+N double froml(long a) { return (double)a; } N double fromu(unsigned long a) { return (double)a; } N float narrow(double a) { return (float)a; } N double wide(float a) { return a; } N int lt(double a, double b) { return a < b; } N int eq(double a, double b) { return a == b; } N int ltf(float a, float b) { return a >= b; }
+N long double addl(long double a, long double b) { return a + b * a; } N int ltl(long double a, long double b) { return a < b; } N double sq(double a) { return sqrt(a); } N double fm(double a, double b, double c) { return fma(a, b, c); } N double ri(double a) { return rint(a); } N double fl(double a) { return floor(a) + ceil(a) + trunc(a); }
+N void unused(double a, double b) { volatile double z; double r = a / b; (void)r; z = a; } N double cond(int c, double a, double b) { return c ? a / b : a; } N double loop(const double *p, int n) { double s = 0; for (int i = 0; i < n; i++) s += p[i] * 0.1; return s; } N double cst(void) { return 1.0 / 3.0; } N double twice(double a, double b) { double x = a / b; fesetround(FE_UPWARD); double y = a / b; fesetround(FE_TONEAREST); return y - x; }
+typedef double v4 __attribute__((vector_size(32))); N v4 vadd(v4 a, v4 b) { return a + b / b; }
+static const char *flags(void) { static char b[8]; int e = fetestexcept(FE_ALL_EXCEPT), n = 0; if (e & FE_INVALID) b[n++] = 'I'; if (e & FE_DIVBYZERO) b[n++] = 'Z'; if (e & FE_OVERFLOW) b[n++] = 'O'; if (e & FE_UNDERFLOW) b[n++] = 'U'; if (e & FE_INEXACT) b[n++] = 'X'; b[n] = 0; feclearexcept(FE_ALL_EXCEPT); return b; }
+#define T(e, f) do { feclearexcept(FE_ALL_EXCEPT); double r_ = (double)(e); const char *g = flags(); printf(#e " = " f " [%s]\n", r_, g); } while (0)
+int main(void) { volatile double nan_ = NAN, big = 1e308, z = 0, tiny = 1e-308; double p[9]; for (int i = 0; i < 9; i++) p[i] = i + 0.5;
+  int modes[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}; for (int m = 0; m < 4; m++) { fesetround(modes[m]); printf("mode %d\n", m); T(add(0.1, 0.2), "%a"); T(dv(1, 3), "%a"); T(dv(-1, 3), "%a"); T(mulf(0.1f, 0.3f), "%a"); T(narrow(0.1), "%a"); T(froml((1L << 60) + 1), "%a"); T(fromu(~0UL), "%a"); T(ri(2.5), "%a"); T(ri(-0.3), "%a"); T(cst(), "%a"); T(loop(p, 9), "%a"); T(sq(2), "%a"); T(fm(0.1, 0.3, 0.7), "%a"); T(addl(0.1L, 0.3L), "%a"); }
+  fesetround(FE_TONEAREST); T(add(1, 2), "%g"); T(add(big, big), "%g"); T(dv(1, z), "%g"); T(dv(z, z), "%g"); T(dv(tiny, 1e10), "%g"); T(toi(1.5), "%g"); T(toi(3), "%g"); T(toi(1e20), "%g"); T(toi(nan_), "%g"); T(tou(3), "%g"); T(tou(1.8e19), "%g"); T(tou(5.5), "%g"); T(tol(1e30f), "%g"); T(froml(5), "%g"); T(fromu(5), "%g"); T(wide(0.5f), "%g");
+  T(lt(1, 2), "%g"); T(lt(nan_, 1), "%g"); T(eq(nan_, 1), "%g"); T(eq(1, 1), "%g"); T(ltf(NAN, 1), "%g"); T(ltf(2, 1), "%g"); T(ltl(nan_, 1), "%g"); T(ltl(0, 1), "%g"); T(sq(-1), "%g"); T(fl(1.5), "%g"); T(fl(2), "%g"); T((unused(1, z), 0), "%g"); T(cond(0, 1, z), "%g"); T(cond(1, 1, z), "%g"); T(twice(1, 3), "%a"); T(twice(1, 2), "%a"); v4 a = {1, 2, 3, 4}, b = {1, z, 3, 7}; T(vadd(a, b)[2], "%g"); return 0; }

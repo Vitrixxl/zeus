@@ -126,8 +126,10 @@ pub fn other(r: Rt) -> usize {
 
 /// Signatures that carry no function: inline assembly made here.
 pub const ASM_CMPXCHG16B: usize = MATH.len() * 4 + RT.len();
+/// `strings.rs`: results and arguments in the order of its `SIGS`.
+pub const ASM_STRINGS: usize = ASM_CMPXCHG16B + 1;
 /// The flag of `newer.rs`, when the program has one.
-pub const V2_FLAG: usize = ASM_CMPXCHG16B + 1;
+pub const V2_FLAG: usize = ASM_STRINGS + crate::strings::SIGS;
 
 fn sig_of(ctx: &mut Ctx, desc: &str, float: Ty) -> SigId {
     let ty = |c: u8| match c {
@@ -192,6 +194,10 @@ fn runtime(ctx: &mut Ctx) {
     let params = [Ty::PTR, Ty::I64, Ty::I64, Ty::I64, Ty::I64].into();
     let sig = ctx.sig(Sig { ret, params, ..Default::default() });
     ctx.runtime.push((Sym(u32::MAX), sig));
+    for (ret, params) in crate::strings::sigs() {
+        let sig = ctx.sig(Sig { ret, params: params.into(), ..Default::default() });
+        ctx.runtime.push((Sym(u32::MAX), sig));
+    }
     // Result types of the intrinsics that legal makes.
     ctx.types.strukt(&[Ty::I64, Ty::I64], false);
     ctx.types.strukt(&[Ty::I8, Ty::I64], false);

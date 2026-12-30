@@ -3,7 +3,7 @@
 //!
 //! `-c` writes bitcode under the name of an object, for the whole program to be optimized at the link. `-fno-lto` writes a real object
 //! instead, compiled by Zeus on its own: for `nm`, `objcopy`, `ld -r`, or a link by somebody else.
-use crate::{link, pipeline};
+use crate::{link, note, pipeline};
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -135,7 +135,11 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
                 let _ = std::fs::create_dir_all(value);
                 folder()
             }
-            "-fprofile-use" | "-fprofile-instr-use" if std::path::Path::new(value).is_dir() => folder(),
+            "-fprofile-use" | "-fprofile-instr-use" => {
+                let file = if std::path::Path::new(value).is_dir() { PathBuf::from(folder()) } else { value.into() };
+                // Whole: the link may run elsewhere.
+                std::path::absolute(&file).unwrap_or(file).display().to_string()
+            }
             _ => value.to_string(),
         };
         match name {
@@ -192,14 +196,25 @@ pub fn run(given: Vec<String>, cpp: bool) -> Result<i32, String> {
     let _ = std::fs::remove_dir_all(&dir);
     let code = status?.code().unwrap_or(1);
     let alone = args.iter().rev().find(|a| a.starts_with("-flto") || *a == "-fno-lto").is_some_and(|a| a == "-fno-lto");
-    if code == 0 && alone && has("-c") && !has("-emit-llvm") {
+    let notes: Vec<String> = linker_options.iter().filter(|o| o.starts_with("--profile=")).cloned().collect();
+    if code == 0 && has("-c") && !has("-emit-llvm") && (alone || !notes.is_empty()) {
         let outputs = match output {
             Some(o) => vec![o],
             None => sources.iter().map(|s| PathBuf::from(s.file_name().unwrap_or_default()).with_extension("o")).collect(),
         };
         let number = level.map(|l| if l == "0" { 0 } else { l.parse().unwrap_or(2).min(3) });
         let cpu = args.iter().rev().find_map(|a| a.strip_prefix("-march=")).map(String::from);
-        to_objects(&outputs, &pipeline::Options { level: number.unwrap_or(0), cpu, ..Default::default() })?;
+        if alone {
+            to_objects(&outputs, &pipeline::Options { level: number.unwrap_or(0), cpu, extra: notes, ..Default::default() })?;
+        } else {
+            for path in outputs {
+                let error = |e: std::io::Error| format!("{}: {e}", path.display());
+                let data = std::fs::read(&path).map_err(error)?;
+                if pipeline::is_bitcode(&data) {
+                    std::fs::write(&path, note::add(&data, &notes)).map_err(error)?;
+                }
+            }
+        }
     }
     Ok(code)
 }

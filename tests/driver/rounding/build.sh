@@ -1,1 +1,1 @@
-$CC $F -frounding-math m.c -o prog -lm
+$CC $F -w -frounding-math -ffp-exception-behavior=strict m.c -o prog -lm

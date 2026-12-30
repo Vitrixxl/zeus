@@ -264,6 +264,10 @@ impl Isel<'_> {
                         });
                         to(self);
                     }
+                    Intrinsic::FpBarrier => {
+                        self.x87_push(args[0])?;
+                        to(self);
+                    }
                     Intrinsic::FMulAdd => {
                         self.x87_push(args[0])?;
                         self.x87_push(args[1])?;

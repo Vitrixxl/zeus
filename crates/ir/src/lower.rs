@@ -683,6 +683,10 @@ pub enum IntrinKind {
     Modf,
     /// A register by its name, read or written: what the metadata says comes as `mask`, see [`register`].
     Register,
+    /// `llvm.experimental.constrained.*`: code that sets the rounding mode or looks at the exceptions raised.
+    Strict(Strict),
+    /// To read as inline assembly: [`crate::asm_intrinsics`].
+    Asm(u16),
     /// An x86 instruction that ordinary operations describe.
     X86(X86),
 }
@@ -736,12 +740,52 @@ pub fn intrinsic_kind(name: &[u8]) -> Option<IntrinKind> {
         Modf
     } else if is("llvm.read_register") || is("llvm.read_volatile_register") || is("llvm.write_register") {
         Register
+    } else if let Some(n) = name.strip_prefix(b"llvm.experimental.constrained.") {
+        let n = n.split(|&c| c == b'.').next().unwrap_or_default();
+        Strict(match n {
+            b"fadd" => self::Strict::Op(Op::FAdd),
+            b"fsub" => self::Strict::Op(Op::FSub),
+            b"fmul" => self::Strict::Op(Op::FMul),
+            b"fdiv" => self::Strict::Op(Op::FDiv),
+            b"frem" => self::Strict::Op(Op::FRem),
+            b"fptosi" => self::Strict::Op(Op::FpToSi),
+            b"fptoui" => self::Strict::Op(Op::FpToUi),
+            b"sitofp" => self::Strict::Op(Op::SiToFp),
+            b"uitofp" => self::Strict::Op(Op::UiToFp),
+            b"fptrunc" => self::Strict::Op(Op::FpTrunc),
+            b"fpext" => self::Strict::Op(Op::FpExt),
+            b"fcmp" => self::Strict::Compare { signals: false },
+            b"fcmps" => self::Strict::Compare { signals: true },
+            _ => self::Strict::Known(Intrinsic::find(&[b"llvm.", n].concat())?),
+        })
     } else if let Some(k) = name.strip_prefix(b"llvm.x86.").and_then(|n| x86::kind(std::str::from_utf8(n).ok()?)) {
         X86(k)
+    } else if let Some(n) = Intrinsic::find(name) {
+        Known(n)
     } else {
-        Known(Intrinsic::find(name)?)
+        IntrinKind::Asm(crate::asm_intrinsics::find(name)?)
     })
 }
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Strict {
+    Op(Op),
+    /// `signals`: also raises "invalid" for a quiet NaN, as `<` does in C.
+    Compare { signals: bool },
+    Known(Intrinsic),
+}
+
+/// What a text given to `llvm.experimental.constrained.*` says, to be combined with the others of the call: the predicate of a comparison plus one, or
+/// [`WATCHED`] when the rounding mode may be another than the usual one, or when somebody looks at what is raised.
+pub fn strict_text(name: &[u8]) -> u64 {
+    const NAMES: [&[u8]; 16] =
+        [b"false", b"oeq", b"ogt", b"oge", b"olt", b"ole", b"one", b"ord", b"uno", b"ueq", b"ugt", b"uge", b"ult", b"ule", b"une", b"true"];
+    match name {
+        b"round.tonearest" | b"fpexcept.ignore" => 0,
+        _ => NAMES.iter().position(|n| *n == name).map_or(WATCHED, |i| i as u64 + 1),
+    }
+}
+pub const WATCHED: u64 = 1 << 8;
 
 /// The registers that `register long sp asm("rsp")` can name: only those that the code generator does not use for anything else.
 pub fn register(name: &[u8]) -> u64 {
@@ -798,6 +842,66 @@ pub fn intrinsic(
     };
     let kind = match kind {
         IntrinKind::Known(n) => n,
+        IntrinKind::Strict(which) => {
+            // The plain operation between barriers: those for what it reads, and one for what it makes.
+            let watched = nscopes_mask & WATCHED != 0;
+            let barrier = |f: &mut Func, v: Val| {
+                if !watched {
+                    return v;
+                }
+                let a = f.add_extra_vals(&[v]);
+                emit(f, at, Inst { sub: Intrinsic::FpBarrier as u16, ..Inst::new(Op::Intrin, f.ty(v), a, 1, 0) })
+            };
+            need(1)?;
+            let mut a: Vec<Val> = args.to_vec();
+            let t = f.ty(a[0]);
+            for x in &mut a {
+                *x = barrier(f, *x);
+            }
+            let v = match which {
+                Strict::Op(op) if args.len() > 1 => emit(f, at, Inst::bin(op, ret, a[0], a[1])),
+                Strict::Op(Op::FpToUi) if ret == Ty::I64 && matches!(t, Ty::F32 | Ty::F64) => {
+                    // From 2^63 on, half of the range is taken off first: the usual way converts both, and raises for the wrong one.
+                    let limit = f.fconst(t, if t == Ty::F32 { (2f32.powi(63)).to_bits() as u64 } else { 2f64.powi(63).to_bits() });
+                    let small = emit(f, at, Inst { sub: FPred::Olt as u16, ..Inst::new(Op::FCmp, Ty::I1, a[0].0, limit.0, 0) });
+                    let (zero, none, top) = (f.zero(t), f.iconst(Ty::I64, 0), f.iconst(Ty::I64, 1 << 63));
+                    let less = emit(f, at, Inst::select(t, small, zero, limit));
+                    let more = emit(f, at, Inst::select(Ty::I64, small, none, top));
+                    let x = emit(f, at, Inst::bin(Op::FSub, t, a[0], less));
+                    let n = emit(f, at, Inst::un(Op::FpToSi, Ty::I64, x));
+                    emit(f, at, Inst::bin(Op::Xor, Ty::I64, n, more))
+                }
+                Strict::Op(op) => emit(f, at, Inst::un(op, ret, a[0])),
+                Strict::Known(n) => {
+                    let x = f.add_extra_vals(&a);
+                    emit(f, at, Inst { sub: n as u16, ..Inst::new(Op::Intrin, ret, x, a.len() as u32, 0) })
+                }
+                Strict::Compare { signals } => {
+                    need(2)?;
+                    let compare = |p: FPred, a: &[Val]| Inst { sub: p as u16, ..Inst::new(Op::FCmp, ret, a[0].0, a[1].0, 0) };
+                    let p = FPred::from((nscopes_mask as u16 & 255).checked_sub(1).ok_or("without its predicate")?);
+                    if signals && watched {
+                        // An unordered pair becomes a NaN, which raises "invalid" when made an integer; 0.0 raises nothing.
+                        let u = emit(f, at, compare(FPred::Uno, &a));
+                        let t = if t.is_vec() { t.with_scalar(Ty::F64) } else { Ty::F64 };
+                        let nan = f.fconst(Ty::F64, f64::NAN.to_bits());
+                        let nan = if t.is_vec() { f.agg_const(t, &vec![nan; t.lanes() as usize]) } else { nan };
+                        let zero = f.zero(t);
+                        let x = emit(f, at, Inst::select(t, u, nan, zero));
+                        let x = barrier(f, x);
+                        let n = emit(f, at, Inst::un(Op::FpToSi, t.with_scalar(Ty::I32), x));
+                        barrier(f, n);
+                    }
+                    emit(f, at, compare(p, &a))
+                }
+            };
+            if !watched || f.ty(v).scalar() == Ty::I1 {
+                // What a comparison raises, it raises however it is made; it only must not move.
+                return Ok(Lowered::Same(v));
+            }
+            let a = f.add_extra_vals(&[v]);
+            return Ok(Lowered::Inst(Inst { sub: Intrinsic::FpBarrier as u16, ..Inst::new(Op::Intrin, ret, a, 1, 0) }));
+        }
         IntrinKind::Register => {
             if nscopes_mask == 1 && ret.is_void() && args.len() == 1 && f.ty(args[0]) == Ty::I64 {
                 let p = emit(f, at, Inst::un(Op::IntToPtr, Ty::PTR, args[0]));
@@ -839,6 +943,7 @@ pub fn intrinsic(
             let i = Inst::new(op, Ty::VOID, args[0].0, args[1].0, len.0).with(flags);
             return Ok(Lowered::Inst(Inst { sub: align[0] as u16 | (second as u16) << 8, ..i }));
         }
+        IntrinKind::Asm(_) => return Err("not read as assembly".into()),
         IntrinKind::Drop if ret.is_void() => return Ok(Lowered::None),
         IntrinKind::Drop => return Ok(Lowered::Same(f.undef(ret))),
         IntrinKind::First => {

@@ -2,7 +2,7 @@
 //!
 //! That is how a language uses Zeus without knowing it: whatever emits bitcode objects (`clang -flto`, `rustc
 //! -Clinker-plugin-lto`, `ldc2 -flto=full`...) only needs its linker replaced.
-use crate::{ar, cc, elf, jobs, pipeline, words};
+use crate::{ar, cc, elf, jobs, note, pipeline, words};
 use zeus_ir::util::{Map, Set};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -587,6 +587,13 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         && !line.wrap.iter().any(|w| pipeline::ALLOCATOR.contains(&w.as_bytes()))
         && !live_objects().any(|o| o.defined.iter().any(|d| *d.0 == *b"malloc"))
         && live_objects().any(|o| o.undefined.iter().any(|u| allocates(u)));
+    // What the compilation of each file was told for the link.
+    let mut extra = extra;
+    for note in live_objects().filter(|o| o.bitcode.is_some()).flat_map(|o| note::read(o.data)) {
+        if !extra.contains(&note) {
+            extra.push(note);
+        }
+    }
     let options = pipeline::Options {
         alloc,
         level: line.level,

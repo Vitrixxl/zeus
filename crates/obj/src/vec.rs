@@ -395,6 +395,10 @@ table! {
     Sha1msg1 "sha1msg1" NP 2 0xc9, L, 0, SHA, NOY;
     Sha1msg2 "sha1msg2" NP 2 0xca, L, 0, SHA, NOY;
     Sha256rnds2 "sha256rnds2" NP 2 0xcb, L, 0, SHA, NOY;
+    // Only from assembly.
+    Gf2p8mulb "gf2p8mulb" P66 2 0xcf, NO, 0, SSE2, AVX2;
+    Gf2p8affineqb "gf2p8affineqb" P66 3 0xce, I|L, 0, SSE2, NOY;
+    Gf2p8affineinvqb "gf2p8affineinvqb" P66 3 0xcf, I|L, 0, SSE2, NOY;
     Sha256msg1 "sha256msg1" NP 2 0xcc, L, 0, SHA, NOY;
     Sha256msg2 "sha256msg2" NP 2 0xcd, L, 0, SHA, NOY;
     Sha1rnds4 "sha1rnds4" NP 3 0xcc, I|L, 0, SHA, NOY;

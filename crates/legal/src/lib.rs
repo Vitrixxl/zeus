@@ -18,6 +18,7 @@ mod newer;
 mod rt;
 mod shape;
 mod shorts;
+mod strings;
 mod vec;
 mod vops;
 

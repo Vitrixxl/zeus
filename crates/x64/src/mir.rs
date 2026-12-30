@@ -613,7 +613,9 @@ impl MInst {
     pub fn tied(&self, vex: bool) -> bool {
         if self.op.is_vec() {
             let s = self.op.shape();
-            return self.op.flags().has(OFl::TIED) && (!vex || matches!(s, Shape::Gather | Shape::Fma)) && self.a.is_some();
+            // Those of SHA only have the old form.
+            let old = || self.op.vop().row().flags.has(VFl::L);
+            return self.op.flags().has(OFl::TIED) && (!vex || matches!(s, Shape::Gather | Shape::Fma) || old()) && self.a.is_some();
         }
         self.op.flags().has(OFl::TIED) && self.a.is_some()
     }

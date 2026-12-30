@@ -173,6 +173,8 @@ intrinsics! {
     /// (destination, source)
     VaCopy "llvm.va_copy" Effect,
     GetRounding "llvm.get.rounding" Read,
+    /// (x) -> x, ours. Arithmetic between two of them stays between them: it reads the rounding mode, and raises flags that the program looks at.
+    FpBarrier "llvm.zeus.fp.barrier" Effect,
     SetJmp "llvm.eh.sjlj.setjmp" Effect,
     LongJmp "llvm.eh.sjlj.longjmp" Effect,
 
@@ -280,6 +282,32 @@ intrinsics! {
     X86Vzeroupper "llvm.x86.avx.vzeroupper" Effect,
     X86Vpermd "llvm.x86.avx2.permd" Pure,
     X86Vpermps "llvm.x86.avx2.permps" Pure,
+    X86Mpsadbw128 "llvm.x86.sse41.mpsadbw" Pure,
+    X86Mpsadbw256 "llvm.x86.avx2.mpsadbw" Pure,
+    X86Phminposuw "llvm.x86.sse41.phminposuw" Pure,
+    X86Cvtps2ph128 "llvm.x86.vcvtps2ph.128" Pure,
+    X86Cvtps2ph256 "llvm.x86.vcvtps2ph.256" Pure,
+    X86Sha1nexte "llvm.x86.sha1nexte" Pure,
+    X86Sha1msg1 "llvm.x86.sha1msg1" Pure,
+    X86Sha1msg2 "llvm.x86.sha1msg2" Pure,
+    X86Sha1rnds4 "llvm.x86.sha1rnds4" Pure,
+    X86Sha256msg1 "llvm.x86.sha256msg1" Pure,
+    X86Sha256msg2 "llvm.x86.sha256msg2" Pure,
+    X86Sha256rnds2 "llvm.x86.sha256rnds2" Pure,
+    X86Pcmpistrm "llvm.x86.sse42.pcmpistrm128" Pure,
+    X86Pcmpistri "llvm.x86.sse42.pcmpistri128" Pure,
+    X86Pcmpistria "llvm.x86.sse42.pcmpistria128" Pure,
+    X86Pcmpistric "llvm.x86.sse42.pcmpistric128" Pure,
+    X86Pcmpistrio "llvm.x86.sse42.pcmpistrio128" Pure,
+    X86Pcmpistris "llvm.x86.sse42.pcmpistris128" Pure,
+    X86Pcmpistriz "llvm.x86.sse42.pcmpistriz128" Pure,
+    X86Pcmpestrm "llvm.x86.sse42.pcmpestrm128" Pure,
+    X86Pcmpestri "llvm.x86.sse42.pcmpestri128" Pure,
+    X86Pcmpestria "llvm.x86.sse42.pcmpestria128" Pure,
+    X86Pcmpestric "llvm.x86.sse42.pcmpestric128" Pure,
+    X86Pcmpestrio "llvm.x86.sse42.pcmpestrio128" Pure,
+    X86Pcmpestris "llvm.x86.sse42.pcmpestris128" Pure,
+    X86Pcmpestriz "llvm.x86.sse42.pcmpestriz128" Pure,
 
     // Made by `zeus_legal` only.
     /// (i64, i64) -> {i64 low, i64 high} of the 128-bit product.

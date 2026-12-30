@@ -5,6 +5,7 @@ mod cc;
 mod elf;
 mod jobs;
 mod link;
+mod note;
 mod pipeline;
 mod profdata;
 mod words;

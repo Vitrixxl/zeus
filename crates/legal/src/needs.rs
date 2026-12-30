@@ -256,6 +256,7 @@ fn intrinsic(f: &Func, c: Caps, v: Val) -> bool {
         Abs | SMin | SMax | UMin | UMax | SAddSat | UAddSat | SSubSat | USubSat => {
             !legal || t == Ty::I1 || t.is_vec() && !vops::has_intrin(c, which, t) || args.iter().any(|&a| symbols(f, a))
         }
+        FpBarrier => !legal,
         _ if math::is_overflow(which) => !legal || t.is_vec() || t == Ty::I1,
         Fabs | Sqrt | Copysign => !legal || t == Ty::F128 || which == Copysign && t == Ty::F80,
         LRint => !float || t.is_vec(),
@@ -266,7 +267,9 @@ fn intrinsic(f: &Func, c: Caps, v: Val) -> bool {
         | Exp | Exp2 | Exp10 | Log | Log2 | Log10 | Ldexp | Frexp | SinCos | IsFpClass | FpToSiSat | FpToUiSat | Canonicalize | ReduceAdd
         | ReduceMul | ReduceAnd | ReduceOr | ReduceXor | ReduceSMin | ReduceSMax | ReduceUMin | ReduceUMax | ReduceFAdd | ReduceFMul
         | ReduceFMin | ReduceFMax | ReduceFMinimum | ReduceFMaximum | MaskedLoad | MaskedStore | MaskedGather | MaskedScatter | Assume
-        | GetRounding | Expect | IsConstant | ObjectSize | LaunderInvariant | StripInvariant | PtrMask | ThreadLocalAddress | TypeTest | NoAliasScope => true,
+        | GetRounding | Expect | IsConstant | ObjectSize | LaunderInvariant | StripInvariant | PtrMask | ThreadLocalAddress | TypeTest | NoAliasScope
+        | X86Sha256rnds2 => true,
+        _ if crate::strings::kind(which).is_some() => true,
         _ => false,
     }
 }

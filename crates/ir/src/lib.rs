@@ -5,6 +5,7 @@ mod cfg;
 mod freq;
 mod func;
 mod intrinsic;
+pub mod asm_intrinsics;
 pub mod lower;
 mod module;
 mod print;

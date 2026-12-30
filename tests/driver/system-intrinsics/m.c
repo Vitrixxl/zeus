@@ -1,0 +1,9 @@
+#include <immintrin.h>
+#include <stdio.h>
+#include <x86intrin.h>
+#include <string.h>
+#include <cpuid.h>
+__attribute__((target("sha"))) static void sha256_one(unsigned *st, const unsigned char *p) { __m128i a = _mm_loadu_si128((void *)st), b = _mm_loadu_si128((void *)(st + 4)), m = _mm_loadu_si128((void *)p); for (int i = 0; i < 4; i++) { a = _mm_sha256rnds2_epu32(a, b, m); b = _mm_sha256rnds2_epu32(b, a, _mm_srli_si128(m, 8)); m = _mm_sha256msg2_epu32(_mm_sha256msg1_epu32(m, a), b); a = _mm_sha1rnds4_epu32(a, _mm_sha1nexte_epu32(b, m), 2); b = _mm_sha1msg2_epu32(_mm_sha1msg1_epu32(b, m), a); } _mm_storeu_si128((void *)st, a); _mm_storeu_si128((void *)(st + 4), b); }
+__attribute__((target("gfni,avx2"))) static unsigned gf(void) { __m128i a = _mm_set1_epi32(0x12345678), b = _mm_set1_epi32(0x9abcdef0); a = _mm_gf2p8mul_epi8(a, b); a = _mm_gf2p8affine_epi64_epi8(a, b, 5); a = _mm_gf2p8affineinv_epi64_epi8(a, b, 99); return _mm_cvtsi128_si32(a); }
+__attribute__((target("rdrnd,xsave,sse4.1"))) int main(void) { unsigned st[8] = {1, 2, 3, 4, 5, 6, 7, 8}, a, b, c, d; unsigned char m[16] = "abcdefghijklmno"; __cpuid_count(7, 0, a, b, c, d); if (b >> 29 & 1) { sha256_one(st, m); for (int i = 0; i < 8; i++) printf("%08x ", st[i]); } if (c >> 8 & 1) printf("%08x\n", gf());
+ unsigned long long r = 0; int ok = 0; for (int i = 0; i < 20; i++) ok += _rdrand64_step(&r); printf("%d\n", ok > 0 && r != 0); __m128i v = _mm_set_epi16(9, 8, 7, 3, 5, 6, 4, 11); printf("%x\n", _mm_cvtsi128_si32(_mm_minpos_epu16(v))); char buf[16] = "................"; _mm_maskmoveu_si128(_mm_set1_epi8('x'), _mm_set_epi8(0, -1, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, -1), buf); printf("%.16s\n", buf); _Alignas(64) char area[4096]; memset(area, 0, sizeof area); _fxsave64(area); printf("%d\n", ((unsigned *)area)[6] == _mm_getcsr()); unsigned long long f = __readeflags(); __writeeflags(f | 1); printf("%d\n", (int)(__readeflags() & 1)); return 0; }

@@ -1217,6 +1217,11 @@ impl Isel<'_> {
             X86Aesenclast => two(self, V::Aesenclast)?,
             X86Aesdec => two(self, V::Aesdec)?,
             X86Aesdeclast => two(self, V::Aesdeclast)?,
+            X86Sha1nexte => two(self, V::Sha1nexte)?,
+            X86Sha1msg1 => two(self, V::Sha1msg1)?,
+            X86Sha1msg2 => two(self, V::Sha1msg2)?,
+            X86Sha256msg1 => two(self, V::Sha256msg1)?,
+            X86Sha256msg2 => two(self, V::Sha256msg2)?,
             X86Minss | X86Minsd | X86Maxss | X86Maxsd | X86Minps | X86Maxps | X86Minpd | X86Maxpd => {
                 let (a, b) = (self.reg(args[0])?, self.reg(args[1])?);
                 let op = match k {
@@ -1272,7 +1277,16 @@ impl Isel<'_> {
                     a,
                 );
             }
-            X86Cmpss | X86Cmpsd | X86Cmpps | X86Cmppd | X86Pclmulqdq => {
+            X86Phminposuw => {
+                let a = self.float_src(args[0], true)?;
+                self.vop(Shape::V2, V::Phminposuw, ty, d, R::NONE, a);
+            }
+            X86Cvtps2ph128 | X86Cvtps2ph256 => {
+                let imm = self.f.as_iconst(args[1]).ok_or("x64: immediate operand that is not constant")? as i32;
+                let a = self.reg(args[0])?;
+                self.vop_imm(Shape::StoreI, V::Vcvtps2ph, at, d, a, R::NONE, imm);
+            }
+            X86Cmpss | X86Cmpsd | X86Cmpps | X86Cmppd | X86Pclmulqdq | X86Mpsadbw128 | X86Mpsadbw256 | X86Sha1rnds4 => {
                 let imm = self.f.as_iconst(args[2]).ok_or("x64: immediate operand that is not constant")? as i32;
                 let (a, b) = (self.reg(args[0])?, if matches!(k, X86Cmpss | X86Cmpsd) { Src::R(self.reg(args[1])?) } else { self.float_src(args[1], true)? });
                 let op = match k {
@@ -1280,6 +1294,8 @@ impl Isel<'_> {
                     X86Cmpsd => V::Cmpsd,
                     X86Cmpps => V::Cmpps,
                     X86Cmppd => V::Cmppd,
+                    X86Mpsadbw128 | X86Mpsadbw256 => V::Mpsadbw,
+                    X86Sha1rnds4 => V::Sha1rnds4,
                     _ => V::Pclmulqdq,
                 };
                 self.vop_imm(Shape::V3I, op, ty, d, a, b, imm);
@@ -1306,7 +1322,7 @@ impl Isel<'_> {
                 let (a, x) = (self.reg(args[1])?, self.float_src(args[0], true)?);
                 self.vop(Shape::V3, if k == X86Vpermd { V::Vpermd } else { V::Vpermps }, ty, d, a, x);
             }
-            Expect | Canonicalize => {
+            Expect | Canonicalize | FpBarrier => {
                 let a = self.reg(args[0])?;
                 self.emit(MInst::copy(d, a));
             }

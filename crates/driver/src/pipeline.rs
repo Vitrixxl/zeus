@@ -33,7 +33,7 @@ pub struct Options {
     pub verify: bool,
     pub max_passes: Option<u64>,
     pub only_func: Option<String>,
-    pub profile: Option<String>,
+    pub profile: Vec<String>,
     pub instrument: bool,
     /// Where the program with counters writes its profile, unless $ZEUS_PROFILE says otherwise.
     pub profile_to: String,
@@ -61,7 +61,7 @@ impl Default for Options {
             verify: false,
             max_passes: None,
             only_func: None,
-            profile: None,
+            profile: Vec::new(),
             instrument: false,
             profile_to: "zeus.prof".into(),
             alloc: false,
@@ -97,7 +97,7 @@ impl Options {
                 self.threads = 1;
             }
             "--only-func" => self.only_func = Some(text()?),
-            "--profile" => self.profile = Some(text()?),
+            "--profile" => self.profile.push(text()?),
             "--instrument" => {
                 self.instrument = true;
                 if let Some(v) = value {
@@ -392,8 +392,11 @@ pub fn compile(mut modules: Vec<Module>, start: Instant, options: &Options, seen
     }
     if o.instrument {
         zeus_ipo::profile::instrument(&mut m, &o.profile_to);
-    } else if let Some(p) = &o.profile {
-        let data = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+    } else if !o.profile.is_empty() {
+        let mut data = Vec::new();
+        for p in &o.profile {
+            data.extend(std::fs::read(p).map_err(|e| format!("{p}: {e}"))?);
+        }
         zeus_ipo::profile::apply(&mut m, &zeus_ipo::profile::Profile::read(&data)?);
     }
     let shared = shared_with(&m, seen.shared);

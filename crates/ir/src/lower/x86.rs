@@ -41,6 +41,23 @@ pub enum X86 {
     /// (a, indices): lanes of a, inside each 128-bit piece.
     PermuteLanes,
     LoadAny,
+    /// (vector, how), and (a, b, how): lane 0 of b, the others of a.
+    RoundBy,
+    RoundLow,
+    /// (a, b, mask): products added in a 128-bit piece, where the high half of the mask says so, put where the low half says so.
+    Dot,
+}
+
+/// What the immediate of `roundps` asks for. Bit 3 only keeps an exception flag from being raised.
+fn rounding(how: u64) -> Intrinsic {
+    match how & 7 {
+        0 => Intrinsic::RoundEven,
+        1 => Intrinsic::Floor,
+        2 => Intrinsic::Ceil,
+        3 => Intrinsic::TruncF,
+        _ if how & 8 == 0 => Intrinsic::Rint,
+        _ => Intrinsic::NearbyInt,
+    }
 }
 
 /// `name`: what follows "llvm.x86.".
@@ -104,6 +121,9 @@ pub fn kind(name: &str) -> Option<X86> {
         ("aesni", "aesdeclast" | "aesdeclast.512") if name != "aesni.aesdeclast" => Pieces(X86Aesdeclast),
         ("avx", "vpermilvar.ps" | "vpermilvar.pd") => PermuteLanes,
         ("sse3" | "avx", "ldu.dq") => LoadAny,
+        ("sse41", "round.ps" | "round.pd") | ("avx", "round.ps" | "round.pd") => RoundBy,
+        ("sse41", "round.ss" | "round.sd") => RoundLow,
+        ("sse41", "dpps" | "dppd") | ("avx", "dp.ps") => Dot,
         _ => return None,
     })
 }
@@ -231,7 +251,7 @@ pub(super) fn lower(f: &mut Func, at: At, kind: X86, ret: Ty, args: &[Val]) -> R
     use X86::*;
     let need = match kind {
         LoadAny | ToInt(_) | PdToPs => 1,
-        BlendV | FmAddSub | MaskStore => 3,
+        BlendV | FmAddSub | MaskStore | RoundLow | Dot => 3,
         Pieces(_) => 1,
         _ => 2,
     };
@@ -427,5 +447,32 @@ pub(super) fn lower(f: &mut Func, at: At, kind: X86, ret: Ty, args: &[Val]) -> R
             }
         }
         LoadAny => b.add(Inst::load(ret, a, Mem::plain(0))),
+        RoundBy => {
+            let how = b.f.as_iconst(second).ok_or("the rounding of an x86 intrinsic must be a constant")?;
+            b.call(rounding(how), ret, &[a])
+        }
+        RoundLow => {
+            let how = b.f.as_iconst(args[2]).ok_or("the rounding of an x86 intrinsic must be a constant")?;
+            let x = b.lane(second, 0);
+            let x = b.call(rounding(how), ty.scalar(), &[x]);
+            b.set_lane(a, x, 0)
+        }
+        Dot => {
+            let mask = b.f.as_iconst(args[2]).ok_or("the mask of an x86 dot product must be a constant")? as u32;
+            let (per, z) = (128 / ty.scalar().bits(), b.f.zero(ty));
+            let p = b.bin(Op::FMul, a, second);
+            let pick = |bits: u32| -> Vec<u32> { (0..n).map(|i| if bits >> (i % per) & 1 != 0 { i } else { n + i }).collect() };
+            let mut s = b.shuffle(p, z, &pick(mask >> 4));
+            // Neighbours first, then the two sums.
+            let mut step = 1;
+            while step < per {
+                let other: Vec<u32> = (0..n).map(|i| i ^ step).collect();
+                let u = b.f.poison(ty);
+                let t = b.shuffle(s, u, &other);
+                s = b.bin(Op::FAdd, s, t);
+                step *= 2;
+            }
+            b.shuffle(s, z, &pick(mask))
+        }
     }))
 }

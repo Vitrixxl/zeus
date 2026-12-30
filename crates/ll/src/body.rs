@@ -1089,6 +1089,7 @@ impl Reader<'_> {
         if self.l.k == K::Global {
             match self.glob()? {
                 Glob::Sym(s) => callee = self.b.f.sym_addr(s, 0),
+                Glob::Intrin(Some(IntrinKind::Asm(k))) => asm = Some(asm_intrinsics::asm(k)),
                 Glob::Intrin(Some(k)) => intrin = Some(k),
                 _ => return Err(format!("intrinsic {} is not supported", self.show(name)).into()),
             }
@@ -1103,6 +1104,7 @@ impl Reader<'_> {
         args.clear();
         args.push(callee.0);
         let (mut md, mut align, mut elems) = (NONE, [0u8; 2], Vec::new());
+        let mut strict = 0;
         self.expect(b'(')?;
         while !self.eat(b')') {
             if args.len() > 1 || md != NONE {
@@ -1110,7 +1112,11 @@ impl Reader<'_> {
             }
             let ty = self.ty()?;
             if ty == Ty::METADATA {
+                let from = self.l.a;
                 md = self.metadata_arg()?;
+                // `metadata !"round.dynamic"`
+                let text = self.l.s[from..self.l.a].split(|&c| c == b'"').nth(1);
+                strict |= text.map_or(0, lower::strict_text);
                 continue;
             }
             let mut a = Attrs::default();
@@ -1153,6 +1159,7 @@ impl Reader<'_> {
             let mask = match kind {
                 IntrinKind::Known(Intrinsic::NoAliasScope) if md != NONE => self.scope_mask(md, false),
                 IntrinKind::Register => self.md_numbers(md).map_or(0, |n| lower::register(n.0)),
+                IntrinKind::Strict(_) => strict,
                 _ => 0,
             };
             self.b.expects |= matches!(kind, IntrinKind::Known(Intrinsic::Expect) | IntrinKind::ExpectProb);
