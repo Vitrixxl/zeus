@@ -99,6 +99,8 @@ Not in x64, each with its cause: ss-st-bubblesort 0.66 and ss-reedsolomon 0.84, 
 or the PRE of combine); ss-sh-random 0.87, a signed remainder that is never negative (`remainder_never_negative`: ranges of phis in opt); ms-telecomm-gsm 0.81, products of two shorts
 added in 64 bits (`product_of_shorts_in_a_sum`: combine).
 
+**Second list of the night** (x64 and legal, 2026-12-30). Cycles against clang -O3 (lower is better), other crates as of f288e37. @@TABLE@@
+
 **himeno, 0.69 to 0.71.** What is left is not in x64: given clang's IR, its code is as fast as clang's. Two causes, both on the way to one counter for 19 arrays: `lsr` finds the good
 form and refuses it (`rows_one_counter`), `combine` loses `nsw` when it moves a constant out (`index_plus_constant_nsw`). With both corrected (`target/x64/coord/himeno.patch`, to be
 taken by the owners): 0.92, 54 % fewer instructions.
@@ -167,3 +169,9 @@ but in the assembly of the elements (27 M cycles against 22), spread thin; four 
 stands in between. Three other orders were tried (each copy whole; all the stores last): 13 % fewer instructions, the same time, and TSVC's s3251 (loads that
 straddle the store just before) and s132 (loads 4 KB after it) lose half their speed. Not kept. heat-3d copies a constant before each `vfmadd213`: x64.
 **ms-crystalmk loses 2 to 3 %** (0.97 to 0.95) with fewer instructions and the same inner loop: not understood.
+
+**Compile time, 01:00**: `opt` no longer runs again behind `loops canon` and `nest` when they changed nothing (most functions have no loop): 5 to 8 % fewer instructions on SQLite, tramp3d, QuickJS, syn; same code
+to a few bytes. `zeus --time-passes --threads=1` gives the time of each pass and of each step of `opt`; `target/loops/ct.sh OLD NEW` compared two builds on twelve files. SQLite at -O3, loaded
+machine: 2.20 s on one thread, 0.82 s on four, 0.49 s on all; clang -O3 18.2 s. Largest on one thread: `combine` 760 ms in all, `thread` 150, `loops canon` 160, generating code 350.
+Tried: unrolling by two the loops that contain a branch, now that the previous turn's load is kept: ss-st-puzzle +9 %, ss-st-bubblesort -6 %, nothing elsewhere. Still off.
+

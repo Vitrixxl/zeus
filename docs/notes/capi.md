@@ -22,8 +22,8 @@ A program that uses LLVM's C++ API (rustc, clang, c3c, ldc) cannot: those symbol
 | obj (inline.rs) | `//` starts a comment in AT&T assembly for LLVM | Crystal, same function |
 | ll and bc | `asm` without `sideeffect` is deleted when its result is unused. LLVM only does that if the call is also `memory(none)`: `InlineAsm::side_effect` must be true for any other call (`asm-without-sideeffect.ll`) | Crystal `--release`, same function |
 
-**All five are fixed in the real crates since 2026-12-29, 20:00** (tests in `tests/ll/`), but Crystal was not run again. Every Crystal result below was
-obtained before that, with a private copy of the other crates patched like this:
+**All five are fixed in the real crates since 2026-12-29, 20:00** (tests in `tests/ll/`), and Crystal runs without a
+patch since 2026-12-30. The first results had been obtained with a private copy of the other crates patched like this:
 
 - `x64/src/emit.rs`: the `if n == 8 && ret { pop(RCX) }` shortcut switched off;
 - `x64/src/lib.rs`: the refusal of `FnAttr::NAKED` switched off (enough for a body that is only `asm` then `ret`, not a real fix);
@@ -94,13 +94,16 @@ The same binary, built against LLVM 23.1, run with each library:
 | Test suite of inkwell 0.11 (Rust, llvm-sys) | 181 of 183: one wants `stackmap`, one wants a linked function to change address | not run again |
 | inkwell's Kaleidoscope and JIT examples | same results; optimized IR differs in form, as expected | not run again |
 | LLVM's ORC C examples | same, except section names given to a custom memory manager | not run again |
-| Crystal 1.22.3, unmodified Arch package, two programs, debug and `--release` | same output, **with the four patches above** | not run again |
+| Crystal 1.22.3, unmodified Arch package, two programs (`target/crystal/run.sh a b`: hashes, exceptions, fibers, JSON, SHA-256), debug and `--release` | same output, with the real crates of f288e37 and nothing patched (2026-12-30, 00:55) | yes |
 | Output of `finish.rs` for the Lua, C++ and Crystal modules at O2 and O3 | all 16 accepted by `opt -passes=verify`; the C++ one runs right | not concerned |
 | 16 threads with a context each | same objects | not concerned |
 | Up to 200 rounds of create, optimize, emit, JIT, dispose; 20 to 50 with LeakSanitizer | nothing grows | not run again |
 
 Times, on a machine loaded by other work, so only orders of magnitude: SQLite `-O2` through the C API, one core, 25 s with LLVM and 5 s with Zeus;
 `-O0`, 2.2 s and 1.1 s; Crystal debug build, code making for 506 modules, about 2.5 s and 0.8 s (one run); library 155 MB and 9.9 MB.
+
+Crystal, 2026-12-30, loaded machine, LLVM's library / Zeus's: `--release` build of the first program 7.8 s / 2.5 s, of the second 7.4 s / 1.3 s (debug 1.9 / 1.3 and 1.5 / 1.3); the first
+one then runs in 49 ms / 11 ms; executables of 1.69 MB / 0.96 MB.
 
 ### In the middle of
 

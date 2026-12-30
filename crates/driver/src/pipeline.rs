@@ -27,6 +27,7 @@ pub struct Options {
     pub whole: bool,
     pub threads: usize,
     pub time: bool,
+    pub time_passes: bool,
     pub verify: bool,
     pub max_passes: Option<u64>,
     pub only_func: Option<String>,
@@ -50,6 +51,7 @@ impl Default for Options {
             whole: false,
             threads: 0,
             time: false,
+            time_passes: false,
             verify: false,
             max_passes: None,
             only_func: None,
@@ -80,6 +82,7 @@ impl Options {
             "-fPIC" | "-fPIE" => self.pic = true,
             "--threads" => self.threads = number()? as usize,
             "--time" => self.time = true,
+            "--time-passes" => self.time_passes = true,
             "--verify" => self.verify = true,
             "--passes" => {
                 self.max_passes = Some(number()?);
@@ -160,10 +163,27 @@ struct Guard<'a> {
     o: &'a Options,
     runs: AtomicU64,
     failure: Mutex<Option<String>>,
+    /// With `--time-passes`: for each pass, how often it ran and for how long; then the steps of `opt`.
+    times: Mutex<Vec<(String, u64, f64)>>,
+}
+
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        let mut t = std::mem::take(&mut *self.times.lock().unwrap());
+        t.sort_by(|a, b| b.2.total_cmp(&a.2));
+        for (name, n, s) in t {
+            eprintln!("{:9.2} ms {n:8}  {name}", s * 1e3);
+        }
+    }
 }
 
 impl Guard<'_> {
     fn pass(&self, ctx: &Ctx, f: &mut Func, name: &str, run: impl FnOnce(&mut Func)) {
+        if self.o.time_passes {
+            let t = Instant::now();
+            run(f);
+            return self.add(name, 1, t.elapsed().as_secs_f64());
+        }
         if self.o.max_passes.is_none() && self.o.only_func.is_none() && !self.o.verify {
             return run(f);
         }
@@ -192,6 +212,22 @@ impl Guard<'_> {
                 format!("invalid IR after {name} (pass {n}) in {}: {e}", String::from_utf8_lossy(ctx.name(f.sym)))
             });
         }
+    }
+    fn add(&self, name: &str, n: u64, s: f64) {
+        let mut l = self.times.lock().unwrap();
+        match l.iter_mut().find(|x| x.0 == name) {
+            Some(x) => (x.1, x.2) = (x.1 + n, x.2 + s),
+            None => l.push((name.into(), n, s)),
+        }
+    }
+    /// Runs `opt`, and counts each of its steps apart when asked.
+    fn opt(&self, ctx: &Ctx, f: &mut Func, o: &mut Opt, phase: opt::Phase) -> Vec<opt::Pending> {
+        o.timing = self.o.time_passes;
+        let r = o.run(ctx, f, phase);
+        for (name, s) in o.times.drain(..) {
+            self.add(&format!("    {phase:?}: {name}"), 1, s);
+        }
+        r
     }
     fn check(&self) -> Result<(), String> {
         self.failure.lock().unwrap().take().map_or(Ok(()), Err)
@@ -230,7 +266,7 @@ pub fn whole_program(
     }
     zeus_ipo::internalize(&mut m, visible);
 
-    let guard = Guard { o: &o, runs: AtomicU64::new(0), failure: Mutex::new(None) };
+    let guard = Guard { o: &o, runs: AtomicU64::new(0), failure: Mutex::new(None), times: Mutex::default() };
     if o.level > 0 {
         optimize(&mut m, &o, &target, threads, &guard, &mut clock)?;
     } else {
@@ -285,28 +321,30 @@ fn optimize(
     let ipo = zeus_ipo::Options { level: o.level, threads, whole: o.whole, ..Default::default() };
     let early = |ctx: &Ctx, f: &mut Func, s: &mut Scratch| {
         guard.pass(ctx, f, "opt early", |f| {
-            s.opt.run(ctx, f, opt::Phase::Early);
+            guard.opt(ctx, f, &mut s.opt, opt::Phase::Early);
         });
     };
     let simplify = |ctx: &Ctx, f: &mut Func, s: &mut Scratch| {
         guard.pass(ctx, f, "opt", |f| {
-            s.opt.run(ctx, f, opt::Phase::Main);
+            guard.opt(ctx, f, &mut s.opt, opt::Phase::Main);
         });
         let mut shorter = false;
         guard.pass(ctx, f, "loops tiny", |f| shorter = s.loops.run(ctx, f, target, loops::Phase::Tiny));
         if shorter {
             guard.pass(ctx, f, "opt after tiny loops", |f| {
-                s.opt.run(ctx, f, opt::Phase::Main);
+                guard.opt(ctx, f, &mut s.opt, opt::Phase::Main);
             });
         }
     };
     let late = |ctx: &Ctx, f: &mut Func, s: &mut Scratch| {
-        guard.pass(ctx, f, "loops canon", |f| {
-            s.loops.run(ctx, f, target, loops::Phase::Canon);
-        });
-        guard.pass(ctx, f, "opt after loops", |f| {
-            s.opt.run(ctx, f, opt::Phase::Main);
-        });
+        // Where nothing changed, the last run of `opt` still holds: most functions have no loop.
+        let mut changed = false;
+        guard.pass(ctx, f, "loops canon", |f| changed = s.loops.run(ctx, f, target, loops::Phase::Canon));
+        if changed {
+            guard.pass(ctx, f, "opt after loops", |f| {
+                guard.opt(ctx, f, &mut s.opt, opt::Phase::Main);
+            });
+        }
     };
     zeus_ipo::run(m, &ipo, &zeus_ipo::Pipelines { early: &early, simplify: &simplify, late: &late })?;
     guard.check()?;
@@ -319,12 +357,13 @@ fn optimize(
             zeus_nest::multiversion(m, target);
         }
         zeus_ipo::for_each_func(m, threads, |ctx, f, s: &mut Scratch| {
-            guard.pass(ctx, f, "nest", |f| {
-                s.nest.run(ctx, f, target);
-            });
-            guard.pass(ctx, f, "opt after nest", |f| {
-                s.opt.run(ctx, f, opt::Phase::Main);
-            });
+            let mut changed = false;
+            guard.pass(ctx, f, "nest", |f| changed = s.nest.run(ctx, f, target));
+            if changed {
+                guard.pass(ctx, f, "opt after nest", |f| {
+                    guard.opt(ctx, f, &mut s.opt, opt::Phase::Main);
+                });
+            }
         });
         guard.check()?;
         clock.step("vectorize");
@@ -340,7 +379,7 @@ fn optimize(
             });
         }
         let mut tables = Vec::new();
-        guard.pass(ctx, f, "opt late", |f| tables = s.opt.run(ctx, f, opt::Phase::Late));
+        guard.pass(ctx, f, "opt late", |f| tables = guard.opt(ctx, f, &mut s.opt, opt::Phase::Late));
         tables
     });
     guard.check()?;

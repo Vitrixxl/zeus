@@ -31,6 +31,7 @@ Options:
   --instrument           make a program that writes a profile when it ends (zeus.prof, or $ZEUS_PROFILE)
   --threads=<n>          default: all cores
   --time                 print the time spent in each step
+  --time-passes          the same for each pass (with --threads=1 to add up)
   --verify               check the IR after each pass
   --passes=<n>           stop optimizing after n passes (to find a bug; one thread)
   --only-func=<text>     optimize only functions whose name contains it

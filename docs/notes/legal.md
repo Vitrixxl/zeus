@@ -40,6 +40,14 @@ Features used: `target.feat | ctx.sym(f.sym).feat`. Dead code may be left. Tests
   short one carries `Fl::EXACT`: x64 then emits `roundsd`, `popcnt` whatever the features are. `prepare` adds the byte and the constructor that fills it with
   `cpuid`, only to modules that need it (priority 0: before any other constructor). `libcalls` alone leaves everything as before.
 
+- **Sums of several words**: `X86Addcarry64`, `X86Subborrow64`, one after the other. A third term that is 0 or 1 is the carry in (`int::add_bit`, `most`); carries written by hand, `(s < x) | (r < s)`, are
+  found before anything else (`carry.rs`, 32 and 64 bits). What nobody reads any more is swept at the end (`stale`): a load read twice is not folded by x64.
+- **Products of 32-bit lanes that fit in 16 bits** are `pmaddwd` with zeros above one factor, or `pmullw` + `pmulhuw` (`shorts.rs`, by the range of the lanes); `trunc(min(max(x)))` is one `pack`. With SSE4.1
+  too: `pmulld` is twice as slow. A sum in 64 bits of products of shorts extends the factors to 64 bits (`long_products`).
+- **`goto *table[op]`**: one phi of numbers and one load before the `indirectbr`, not a phi of addresses (`jumps.rs`).
+- **Copies, moves and comparisons of variable size** call `__zeus_copy` and `__zeus_compare` (`copies.rs`): hidden, one for the program, in assembly. They keep every general register but rax (and r11
+  for the comparison). Up to 128 and 64 bytes; longer ones go on to the C library. Not in a program that defines `memcpy` or `memcmp` itself, nor for size. `memset` was not done: 1 to 2 % of rs-regex only.
+
 ## For x64: right after legal with llc, wrong or refused through the whole of Zeus
 `. outils/env.sh; ZEUS=<path> cargo test -p zeus-legal --test differential` also runs every function through Zeus at -O0 and compares.
 - `tests/ll/x64_narrowed_shift_count.ll`: `lshr (and i64 x, 0xffffffff), 48` becomes `shrl $48`, which shifts by 16. Same for i65 and i96 shifts.
